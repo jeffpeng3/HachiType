@@ -290,17 +290,6 @@ pub trait Scorer {
             edge.source,
         )
     }
-
-    /// bigram 潛力：內插機率 `μ·P_bi(right|left) + (1−μ)·P_uni(right)`，越大越有前途。
-    ///
-    /// 給 `Decoder::frontier_tail` 的分層保留用：累計成本剪枝會把「前綴貴、
-    /// 後續 bigram 強」的路徑砍掉（`docs/port/decoder.md` 的 鬱症 case），
-    /// 這個分數讓解碼器在 top-beam 之外另外保留潛力最高的前詞。
-    /// 預設 0.0（沒有 LM 的評分器全部同分，分層保留退化為只按主分數）。
-    fn bigram_potential(&self, left: Option<&str>, right: &str) -> f64 {
-        let _ = (left, right);
-        0.0
-    }
 }
 
 impl Scorer for ScoreContext {
@@ -506,17 +495,6 @@ impl<'a> LmScorer<'a> {
 impl Scorer for LmScorer<'_> {
     fn connection_cost(&self, prev_pos: u16, next_pos: u16) -> i32 {
         self.ctx.connection.cost(prev_pos, next_pos)
-    }
-
-    fn bigram_potential(&self, left: Option<&str>, right: &str) -> f64 {
-        // 與 `probability` 同一個內插式；模型沒有 bigram 時全部同分，
-        // 分層保留不會改變順序。
-        if self.lm.bigram_count() == 0 {
-            return 0.0;
-        }
-        let left = left.unwrap_or(BOS_WORD);
-        let mu = self.ctx.bigram_mu;
-        mu * self.lm.bi(left, right) + (1.0 - mu) * self.lm.uni(right)
     }
 
     fn word_cost(

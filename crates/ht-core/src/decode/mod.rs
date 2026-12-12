@@ -326,20 +326,6 @@ pub struct Decoder<'a> {
     /// 正解；沒有 LM 時成本是可加的分詞成本，多留只是白花時間（每鍵延遲
     /// 預算見 `tone7`／`zh_long_latency`）。
     pub deep_nbest: bool,
-    /// frontier 分數加「剩餘音節數 × 每音節最小單字成本」的下方估計；預設關。
-    ///
-    /// 見 `docs/port/decoder.md`「frontier 剪枝準則」：同一個位置的邊集與
-    /// 音節數相同，這個估計對所有狀態是同一個常數，**不改變剪枝結果**
-    /// （實測與預設逐位元組相同）；留這個參數是把「下方估計能不能救
-    /// 鬱症 case」的結論釘在程式裡，而不是每次重新推導。
-    pub frontier_lb: bool,
-    /// frontier 依「尾部 bigram 潛力」分層保留的額外鍵數；0 關（預設）。
-    ///
-    /// 主分數（累計成本）的 top-`beam` 之外，從接下來 `4×frontier_tail` 個鍵
-    /// 裡按 [`Scorer::bigram_potential`] 的最大值再留 `frontier_tail` 個，
-    /// 救「前綴貴、後續 bigram 強」的路徑（鬱症 case）。代價是每個位置
-    /// 多一輪 bigram 查詢；延遲量測見 `docs/port/decoder.md`。
-    pub frontier_tail: usize,
 }
 
 impl<'a> Decoder<'a> {
@@ -353,8 +339,6 @@ impl<'a> Decoder<'a> {
             beam: 0,
             max_candidates: 0,
             deep_nbest: false,
-            frontier_lb: false,
-            frontier_tail: 0,
         }
     }
 
@@ -427,7 +411,7 @@ impl<'a> Decoder<'a> {
             if states.is_empty() {
                 continue;
             }
-            let frontier = self.frontier(lat, pos, &states);
+            let frontier = self.frontier(&states);
             for edge in self.edges_at(lat, pos, locks) {
                 for st in &frontier {
                     let step = self.step_cost(st, edge);
@@ -445,84 +429,14 @@ impl<'a> Decoder<'a> {
     }
 
     /// 這個位置要繼續展開的狀態：成本最低的前 `beam` 個；`beam` 為 0 時全部。
-    ///
-    /// `frontier_lb` 把分數改成「累計成本＋剩餘音節的下方估計」；`frontier_tail`
-    /// 在主分數之外依 bigram 潛力分層保留。兩者的準則與量測結論見
-    /// `docs/port/decoder.md`「frontier 剪枝準則」。
-    fn frontier<'s>(
-        &self,
-        lat: &Lattice,
-        pos: usize,
-        states: &'s BTreeMap<(String, u16), PathState>,
-    ) -> Vec<&'s PathState> {
+    fn frontier<'s>(&self, states: &'s BTreeMap<(String, u16), PathState>) -> Vec<&'s PathState> {
         let mut all: Vec<&PathState> = states.values().collect();
         if self.beam == 0 || all.len() <= self.beam {
             return all;
         }
-        let lb = if self.frontier_lb {
-            self.min_syllable_cost(lat)
-                .saturating_mul(i32::try_from(lat.len().saturating_sub(pos)).unwrap_or(i32::MAX))
-        } else {
-            0
-        };
-        all.sort_by(|a, b| {
-            (a.cost.saturating_add(lb), a.len, a.key()).cmp(&(
-                b.cost.saturating_add(lb),
-                b.len,
-                b.key(),
-            ))
-        });
-        let primary = self.beam;
-        if self.frontier_tail == 0 {
-            all.truncate(primary);
-            return all;
-        }
-        let keep = all.split_off(primary);
-        let scan = (self.frontier_tail * 4).min(keep.len());
-        let mut rated: Vec<(f64, usize, &PathState)> = Vec::new();
-        for (i, st) in keep[..scan].iter().enumerate() {
-            let mut potential = f64::MIN;
-            for edge in lat.edges_from(pos) {
-                let p = self.scorer.bigram_potential(st.prev_word(), &edge.surface);
-                if p > potential {
-                    potential = p;
-                }
-            }
-            rated.push((potential, i, st));
-        }
-        rated.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.1.cmp(&b.1))
-        });
-        all.extend(
-            rated
-                .into_iter()
-                .take(self.frontier_tail)
-                .map(|(_, _, st)| st),
-        );
+        all.sort_by(|a, b| path_less_stable(a, b));
+        all.truncate(self.beam);
         all
-    }
-
-    /// 詞格內單音節邊的最小詞成本；[`Decoder::frontier_lb`] 的每音節下方估計。
-    ///
-    /// 這是粗估計：不含 bigram 內插的負差額（強 bigram 可以讓實際一步比這
-    /// 更低），也不含連接成本。同一個位置的邊集相同，這個值對該位置所有
-    /// 狀態是同一個常數，不改變排序（見 `docs/port/decoder.md`）。
-    fn min_syllable_cost(&self, lat: &Lattice) -> i32 {
-        let mut min = i32::MAX;
-        for pos in 0..lat.len() {
-            for edge in lat.edges_from(pos) {
-                if edge.len() == 1 && edge.cost < min {
-                    min = edge.cost;
-                }
-            }
-        }
-        if min == i32::MAX {
-            0
-        } else {
-            min
-        }
     }
 
     /// 尾端前綴延伸：只保留每個顯示字串成本最低者。
@@ -1222,138 +1136,5 @@ mod tests {
 
     fn d_edges(lat: &Lattice) -> Vec<Edge> {
         lat.edges_from(0).to_vec()
-    }
-
-    /// 可逐詞設定機率的 LM；重現 鬱／育 的「前綴貴、後續 bigram 強」結構。
-    struct WordLm {
-        unigrams: Vec<(&'static str, f64)>,
-        bigrams: Vec<((&'static str, &'static str), f64)>,
-    }
-
-    impl crate::score::BigramLm for WordLm {
-        fn uni(&self, word: &str) -> f64 {
-            self.unigrams
-                .iter()
-                .find(|(w, _)| *w == word)
-                .map_or(crate::score::UNSEEN_UNIGRAM, |(_, p)| *p)
-        }
-
-        fn bi(&self, left: &str, word: &str) -> f64 {
-            self.bigrams
-                .iter()
-                .find(|((l, w), _)| *l == left && *w == word)
-                .map_or(0.0, |(_, p)| *p)
-        }
-
-        fn bigram_count(&self) -> usize {
-            self.bigrams.len()
-        }
-    }
-
-    /// 鬱症結構：鬱 前綴貴（uni 低），但 鬱→症 bigram 強；育 前綴便宜。
-    ///
-    /// beam=1 時純累計成本在 pos=1 就把 鬱 剪掉（育 比較便宜），
-    /// 之後才發現 鬱症 的總成本其實更低。
-    fn yu_fixture() -> (InMemoryLexicon, ScoreContext, WordLm) {
-        let mut lex = InMemoryLexicon::new();
-        for (w, r, c) in [
-            ("育", "ㄩˋ", 10),
-            ("鬱", "ㄩˋ", 30),
-            ("症", "ㄓㄥˋ", 5),
-            ("正", "ㄓㄥˋ", 5),
-        ] {
-            lex.push(entry(w, r, c));
-        }
-        let ctx = ScoreContext {
-            length_bonus: 0,
-            unknown_cost: 1000,
-            connection: crate::score::ConnectionMatrix::with_fallback(0),
-            ..Default::default()
-        };
-        let lm = WordLm {
-            unigrams: vec![("育", 0.5), ("鬱", 0.05), ("症", 0.005), ("正", 0.005)],
-            bigrams: vec![
-                (("<s>", "育"), 0.9),
-                (("<s>", "鬱"), 0.001),
-                (("育", "症"), 0.001),
-                (("鬱", "症"), 0.9),
-            ],
-        };
-        (lex, ctx, lm)
-    }
-
-    #[test]
-    fn frontier_params_default_off() {
-        let (lex, ctx, _) = yu_fixture();
-        let d = Decoder::new(&lex, &ctx);
-        assert!(!d.frontier_lb, "下方估計預設關");
-        assert_eq!(d.frontier_tail, 0, "分層保留預設關");
-    }
-
-    #[test]
-    fn frontier_lb_does_not_change_selection() {
-        // (a) 剩餘音節的下方估計在同一個位置對所有狀態是同一個常數，
-        // 不改變排序：開關的結果必須逐位相同（包含平分的穩定鍵排序）。
-        let (lex, ctx, lm) = yu_fixture();
-        let lat = build(&["ㄩˋ", "ㄓㄥˋ"], &lex, &ctx);
-        let scorer = crate::score::LmScorer::new(&ctx, &lm);
-        let mut off = Decoder::new(&lex, &ctx).with_scorer(&scorer);
-        off.beam = 1;
-        let mut on = Decoder::new(&lex, &ctx).with_scorer(&scorer);
-        on.beam = 1;
-        on.frontier_lb = true;
-        assert_eq!(
-            off.best(&lat, &Locks::new(), false),
-            on.best(&lat, &Locks::new(), false),
-            "下方估計不改變最佳路徑"
-        );
-        assert_eq!(
-            off.nbest(&lat, &Locks::new(), false, 4).0,
-            on.nbest(&lat, &Locks::new(), false, 4).0,
-            "下方估計不改變 n-best"
-        );
-    }
-
-    #[test]
-    fn frontier_tail_keeps_strong_bigram_path() {
-        // (b) 分層保留：beam=1 時純成本剪掉 鬱；frontier_tail=1 用
-        // bigram 潛力把 鬱 留下來，總成本更低的 鬱症 成為第一名。
-        let (lex, ctx, lm) = yu_fixture();
-        let lat = build(&["ㄩˋ", "ㄓㄥˋ"], &lex, &ctx);
-        let scorer = crate::score::LmScorer::new(&ctx, &lm);
-        let mut plain = Decoder::new(&lex, &ctx).with_scorer(&scorer);
-        plain.beam = 1;
-        let (segs, plain_cost) = plain.best(&lat, &Locks::new(), false);
-        assert_eq!(text(&segs), "育症", "純累計成本先剪掉 鬱");
-
-        let mut tiered = Decoder::new(&lex, &ctx).with_scorer(&scorer);
-        tiered.beam = 1;
-        tiered.frontier_tail = 1;
-        let (segs, cost) = tiered.best(&lat, &Locks::new(), false);
-        assert_eq!(
-            text(&segs),
-            "鬱症",
-            "分層保留要用 bigram 潛力留住 鬱：{segs:?}"
-        );
-        assert!(cost < plain_cost, "鬱症 的總成本必須低於 育症");
-
-        // nbest 路徑（frontier_keys）也要有同樣的保留。
-        let mut plain_rows = Decoder::new(&lex, &ctx).with_scorer(&scorer);
-        plain_rows.beam = 1;
-        let (rows, _) = plain_rows.nbest(&lat, &Locks::new(), false, 4);
-        assert!(
-            !rows.iter().any(|h| h.text == "鬱症"),
-            "沒有分層保留時 鬱症 不會出現：{:?}",
-            rows.iter().map(|h| h.text.as_str()).collect::<Vec<_>>()
-        );
-        let mut tiered_rows = Decoder::new(&lex, &ctx).with_scorer(&scorer);
-        tiered_rows.beam = 1;
-        tiered_rows.frontier_tail = 1;
-        let (rows, _) = tiered_rows.nbest(&lat, &Locks::new(), false, 4);
-        assert!(
-            rows.iter().any(|h| h.text == "鬱症"),
-            "分層保留後 鬱症 要進 n-best：{:?}",
-            rows.iter().map(|h| h.text.as_str()).collect::<Vec<_>>()
-        );
     }
 }

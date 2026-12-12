@@ -208,13 +208,8 @@ impl Decoder<'_> {
     /// 有 bigram 時用 `beam`；沒有 bigram（`beam = 0`）時仍以最終候選數 `k`
     /// 為上限。完全不剪枝會讓同音字極多的讀音把整條 beam 展開，而展開超過
     /// `k` 個前詞狀態本來就不可能全部進到輸出。
-    ///
-    /// `frontier_lb`／`frontier_tail` 的準則與量測結論見
-    /// `docs/port/decoder.md`「frontier 剪枝準則」。
     fn frontier_keys<'a>(
         &self,
-        lat: &Lattice,
-        pos: usize,
         level: &BTreeMap<(&'a str, u16), Vec<u32>>,
         arena: &Arena,
         k: usize,
@@ -223,52 +218,10 @@ impl Decoder<'_> {
         if level.len() <= beam {
             return level.keys().cloned().collect();
         }
-        // `frontier_lb`：剩餘音節的下方估計。同一個位置的邊集與剩餘音節數
-        // 相同，這個常數對所有鍵一樣，不改變排序（實測逐位元組相同）。
-        // 平分時沿用與預設相同的穩定鍵排序，確認是真正的 no-op。
-        let lb = if self.frontier_lb {
-            self.min_syllable_cost(lat)
-                .saturating_mul(i32::try_from(lat.len().saturating_sub(pos)).unwrap_or(i32::MAX))
-        } else {
-            0
-        };
         let mut scored: Vec<(&(&str, u16), &Vec<u32>)> = level.iter().collect();
-        scored.sort_by(|a, b| {
-            let (na, nb) = (arena.node(a.1[0]), arena.node(b.1[0]));
-            (na.cost.saturating_add(lb), na.len)
-                .cmp(&(nb.cost.saturating_add(lb), nb.len))
-                .then_with(|| arena.key(a.1[0]).cmp(&arena.key(b.1[0])))
-        });
-        let primary: Vec<(&'a str, u16)> = scored[..beam].iter().map(|(key, _)| **key).collect();
-        if self.frontier_tail == 0 {
-            return primary;
-        }
-        let scan = (self.frontier_tail * 4).min(scored.len() - beam);
-        let mut rated: Vec<(f64, usize, &'a str, u16)> = Vec::new();
-        for (i, (key, paths)) in scored[beam..beam + scan].iter().enumerate() {
-            let prev = arena.prev_word(paths[0]);
-            let mut potential = f64::MIN;
-            for edge in lat.edges_from(pos) {
-                let p = self.scorer.bigram_potential(prev, &edge.surface);
-                if p > potential {
-                    potential = p;
-                }
-            }
-            rated.push((potential, i, key.0, key.1));
-        }
-        rated.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.1.cmp(&b.1))
-        });
-        let mut out = primary;
-        out.extend(
-            rated
-                .into_iter()
-                .take(self.frontier_tail)
-                .map(|(_, _, surface, pos)| (surface, pos)),
-        );
-        out
+        scored.sort_by(|a, b| arena.less_stable(a.1[0], b.1[0]));
+        scored.truncate(beam);
+        scored.into_iter().map(|(key, _)| *key).collect()
     }
 
     /// N-best 解碼。
@@ -293,7 +246,7 @@ impl Decoder<'_> {
             if level.is_empty() {
                 continue;
             }
-            for key in self.frontier_keys(lat, pos, &level, &arena, k) {
+            for key in self.frontier_keys(&level, &arena, k) {
                 let paths = &level[&key];
                 for edge in lat.edges_from(pos) {
                     if !allowed(locks, edge.start, edge.end, &edge.surface) {

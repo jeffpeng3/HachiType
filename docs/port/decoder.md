@@ -190,13 +190,19 @@ bigram 強（這一步 1586，比 育→症 的 6488 便宜 4902），比 育症
 21767 比 鬱+症 單字組合 14779 貴，強 bigram 只存在於 LM，不存在於
 詞條成本。
 
-### 4.3 兩個「保留更多 frontier」方向的量測
+### 4.3 兩個「保留更多 frontier」方向的量測（程式已刪，數字留存）
 
-兩個方向都做成 `Decoder` 的可選欄位，**預設關**：
+兩個方向都曾用暫態的 `Decoder` 欄位實作並量測：`frontier_lb`（下方
+估計）與 `frontier_tail`（分層保留，含 `Scorer::bigram_potential` 與
+`min_syllable_cost()`）。量測結論是兩個都不該進產品路徑，**程式已全數
+刪除**（本 repo 規則：死欄位、永遠不跑的 if 直接刪，見 `AGENTS.md`
+「專案相容性原則」）；這兩個參數在產品路徑完全不可達（無 env、無
+CLI、呼叫端不設），留著只是熱路徑上永遠 false 的 if。完整實作與量測
+程式在 commit `2c4ba8c`（`git show 2c4ba8c`），重測時抄回、量完再刪。
 
-**(a) `frontier_lb`——admissible 下方估計（預設關）**
+**(a) `frontier_lb`——admissible 下方估計**
 
-- 實作：frontier 分數加 `(n − pos) × 詞格單音節邊最小詞成本`
+- 量測實作：frontier 分數加 `(n − pos) × 詞格單音節邊最小詞成本`
   （`frontier()` 與 `frontier_keys()`）。
 - **可證明是 no-op**：同一個位置的邊集與剩餘音節數對所有狀態相同，
   這個項是同一個常數，不改變排序、不改變剪枝。實測 `--cases` 輸出與
@@ -205,32 +211,36 @@ bigram 強（這一步 1586，比 育→症 的 6488 便宜 4902），比 育症
 - 更強的理由：**「保證不剪掉最優路徑」的下方估計必須是精確的後綴
   最優成本**（＝向後完整 DP＝不需要剪枝）；任何依賴前詞的「下界」
   都必須用實際 bigram 機率（bi 可以是 0，不是下界）。**在這個架構
-  裡，admissible 與 useful 互斥。** 參數保留，把這個結論釘在程式裡。
+  裡，admissible 與 useful 互斥。**
 
-**(b) `frontier_tail`——依 bigram 潛力分層保留（預設關）**
+**(b) `frontier_tail`——依 bigram 潛力分層保留**
 
-- 實作：主分數（累計成本）的 top-`beam` 之外，從接下來
-  `4 × frontier_tail` 個 key 裡，按 `Scorer::bigram_potential`
-  （內插機率 `μ·P_bi + (1−μ)·P_uni`）的最大值再留 `frontier_tail` 個。
+- 量測實作：主分數（累計成本）的 top-`beam` 之外，從接下來
+  `4 × tail` 個 key 裡，按 bigram 內插機率 `μ·P_bi + (1−μ)·P_uni`
+  的最大值再留 `tail` 個。
 - **鬱症 case：tail=3 是最小修好值**（掃描窗 12 涵蓋鬱的 #19；
   tail=2 的窗 8 不夠）。修好後 rank 1，cost 45242。
-- **1151 題**（`--cases` SHA：預設/lb `0c8c1010…`、tail4 `419ae594…`、
-  tail8 `1ff027f1…`）：
+- **1151 題**（`ht-cli bench --top 32`；`--cases` SHA：預設與 lb
+  `0c8c1010…`、tail3 `2e8e54bc…`、tail4 `419ae594…`、
+  tail8 `1ff027f1…`、tail16 `a22a9269…`）：
 
-  | 設定 | top1 | top5 | top10 | oracle@32 | OOV | CER |
-  |---|---:|---:|---:|---:|---:|---:|
-  | 預設 | 79.4% | 95.7% | 96.9% | 98.3% | 1.7% | 3.47% |
-  | `frontier_lb` | 79.4% | 95.7% | 96.9% | 98.3% | 1.7% | 3.47% |
-  | `frontier_tail=4` | 79.5% | 95.8% | 97.1% | 98.6% | 1.4% | 3.42% |
-  | `frontier_tail=8` | 79.5% | 95.8% | 97.0% | 98.6% | 1.4% | 3.42% |
+  | 設定 | top1 | top5 | top10 | oracle@32 | OOV | CER | 80 音節 p95 |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | 預設 | 79.4% | 95.7% | 96.9% | 98.3% | 1.7% | 3.47% | 8.76ms |
+  | `frontier_lb` | 79.4% | 95.7% | 96.9% | 98.3% | 1.7% | 3.47% | 8.65ms |
+  | `frontier_tail=3` | 79.5% | 95.8% | 97.0% | 98.5% | 1.5% | 3.42% | 12.80ms（**+46%**） |
+  | `frontier_tail=4` | 79.5% | 95.8% | 97.1% | 98.6% | 1.4% | 3.42% | 12.87ms（+47%） |
+  | `frontier_tail=8` | 79.5% | 95.8% | 97.0% | 98.6% | 1.4% | 3.42% | 19.25ms（+120%） |
+  | `frontier_tail=16` | 79.5% | 95.8% | 97.0% | 98.6% | 1.4% | 3.42% | 22.81ms（+160%） |
 
-  tail=4 對基準：改對 1（鬱症）、改壞 0，McNemar p=1.0000，Δtop1 95%
-  區間 [0, 3] 列、ΔCER [−0.12, 0.00] 百分點——**不顯著**。其餘 3 個
-  top-1 改變全是「本來就錯、還是錯」：`dev/user-reported/1`、
-  `dev/oov/1`、`probe/s2r-probe/55` 的 鏡/淨 同音，正解「拭鏡布」
-  排名 13→17、8→9、8→9（被 拭淨布 卡住）。
+  tail=3／4／8／16 對基準都是同一組數字：改對 1（鬱症）、改壞 0，
+  McNemar p=1.0000，Δtop1 95% 區間 [0, 3] 列、ΔCER [−0.12, 0.00]
+  百分點——**不顯著**。其餘 3 個 top-1 改變全是「本來就錯、還是
+  錯」：`dev/user-reported/1`、`dev/oov/1`、`probe/s2r-probe/55`
+  的 鏡/淨 同音，正解「拭鏡布」排名 13→17、8→9、8→9（被 拭淨布
+  卡住）。
 - **延遲**（release，逐鍵 `Session::press` 的 CPU time，與
-  `zh_long_latency` 同計時法）：
+  `zh_long_latency` 同計時法；20 音節 p95）：
 
   | 設定 | 80 音節 p50 | 80 音節 p95 | 20 音節 p95 |
   |---|---:|---:|---:|
@@ -241,11 +251,11 @@ bigram 強（這一步 1586，比 育→症 的 6488 便宜 4902），比 育症
   | `frontier_tail=8` | 29.5µs | 19.25ms（+120%） | 15.56ms（+117%） |
   | `frontier_tail=16` | 26.0µs | 22.81ms（+160%） | 20.78ms（+190%） |
 
-### 4.4 結論：不改預設
+### 4.4 結論：不改預設、程式刪除
 
 驗收線是「修好 case 且 p95 沒有可觀惡化（< +20%）」：`frontier_tail=3`
 修好 case，但 80 音節 p95 **+46%**——超過預算兩倍多。**維持
-`DEFAULT_BEAM = 8`、`frontier_lb = false`、`frontier_tail = 0`。**
+`DEFAULT_BEAM = 8`，兩個方向都不進產品路徑。**
 
 不改的原因：
 
@@ -253,35 +263,46 @@ bigram 強（這一步 1586，比 育→症 的 6488 便宜 4902），比 育症
 2. 最小修好配置的逐鍵成本 +46%；逐鍵熱路徑每鍵都付 bigram 掃描。
 3. 根因不是「beam 太窄」，是「排序函數沒有 lookahead」：加寬 beam 或
    分層保留都是補丁，真正的修復點在成本模型或排序（下節）。
+4. 兩個參數在產品路徑不可達（無 env、無 CLI、呼叫端不設），留著就是
+   死碼——依「專案相容性原則」直接刪，結論與量測數字留在本節。
 
 ### 4.5 未來若要做該怎麼做
 
-1. **把放寬放在 settle，不放在逐鍵**：settle 整句重解是離線窗口
+1. **可做的下一步——修成本模型而不是修搜尋**：鬱症的詞條成本 21767
+   比 鬱+症 單字組合 14779 貴——強 bigram 只在 LM、不在詞條成本，
+   詞條與 bigram 對同一個組合**重複計費**。校準詞條成本（多音節詞
+   詞條加權）或讓 unigram 吸收 bigram 的一部分，搜尋不用動、延遲
+   不用付。這是四個方向裡唯一不需要付逐鍵成本的。
+2. **把放寬放在 settle，不放在逐鍵**：settle 整句重解是離線窗口
    （200ms 預算＋自適應 cap），逐鍵路徑維持 beam=8。只放寬
    `redecode_full` 的 beam 不影響打字延遲；要量的是 settle 的
    `timed_out` 與 `applied_changed`。
-2. **詞級後綴下界取代位置級下界**：`suffix_table()` 已經算「從 `at`
+3. **詞級後綴下界取代位置級下界**：`suffix_table()` 已經算「從 `at`
    到結尾的最佳成本」（詞性級）。延伸到（前詞, 詞性）級並拿來排
    frontier，就是 A* 的精確 heuristic——可加、不剪最優路徑，代價是
    一次向後 DP（解碼約 2 倍）。4.3(a) 的位置級下界已證明無效，只有
    這個詞級精確版有作用。
-3. **修成本模型而不是修搜尋**：鬱症的詞條成本 21767 比 鬱+症 單字
-   組合 14779 貴——強 bigram 只在 LM、不在詞條成本，詞條與 bigram
-   對同一個組合重複計費。校準詞條成本（多音節詞詞條加權）或讓
-   unigram 吸收 bigram 的一部分，搜尋不用動。
-4. **分層保留若要做**：`frontier_tail` 的掃描窗改自適應（例如只掃
-   到第 `2×beam` 個 key、且只有第 beam 與 beam+1 名的分差小於門檻
-   時才掃），並把逐鍵與 settle 分開量；預設維持 0。
+4. **分層保留若要做**：掃描窗改自適應（例如只掃到第 `2×beam` 個
+   key、且只有第 beam 與 beam+1 名的分差小於門檻時才掃），並把逐鍵
+   與 settle 分開量；在拿出「p95 < +20% 且收益顯著」的量測之前，
+   不要進產品路徑。
 
 ### 4.6 量測方法（可重現）
 
 - 1151 題：`ht-cli bench --root /mnt/work/jc/eval/bopomola --top 32
-  --cases <file> --rowstats <file>`；參數開關是量測用的暫態環境變數
-  （`HT_FRONTIER_LB`／`HT_FRONTIER_TAIL`，**不在版控**，量完已移除）；
-  重現方式＝在 `ZhConverter::nbest_with_stats`、`zh_decoder`、
-  `redecode_full` 三處暫接開關，或直接在探針裡設 `Decoder` 欄位。
-- 延遲：80／20 音節逐鍵 `Session::press` 的 CPU time（`ht_testdata::cpu`，
-  與 `zh_long_latency` 同構），release。
+  --cases <file> --rowstats <file>`；配對統計用
+  `scripts/eval/stats.py compare <基準> <新> --label <…>`。
+- 分層保留與 env 開關：**需要暫態接回，不用留程式**。完整實作在
+  commit `2c4ba8c`（`git show 2c4ba8c`：`Decoder` 的 `frontier_lb`／
+  `frontier_tail` 欄位、`frontier()`／`frontier_keys()` 的分層邏輯、
+  `Scorer::bigram_potential`、三處暫態 env 開關
+  `HT_FRONTIER_LB`／`HT_FRONTIER_TAIL`——`ZhConverter::nbest_with_stats`、
+  `zh_decoder`、`redecode_full`）。重測：抄回→量→還原，產品分支保持
+  沒有這些符號。
+- 延遲：80／20 音節逐鍵 `Session::press` 的 CPU time
+  （`ht_testdata::cpu`，與 `zh_long_latency` 同構），release；或暫時
+  把 `zh_decoder`／`redecode_full` 接上同一組 env 開關後跑
+  `cargo test --release -p ht-core --test zh_long_latency`。
 - 鬱症追蹤：beam 掃描 {0, 4, 8, …, 1024} ＋ `nbest` loop 重現（重現
   與實際輸出的差異只在 32 候選平分的穩定鍵排序，血緣與排名一致）。
 
