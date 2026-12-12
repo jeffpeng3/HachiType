@@ -147,6 +147,7 @@ class LmNoiseTest(unittest.TestCase):
                     lift=8.0,
                     max_prev_total=30_000,
                     max_word_chars=1,
+                    surnames=None,
                     known_words=None,
                 )
             )
@@ -180,6 +181,80 @@ class LmNoiseTest(unittest.TestCase):
             lm_noise.main(argv + ["--out", str(out2)])
             self.assertEqual(out1.read_bytes(), out2.read_bytes())
             self.assertEqual(out1.read_text(encoding="utf-8"), "", "已知詞的合成候選不排除")
+
+    def _surname_lm(self, tmp: Path) -> tuple[Path, Path]:
+        # 廖|欽：count 14、lift 52.9；藝|店：count 10、lift 8.42。
+        unigrams = [
+            ("店", 1.15523173008e-4),
+            ("廖", 1e-4),
+            ("欽", 2.28346179938e-5),
+            ("藝", 4.5e-5),
+        ]
+        bigrams = [
+            ("廖", "欽", 0.0012087957967),
+            ("藝", "店", 0.000973274386158),
+        ]
+        vocab = ["店", "廖", "欽", "藝"]
+        contexts = [
+            (1, 20_000, [(2, 14)]),
+            (3, 23_279, [(0, 10)]),
+        ]
+        lm_path = tmp / "lm.bin"
+        counts_path = tmp / "bigram.sjlm"
+        lm_path.write_bytes(build_lm(unigrams, bigrams))
+        counts_path.write_bytes(build_sjlm(vocab, contexts))
+        return lm_path, counts_path
+
+    def test_surname_prev_is_protected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lm_path, counts_path = self._surname_lm(Path(tmp))
+            lm = lm_noise.Lm(lm_path)
+            sjlm = lm_noise.Sjlm(counts_path)
+            rows = list(
+                lm_noise.detect(
+                    lm,
+                    sjlm.low_counts(20),
+                    sjlm.prev_totals(),
+                    sjlm.id,
+                    min_count=20,
+                    lift=8.0,
+                    max_prev_total=30_000,
+                    max_word_chars=1,
+                    surnames={"廖"},
+                    known_words=None,
+                )
+            )
+            self.assertEqual([(left, right) for left, right, *_ in rows], [("藝", "店")])
+
+    def test_surname_file_cli_and_opt_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            lm_path, counts_path = self._surname_lm(tmp)
+            surname_path = tmp / "surnames.txt"
+            surname_path.write_text("# 常見姓氏\n\n廖\n", encoding="utf-8")
+            argv = ["--lm", str(lm_path), "--counts", str(counts_path)]
+            protected = tmp / "protected.txt"
+            lm_noise.main(
+                argv + ["--surname-file", str(surname_path), "--out", str(protected)]
+            )
+            self.assertEqual(protected.read_text(encoding="utf-8"), "藝=店\n")
+            unprotected = tmp / "unprotected.txt"
+            lm_noise.main(
+                argv + ["--no-surname-protection", "--out", str(unprotected)]
+            )
+            self.assertEqual(
+                unprotected.read_text(encoding="utf-8"), "廖=欽\n藝=店\n"
+            )
+
+    def test_load_surnames_skips_comments_and_blanks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "surnames.txt"
+            path.write_text("# 註解\n\n廖\n余\n", encoding="utf-8")
+            self.assertEqual(lm_noise.load_surnames(path), {"廖", "余"})
+
+    def test_default_surname_list_covers_the_motivating_names(self):
+        surnames = lm_noise.load_surnames(lm_noise.DEFAULT_SURNAME_FILE)
+        self.assertTrue({"廖", "余", "陳", "林"} <= surnames)
 
 
 if __name__ == "__main__":
