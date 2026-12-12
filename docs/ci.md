@@ -108,6 +108,11 @@ clippy（meta profile）與 release dev 產物，`linux` 產的是 test profile 
 共用一個 key 時兩邊互相覆蓋，每次都得重編。代價是多一台 runner 與一個 2～3 GB
 的 key（配額見下節）。
 
+dev-only bin 也要過 clippy（`--features dev`）：一般 workspace clippy 看不到
+`required-features = ["dev"]` 的 bin，`cargo check --release --features dev` 又只驗
+型別。`linux-lint` 在既有 clippy 之後再跑
+`scripts/check.sh --workspace --all-targets --features dev -- -D warnings`。
+
 ### 全量只跑一輪：`--features dev` 併入、真實資料測試改掃 log
 
 - 測試步驟改成 `verify-data-bundle-tests.sh "${HT_IMEDATA}" --features dev`，
