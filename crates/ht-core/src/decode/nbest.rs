@@ -340,14 +340,22 @@ impl Decoder<'_> {
                 stats.retained_prefixes += paths.len();
             }
         }
-        // 選字模型只重排首選；沒有安裝模型或不符合模型契約時保持統計順序。
+        (result, stats)
+    }
+
+    /// 注音選字模型重排：統計 n-best 的最後一步。
+    ///
+    /// 呼叫端必須在**所有**其他重排（個人學習、固定替身、字典路徑優先）之後
+    /// 才呼叫這個，否則那些依成本重排的步驟會把這裡的提升抵銷掉（2026-12-13
+    /// 前的 `nbest` 在內部呼叫 `rerank_nbest`，因此永遠被抵銷、模型等於沒開）。
+    /// 沒有安裝模型、音節數或候選數不符合契約時原樣保留。
+    pub fn rerank_select(&self, hypotheses: &mut Vec<Hypothesis>, lat: &Lattice) {
         crate::zh::select::rerank_nbest(
-            &mut result,
+            hypotheses,
             lat.readings(),
             self.select_context,
             self.select_options,
         );
-        (result, stats)
     }
 
     /// 以已知文字限制路徑，只用於錯誤分層。
@@ -538,6 +546,30 @@ mod tests {
         let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
         assert!(texts.contains(&"假乙"));
         assert_eq!(texts.iter().filter(|t| **t == "甲乙").count(), 1);
+    }
+
+    /// `rerank_select` 是獨立的最後一步，不在 `nbest` 內部；沒有安裝模型時是
+    /// no-op（保持 `nbest` 的統計／成本順序）。這釘住 2026-12-13 的修正：
+    /// 選字模型重排若留在 `nbest` 內，會被後續依成本的重排（個人學習、
+    /// `apply_rerank`）抵銷，模型等於沒開。
+    #[test]
+    fn rerank_select_is_separate_and_noop_without_model() {
+        crate::zh::select::clear();
+        let mut lex = InMemoryLexicon::new();
+        lex.push(entry("甲", "ㄐㄧㄚˇ", 5));
+        lex.push(entry("假", "ㄐㄧㄚˇ", 6));
+        lex.push(entry("乙", "ㄧˇ", 5));
+        let ctx = ctx();
+        let lat = Lattice::build(&["ㄐㄧㄚˇ", "ㄧˇ"], &lex, &ctx).expect("建立詞格");
+        let d = Decoder::new(&lex, &ctx);
+        let (rows, _) = d.nbest(&lat, &Locks::new(), false, 8);
+        let mut selected = rows.clone();
+        d.rerank_select(&mut selected, &lat);
+        assert_eq!(
+            selected.iter().map(|h| h.cost).collect::<Vec<_>>(),
+            rows.iter().map(|h| h.cost).collect::<Vec<_>>(),
+            "沒有模型時 rerank_select 不改順序"
+        );
     }
 
     #[test]

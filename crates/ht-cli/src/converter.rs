@@ -123,7 +123,11 @@ impl ZhConverter {
                 decoder.beam = ht_core::decode::DEFAULT_BEAM;
                 decoder.select_context = context;
                 decoder.select_options = self.select;
-                let (hypotheses, _) = decoder.nbest(&lattice, &Locks::new(), false, n);
+                let (mut hypotheses, _) = decoder.nbest(&lattice, &Locks::new(), false, n);
+                // 個人學習先排（與 `rank_candidates` 同鍵），選字模型最後套
+                // 用，避免被依成本的重排抵銷。
+                hypotheses.sort_by_key(|h| self.personal.rank_key(&h.text, reading, h.cost));
+                decoder.rerank_select(&mut hypotheses, &lattice);
                 let stats = LmQueryStats {
                     queries: scorer.queries(),
                     hits: scorer.hits(),
@@ -134,11 +138,13 @@ impl ZhConverter {
                 let mut decoder = Decoder::new(&self.resources.lexicon, &self.resources.ctx);
                 decoder.select_context = context;
                 decoder.select_options = self.select;
-                let (hypotheses, _) = decoder.nbest(&lattice, &Locks::new(), false, n);
+                let (mut hypotheses, _) = decoder.nbest(&lattice, &Locks::new(), false, n);
+                hypotheses.sort_by_key(|h| self.personal.rank_key(&h.text, reading, h.cost));
+                decoder.rerank_select(&mut hypotheses, &lattice);
                 (hypotheses, LmQueryStats::default())
             }
         };
-        let mut ranked: Vec<Candidate> = hypotheses
+        let ranked: Vec<Candidate> = hypotheses
             .into_iter()
             .map(|hypothesis| {
                 Candidate::new(
@@ -149,7 +155,6 @@ impl ZhConverter {
                 )
             })
             .collect();
-        self.personal.rank_candidates(&mut ranked, reading);
         (ranked, stats)
     }
 }

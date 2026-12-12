@@ -130,9 +130,10 @@ lane 被 `go`／ㄕㄟ 的原型詞碰撞重置，已於 2026-12-12 修正）。
 
 ## 4. zh-select 重排的現況、前文與 gating（2026-12-12，預設全關）
 
-注音候選的神經重排在 `crates/ht-core/src/zh/select.rs`：`Decoder::nbest` 的最後
-呼叫 `rerank_nbest`（`crates/ht-core/src/decode/nbest.rs`），模型缺席、音節數不在
-`min..=max_syllables`、或合法候選不在 `2..=max_candidates` 時原樣保留統計排序。
+注音候選的神經重排在 `crates/ht-core/src/zh/select.rs`：統計 n-best 的最後一步
+`Decoder::rerank_select`（`crates/ht-core/src/decode/nbest.rs`）呼叫 `rerank_nbest`，
+模型缺席、音節數不在 `min..=max_syllables`、或合法候選不在 `2..=max_candidates`
+時原樣保留統計排序。
 
 既有設定（`SelectConfig::default()`）：`weight = 0.5`、`margin = 3.0`；前文固定空
 字串；重排範圍是**全部**詞表內的候選（最多 `max_candidates`，目前 16）。合法候選
@@ -159,6 +160,35 @@ C（top-3 gating）／D（前文＋gating）四組的 top1／top5／top10／orac
 相同；`--cases` 的 SHA 四組一致。模型分數確實隨前文變（同一題前文不同、分數不同），
 但融合後沒有任何候選超過 `margin = 3.0`，所以排序不動。延遲見
 `/tmp/opencode/select-context-result.md`。結論：**不改預設**。
+
+### 2026-12-13「0 次覆寫」矛盾的診斷與修正
+
+上一輪（`weight=100`、`margin=0`、gate=3、tune 920）看到「913 次推論、0 次覆寫」，
+但 probe 直接呼叫 `SelectModel::score` 時候選分數確實不同。兩個原因：
+
+1. **模型檔**：當時用 `/tmp` 的量化副本；資料根的 `model.q8_0.gguf` 缺 `ht.quant`
+   metadata、`QuantZhSelect::load` 拒載。用 repo 自己的工具重量化即修復
+   （`candle-zh-check --convert --quant q8_0 --model-dir <目錄>`，`HT_ZH_SELECT_WEIGHTS`
+   指向它）。**不改資料根。**
+2. **抵銷 bug（真正核心）**：`rerank_nbest` 當時在 `Decoder::nbest` 內部呼叫，而
+   `nbest` 之後每個呼叫端都又依成本重排——`ZhConverter::nbest_with_stats_context`
+   的 `rank_candidates`、引擎 `rank_zh_hypotheses`（個人學習＋`apply_rerank`）、
+   settle 的 `rank_for_redecode`。提升被這些 cost 重排抵銷，模型等於沒開，所以
+   「分數有差、融合卻永遠不改排序」。修正：`rerank_nbest` 移出 `nbest`，改成獨立的
+   `Decoder::rerank_select`，由呼叫端在**所有**其他重排之後當最後一步呼叫。
+
+修正後產品路徑（`ht-cli bench`）量測（寬鬆、gate=3）：
+
+| | off（純統計） | on（0.5／3.0） |
+|---|---|---|
+| tune 920 | 80.8% | 81.3%（＋5） |
+| holdout 231 | 74.0%（CER 4.22%） | 75.3%（CER 4.07%，改對 3／改壞 0，McNemar p=0.25） |
+
+模型修好了但效應很小、holdout 不顯著。**`zh-select-scan` 的校準表不可信**：它用自己的
+`choose_gated` 重現，候選集與計分和產品路徑不同（tune 2／2 給 84.5%，產品只有 81.3%；
+holdout 給 p=0.0117，產品 p=0.25），高估約 6 倍。校準一律以 `ht-cli bench` 為準。
+結論：`weight = 2.0`／`margin = 2.0` **不達改預設條件**（產品 holdout p=0.25），
+**預設維持 `0.5`／`3.0`**。
 
 ## 5. frontier 剪枝準則（2026-12-13 量測：鬱症 case 與兩個保留方向）
 

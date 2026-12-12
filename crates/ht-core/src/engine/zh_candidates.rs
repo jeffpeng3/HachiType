@@ -832,10 +832,11 @@ impl ZhEngine {
             let decoder = zh_decoder(lexicon, &self.ctx, scorer.as_ref())
                 .with_select_context(a.committed)
                 .with_select_options(select_options_in(a.config));
-            // 顯示與候選共用同一份排序：nbest → 個人學習 → rerank。
+            // 顯示與候選共用同一份排序：nbest → 個人學習 → 選字模型 → 字典路徑優先。
             let (found, _) =
                 decoder.nbest(&lattice, &window_locks, false, max_candidates_in(a.config));
             let mut found = self.rank_zh_hypotheses(found, &window_reading, a.config, a.hint);
+            decoder.rerank_select(&mut found, &lattice);
             Self::prefer_dictionary_hypothesis(&mut found, &window_literal);
             let (surface, segments) = if let Some(best) = found.first() {
                 (best.text.clone(), best.segments.clone())
@@ -1733,7 +1734,8 @@ impl ZhEngine {
         let decoder = zh_decoder(lexicon, &self.ctx, scorer.as_ref());
         let (hypotheses, _) =
             decoder.nbest(&lattice, &Locks::new(), false, max_candidates_in(config));
-        let hypotheses = self.rank_zh_hypotheses(hypotheses, reading, config, hint);
+        let mut hypotheses = self.rank_zh_hypotheses(hypotheses, reading, config, hint);
+        decoder.rerank_select(&mut hypotheses, &lattice);
         let literal = reading.to_string();
         let mut out: Vec<Candidate> = Vec::new();
         for hypothesis in hypotheses {
@@ -1932,12 +1934,13 @@ impl ZhEngine {
                 if surface != literal {
                     return surface;
                 }
-                let (hypotheses, _) = decoder.nbest(
+                let (mut hypotheses, _) = decoder.nbest(
                     &lattice,
                     &Locks::new(),
                     false,
                     max_candidates_in(config).max(1),
                 );
+                decoder.rerank_select(&mut hypotheses, &lattice);
                 hypotheses
                     .into_iter()
                     .find(|hypothesis| {
