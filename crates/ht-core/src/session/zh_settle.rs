@@ -468,7 +468,7 @@ pub fn redecode_full(request: &SettleRequest) -> Option<SettleResult> {
     decoder.select_options = request.select;
     let (mut hypotheses, _) =
         decoder.nbest(&lattice, &request.locks, false, request.max_candidates);
-    // 與 `rebuild_zh_inner` 同一組排序：學習 rank → rerank → 字典路徑優先。
+    // 與 `rebuild_zh_inner` 同一組排序：學習 rank → 選字模型 → 字典路徑優先。
     let reading = request.readings.join(" ");
     rank_for_redecode(
         &mut hypotheses,
@@ -477,6 +477,7 @@ pub fn redecode_full(request: &SettleRequest) -> Option<SettleResult> {
         request.learning,
         request.rerank.as_ref(),
     );
+    decoder.rerank_select(&mut hypotheses, &lattice);
     let literal = request.readings.concat();
     prefer_dictionary_hypothesis(&mut hypotheses, &literal);
     let best = hypotheses.first()?;
