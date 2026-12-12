@@ -12,7 +12,8 @@
 
 - 本頁後面的分數是**切分之前**、對全部 1151 題量的；拿來重現 LM 可以，拿來
   宣稱「這次調參有改善」不行。
-- 調參（例如下面的 `-prune-mu`、`-bigram` 混權、`--pseudo-low`、`--bigram-exclude`）
+- 調參（例如下面的 `-prune-mu`、`-bigram` 混權、`--pseudo-low`、`--bigram-exclude`／
+  `--bigram-exclude-file`）
   只看 `--split tune`。
 - 驗收用同一份程式與資料跑 `--split holdout`，並附
   `scripts/eval/stats.py compare` 的 McNemar p 值與 Δ 區間；一次跑完兩邊用
@@ -25,6 +26,7 @@
 ```sh
 COMPILE=/path/to/0c-compile          # 外部工具（0c 資料管線）
 COMPILE_DATA=/path/to/0c-ime/data    # 外部來源：lexicon/、lm/、ja/、english/
+BOPOMOLA_LM=/path/to/bopomola/data/lm  # 外部：BopoMola release 的 bigram.sjlm
 DATA=/path/to/hachitype-data         # 資料根（見 docs/data-ledger.md）
 OUT=$PWD/build-lm                    # 輸出目錄（可以在 repo 外）
 ```
@@ -151,15 +153,70 @@ bigram 數；`options.PseudoUnigramT2T3`／`options.PseudoUnigramPolicy` 會記�
 - `--bigram-exclude 前詞=後詞[,...]`：可重複（等於累加），也可用逗號一次給多對；
   預設空清單（不排除）。空字串視為空清單，所以 `N=0` 且清單空時輸出與不給旗標
   逐位元組相同。
+- `--bigram-exclude-file <path>`：一行一對 `前詞=後詞`，空行與 `#` 註解略過；
+  可與 `--bigram-exclude` 併用，兩邊都作用在同一份基底 bigram 上。
 - 只砍清單裡**真的存在於基底 LM** 的 pair；清單有、LM 沒有的那幾筆不算（不報錯，
   只是不計入砍掉的筆數）。
-- 清單與實際砍掉的筆數寫進 `manifest.options.BigramExcluded`（`前詞|後詞` 陣列）／
-  `BigramExcludedDropped`，`report.txt` 也有 `== bigram 明確排除 ==` 一段。
+- 清單與實際砍掉的筆數寫進 `manifest.options.BigramExcluded`（命令列那一段）／
+  `BigramExcludedDropped`；檔案清單另外記 `BigramExcludeFileSha256` 與
+  `BigramExcludeFilePairs`，不把幾百萬對塞進 manifest。`report.txt` 也有
+  `== bigram 明確排除 ==` 一段。
 - 與 `--bigram-min-count` 可同時使用：先 min-count 砍、再排除清單，兩者都作用在
   同一份基底 bigram 上。
 - 核對點：`--pseudo-low 1e-7 --bigram-exclude '藝=店'` 的 `lm.bin` 是
   `ed41faf9459230c06cf8b244010429e51bb551ee4a85a09aedac3377a712609a`（60,423,865
   位元組，bigram 11,999,999）。
+
+### 3.2 自動偵測低頻假高分 pair
+
+`scripts/lm-noise.py` 把「`藝|店` 這種低頻 pair 造成假詞虛高」變成可重跑的規則。
+它只讀基底 LM（`$DATA/lexicon/base/lm.bin`）、BopoMola 的 `bigram.sjlm`（整數
+pair 次數）與 `$DATA/lexicon/words.tsv`（已知詞面），**不讀評測題目**：
+
+```sh
+python3 scripts/lm-noise.py \
+  --lm "$DATA/lexicon/base/lm.bin" \
+  --counts "$BOPOMOLA_LM/bigram.sjlm" \
+  --lexicon-words "$DATA/lexicon/words.tsv" \
+  --out /tmp/lm-noise-exclude.txt \
+  --evidence /tmp/lm-noise-evidence.tsv
+```
+
+`$BOPOMOLA_LM/bigram.sjlm` 是 BopoMola release `sj-lm-7-9.7m` 的
+`data/lm/bigram.sjlm`（SHA-256 見 BopoMola 的 `data/bigram.sjlm.sha256`）；repo
+不帶這份檔。
+
+規則（單一常數、對所有 pair 一致）：
+
+1. BopoMola 原始次數 `count(prev,next) < 20`；
+2. 基底 LM 的 `p(next|prev) / p_uni(next) > 8`；
+3. 前詞在 BopoMola 的總次數 `< 30000`（條件機率的分母太小）；
+4. 前詞、後詞各一個字（合成候選是兩字詞，例如 `藝店`）；
+5. `prev+next` 不在 `words.tsv`（已知詞不砍，避免傷到真實詞義）。
+
+輸出是 `前詞=後詞` 一行一對，可直接給
+`--bigram-exclude-file`（或把逗號接起來給 `--bigram-exclude`）。同一份輸入跑兩次
+輸出逐位元組相同（走訪順序固定、最後按 pair 的 UTF-8 位元組排序）；
+`python3 scripts/test_lm_noise.py` 有合成檔的單元測試。
+
+目前資料根（BC13）上的清單是 62,087 對，包含 `藝=店`（次數 10、lift 8.42、
+前詞總次數 23,279）。用它重建 shadow LM 後跑 1151 題，與只排 `藝=店` 相比：
+
+| 判準 | 只排 `藝|店` | 規則清單 | Δ |
+|---|---:|---:|---:|
+| top1 | 79.4% | 79.4% | 0 |
+| top5 | 95.7% | 95.7% | 0 |
+| top10 | 96.9% | 96.9% | 0 |
+| oracle@32 | 98.3% | 98.3% | 0 |
+| OOV | 1.7% | 1.7% | 0 |
+| CER | 3.47% | 3.46% | −0.01pp |
+
+逐題：top1 變好 0、變壞 0；CER 變好 1 題（`moedict/35`，1→0 錯字）、變壞 0；
+正解候選排名變好 6 題、變壞 0（排名只看 `bench --cases` 的 rank）。切分後
+tune（920）top5 95.7%→95.8%、CER 3.28%→3.28%；holdout（231）top1 74.0%、
+CER 4.22%→4.17%。因此這份清單**可以**取代手工 `藝=店`；但目前不進 repo，
+清單與證據留在 `/tmp`（資料根與 repo 都不改），要採用時在配方裡加
+`--bigram-exclude-file <清單>` 即可。
 
 ## 4. 從零驗證
 

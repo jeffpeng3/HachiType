@@ -373,6 +373,8 @@ fn run() -> Result<(), CliError> {
         rebuilt_lm.pruned,
         counts_sha.as_deref(),
         &options.bigram_exclude,
+        options.bigram_exclude_inline_len,
+        options.bigram_exclude_file.as_ref(),
         rebuilt_lm.excluded,
     )?;
 
@@ -390,6 +392,8 @@ fn run() -> Result<(), CliError> {
         rebuilt_lm.pruned,
         counts_sha.as_deref(),
         &options.bigram_exclude,
+        options.bigram_exclude_inline_len,
+        options.bigram_exclude_file.as_ref(),
         rebuilt_lm.excluded,
         &lm_bytes,
         &lexicon_bytes,
@@ -861,6 +865,8 @@ fn write_manifest(
     bigram_pruned: usize,
     bigram_counts_sha: Option<&str>,
     bigram_exclude: &[(String, String)],
+    bigram_exclude_inline_len: usize,
+    bigram_exclude_file: Option<&ExcludeFile>,
     bigram_excluded: usize,
 ) -> Result<(), CliError> {
     // 沿用基底 pack（`lexicon/base/manifest.json`）的 0c-compile options，
@@ -929,9 +935,14 @@ fn write_manifest(
         {
             obj.insert(key.clone(), value.clone());
         }
-        for (key, value) in bigram_exclude_options(bigram_exclude, bigram_excluded)
-            .as_object()
-            .expect("bigram_exclude_options 固定回傳物件")
+        for (key, value) in bigram_exclude_options(
+            bigram_exclude,
+            bigram_exclude_inline_len,
+            bigram_exclude_file,
+            bigram_excluded,
+        )
+        .as_object()
+        .expect("bigram_exclude_options 固定回傳物件")
         {
             obj.insert(key.clone(), value.clone());
         }
@@ -982,6 +993,8 @@ fn write_report(
     bigram_pruned: usize,
     bigram_counts_sha: Option<&str>,
     bigram_exclude: &[(String, String)],
+    bigram_exclude_inline_len: usize,
+    bigram_exclude_file: Option<&ExcludeFile>,
     bigram_excluded: usize,
     lm_bytes: &[u8],
     lexicon_bytes: &[u8],
@@ -1031,7 +1044,12 @@ fn write_report(
         bigram_pruned,
         bigram_counts_sha,
     ));
-    text.push_str(&bigram_exclude_report(bigram_exclude, bigram_excluded));
+    text.push_str(&bigram_exclude_report(
+        bigram_exclude,
+        bigram_exclude_inline_len,
+        bigram_exclude_file,
+        bigram_excluded,
+    ));
 
     text.push_str(&format!(
         "\nBopoMola 合併報告（評分模式：{}）\n\
@@ -1168,31 +1186,92 @@ fn bigram_prune_report(min_count: u32, pruned: usize, counts_sha: Option<&str>) 
 }
 
 /// bigram 排除寫進 manifest `options` 的鍵。
-fn bigram_exclude_options(exclude: &[(String, String)], excluded: usize) -> serde_json::Value {
-    let list: Vec<String> = exclude
+///
+/// 清單來自檔案時只記 SHA-256 與 pair 數，不把幾百萬對塞進 manifest；
+/// `BigramExcluded` 仍然是命令列 `--bigram-exclude` 的內容。
+fn bigram_exclude_options(
+    exclude: &[(String, String)],
+    inline_len: usize,
+    file: Option<&ExcludeFile>,
+    excluded: usize,
+) -> serde_json::Value {
+    let list: Vec<String> = exclude[..inline_len]
         .iter()
         .map(|(left, right)| format!("{left}|{right}"))
         .collect();
-    serde_json::json!({
+    let mut obj = serde_json::json!({
         "BigramExcluded": list,
         "BigramExcludedDropped": excluded,
-    })
+    });
+    if let Some(file) = file {
+        obj["BigramExcludeFileSha256"] = serde_json::json!(file.sha256);
+        obj["BigramExcludeFilePairs"] = serde_json::json!(file.pairs.len());
+    }
+    obj
 }
 
 /// bigram 排除寫進 report.txt 的段落。
-fn bigram_exclude_report(exclude: &[(String, String)], excluded: usize) -> String {
-    let list: Vec<String> = exclude
+fn bigram_exclude_report(
+    exclude: &[(String, String)],
+    inline_len: usize,
+    file: Option<&ExcludeFile>,
+    excluded: usize,
+) -> String {
+    let list: Vec<String> = exclude[..inline_len]
         .iter()
         .map(|(left, right)| format!("{left}|{right}"))
         .collect();
+    let file_line = file.map_or_else(String::new, |file| {
+        format!(
+            "  BigramExcludeFileSha256：{}\n  BigramExcludeFilePairs：{}\n",
+            file.sha256,
+            file.pairs.len()
+        )
+    });
     format!(
-        "\n== bigram 明確排除 ==\n  BigramExcluded：{}\n  BigramExcludedDropped：{excluded}\n",
+        "\n== bigram 明確排除 ==\n  BigramExcluded：{}\n{file_line}  BigramExcludedDropped：{excluded}\n",
         if list.is_empty() {
             "（無）".to_string()
         } else {
             list.join("、")
         }
     )
+}
+
+/// 排清單檔案（`--bigram-exclude-file`）：一行一對 `前詞=後詞`，
+/// 空行與 `#` 開頭的註解略過。回傳解析出的 pair、檔案 SHA-256 與 pair 數。
+fn parse_exclude_file(path: &Path) -> Result<ExcludeFile, CliError> {
+    let bytes = std::fs::read(path).map_err(|err| CliError::data(format!("{path:?}：{err}")))?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|err| CliError::data(format!("{path:?} 不是 UTF-8：{err}")))?;
+    let mut pairs = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parsed = parse_exclude(line)
+            .map_err(|err| CliError::Usage(format!("{}:{}：{err}", path.display(), number + 1)))?;
+        if parsed.len() != 1 {
+            return Err(CliError::Usage(format!(
+                "{}:{}：排除清單一行只能有一對 前詞=後詞",
+                path.display(),
+                number + 1
+            )));
+        }
+        pairs.push(parsed.remove(0));
+    }
+    let sha256 = ht_data::zh::format::sha256_hex(&bytes);
+    Ok(ExcludeFile { pairs, sha256 })
+}
+
+/// `--bigram-exclude-file` 的解析結果。
+#[derive(Debug, Clone)]
+struct ExcludeFile {
+    /// 檔案裡的 pair，順序照檔案。
+    pairs: Vec<(String, String)>,
+    /// 整檔 SHA-256。
+    sha256: String,
 }
 
 struct Options {
@@ -1211,7 +1290,14 @@ struct Options {
     /// bopomola 原始整數次數（`bopomola-counts.tsv`）；`--bigram-min-count > 0` 時必填。
     bigram_counts: Option<PathBuf>,
     /// 明確排除的 bigram（前詞, 後詞）；空清單表示不排除。
+    ///
+    /// 前 `bigram_exclude_inline_len` 筆是命令列 `--bigram-exclude`，其後是
+    /// `--bigram-exclude-file` 的內容；manifest 只把命令列那一段列出來。
     bigram_exclude: Vec<(String, String)>,
+    /// 命令列 `--bigram-exclude` 的筆數。
+    bigram_exclude_inline_len: usize,
+    /// `--bigram-exclude-file` 的解析結果（SHA-256 與 pair 數記進 manifest）。
+    bigram_exclude_file: Option<ExcludeFile>,
 }
 
 impl Options {
@@ -1227,6 +1313,7 @@ impl Options {
         let mut bigram_min_count = 0u32;
         let mut bigram_counts: Option<PathBuf> = None;
         let mut bigram_exclude: Vec<(String, String)> = Vec::new();
+        let mut bigram_exclude_file: Option<ExcludeFile> = None;
         let mut iter = args.into_iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
@@ -1271,6 +1358,17 @@ impl Options {
                         .ok_or_else(|| CliError::Usage("--bigram-exclude 需要一個值".into()))?;
                     bigram_exclude.extend(parse_exclude(&v)?);
                 }
+                "--bigram-exclude-file" => {
+                    let v = iter.next().ok_or_else(|| {
+                        CliError::Usage("--bigram-exclude-file 需要一個值".into())
+                    })?;
+                    if bigram_exclude_file.is_some() {
+                        return Err(CliError::Usage("--bigram-exclude-file 只能給一次".into()));
+                    }
+                    let file = parse_exclude_file(Path::new(&v))?;
+                    bigram_exclude.extend(file.pairs.iter().cloned());
+                    bigram_exclude_file = Some(file);
+                }
                 "--pseudo-low" => {
                     let v = iter
                         .next()
@@ -1296,6 +1394,10 @@ impl Options {
             ));
         }
         let out = out.unwrap_or_else(|| data.join("build-zh-tier"));
+        let bigram_exclude_inline_len = bigram_exclude.len()
+            - bigram_exclude_file
+                .as_ref()
+                .map_or(0, |file| file.pairs.len());
         Ok(Options {
             bopomola,
             data,
@@ -1305,6 +1407,8 @@ impl Options {
             bigram_min_count,
             bigram_counts,
             bigram_exclude,
+            bigram_exclude_inline_len,
+            bigram_exclude_file,
         })
     }
 }
@@ -1497,14 +1601,79 @@ mod tests {
             ("店".to_string(), "藝".to_string()),
             ("電".to_string(), "億".to_string()),
         ];
-        let options = bigram_exclude_options(&exclude, 2);
+        let options = bigram_exclude_options(&exclude, 2, None, 2);
         assert_eq!(options["BigramExcluded"][0], "店|藝");
         assert_eq!(options["BigramExcluded"][1], "電|億");
         assert_eq!(options["BigramExcludedDropped"], 2);
-        let report = bigram_exclude_report(&exclude, 2);
+        let report = bigram_exclude_report(&exclude, 2, None, 2);
         assert!(report.contains("店|藝"), "{report}");
         assert!(report.contains("電|億"), "{report}");
         assert!(report.contains("BigramExcludedDropped：2"), "{report}");
+    }
+
+    #[test]
+    fn bigram_exclude_file_is_recorded_without_full_list() {
+        let dir = temp_dir("exclude-file-meta");
+        let path = dir.join("exclude.txt");
+        std::fs::write(&path, "# 註解\n甲=乙\n\n丙=丁\n").unwrap();
+        let file = parse_exclude_file(&path).unwrap();
+        assert_eq!(file.pairs.len(), 2);
+        assert_eq!(file.pairs[0].0, "甲");
+        assert_eq!(file.pairs[1].1, "丁");
+        assert_eq!(file.sha256.len(), 64);
+
+        let exclude = file.pairs.clone();
+        let options = bigram_exclude_options(&exclude, 0, Some(&file), 2);
+        assert_eq!(options["BigramExcluded"].as_array().unwrap().len(), 0);
+        assert_eq!(options["BigramExcludeFilePairs"], 2);
+        assert_eq!(options["BigramExcludeFileSha256"], file.sha256);
+        let report = bigram_exclude_report(&exclude, 0, Some(&file), 2);
+        assert!(report.contains("BigramExcludeFilePairs：2"), "{report}");
+        assert!(
+            !report.contains("甲|乙"),
+            "檔案內容不應整份塞進報告：{report}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bigram_exclude_file_rejects_bad_line() {
+        let dir = temp_dir("exclude-file-bad");
+        let path = dir.join("exclude.txt");
+        std::fs::write(&path, "甲=乙\n這行壞掉\n").unwrap();
+        let err = parse_exclude_file(&path).err().expect("壞行要報錯");
+        assert!(err.to_string().contains(":2"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bigram_exclude_file_and_inline_compose() {
+        let dir = temp_dir("exclude-file-compose");
+        let base = dir.join("lm.bin");
+        std::fs::write(
+            &base,
+            build_tiny(
+                &[("甲", 0.01), ("乙", 0.001), ("丙", 0.002), ("丁", 0.003)],
+                &[("甲", "乙", 0.5), ("甲", "丙", 0.2), ("甲", "丁", 0.1)],
+            ),
+        )
+        .unwrap();
+        let path = dir.join("exclude.txt");
+        std::fs::write(&path, "甲=乙\n甲=丙\n").unwrap();
+        let file = parse_exclude_file(&path).unwrap();
+        let empty: BTreeSet<&str> = BTreeSet::new();
+
+        let from_file = rebuild_lm(&base, &[], &empty, 0.0, 0, None, &file.pairs).unwrap();
+        let inline = vec![
+            ("甲".to_string(), "乙".to_string()),
+            ("甲".to_string(), "丙".to_string()),
+        ];
+        let from_inline = rebuild_lm(&base, &[], &empty, 0.0, 0, None, &inline).unwrap();
+        assert_eq!(from_file.bytes, from_inline.bytes);
+        assert_eq!(from_file.excluded, 2);
+        let pairs = decode_bigrams(&from_file.bytes);
+        assert!(pairs.contains(&("甲".to_string(), "丁".to_string())));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
