@@ -41,6 +41,7 @@ use crate::session::{
 use crate::zh::han::is_han;
 use crate::zh::input::ZhInput;
 use crate::zh::keyboard::Keyboard;
+use crate::zh::select::SelectOptions;
 use crate::zh::syllable::{class_of, parse_reading, Class, Syllable};
 
 use super::zh::zh_syllable_groups;
@@ -68,6 +69,8 @@ pub(crate) struct ZhAssembly<'a> {
     pub zh_run_breaks: &'a [usize],
     /// 排序資料的世代。
     pub zh_rank_epoch: &'a u64,
+    /// 已 commit 的左文（不含目前組字）；注音選字前文只取這一段的尾端。
+    pub committed: &'a str,
     // ── 唯讀：顯示狀態 ──
     /// 語言無關組字模型（所有權來源）；`sync_zh_locks` 讀 `User` 標記，
     /// `sync_composition_zh` 寫回片段。
@@ -364,6 +367,14 @@ pub(crate) fn zh_syllable_key_in(keys: &[String], index: usize) -> String {
 /// 候選數上限（成對：`Session::max_candidates`）。
 pub(crate) fn max_candidates_in(config: &SessionConfig) -> usize {
     config.max_candidates.clamp(1, DEFAULT_MAX_CANDIDATES)
+}
+
+/// 注音選字模型的前文與 gating 選項；預設全關（`0`／`0`）。
+pub(crate) fn select_options_in(config: &SessionConfig) -> SelectOptions {
+    SelectOptions {
+        context_chars: config.select_context_chars,
+        gate_top: config.select_gate_top,
+    }
 }
 
 /// 游標所在音節的索引（成對：`Session::zh_cursor_syllable`）。
@@ -818,7 +829,9 @@ impl ZhEngine {
         let (window_base, window_segments, hypotheses, suggestion) = if let Some(lattice) = lattice
         {
             let scorer = zh_scorer(&self.ctx, self.zh_lm.as_deref());
-            let decoder = zh_decoder(lexicon, &self.ctx, scorer.as_ref());
+            let decoder = zh_decoder(lexicon, &self.ctx, scorer.as_ref())
+                .with_select_context(a.committed)
+                .with_select_options(select_options_in(a.config));
             // 顯示與候選共用同一份排序：nbest → 個人學習 → rerank。
             let (found, _) =
                 decoder.nbest(&lattice, &window_locks, false, max_candidates_in(a.config));

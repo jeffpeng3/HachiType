@@ -114,6 +114,8 @@ fn settle_top1(data: &ht_engine::loader::EngineData, reading: &str) -> Option<St
         rerank: None,
         max_candidates: 32,
         budget: Duration::from_secs(3600),
+        left: String::new(),
+        select: ht_core::zh::select::SelectOptions::default(),
     };
     redecode_full(&request).map(|result| result.surface)
 }

@@ -48,6 +48,7 @@ use crate::segment::Script;
 use crate::session::candidate_set::{AssemblyOptions, CandidateSet, SurfaceMatch};
 use crate::session::RerankOptions;
 use crate::zh::han::is_han;
+use crate::zh::select::SelectOptions;
 
 /// 時間預算（固定）：單次整句重解超過就丟棄。
 pub const SETTLE_BUDGET: Duration = Duration::from_millis(200);
@@ -201,6 +202,10 @@ pub struct SettleRequest {
     pub max_candidates: usize,
     /// 時間預算；超過就標 `timed_out`。測試用不計算時間的預算。
     pub budget: Duration,
+    /// 已 commit 的左文（不含目前組字）；注音選字前文只取這一段的尾端。
+    pub left: String,
+    /// 注音選字模型的前文與 gating 選項；預設全關。
+    pub select: SelectOptions,
 }
 
 /// 一次重解的結果。
@@ -459,6 +464,8 @@ pub fn redecode_full(request: &SettleRequest) -> Option<SettleResult> {
     if scorer.is_some() {
         decoder.beam = crate::decode::DEFAULT_BEAM;
     }
+    decoder.select_context = &request.left;
+    decoder.select_options = request.select;
     let (mut hypotheses, _) =
         decoder.nbest(&lattice, &request.locks, false, request.max_candidates);
     // 與 `rebuild_zh_inner` 同一組排序：學習 rank → rerank → 字典路徑優先。
@@ -753,6 +760,8 @@ impl Session {
                 .as_ref()
                 .map(|s| s.config.budget)
                 .unwrap_or(SETTLE_BUDGET),
+            left: self.committed.clone(),
+            select: crate::engine::zh_candidates::select_options_in(&self.config),
         })
     }
 

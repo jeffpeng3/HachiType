@@ -612,6 +612,8 @@ fn run_latency(data: &EngineData, cases: &[Case]) {
             rerank: None,
             max_candidates: 32,
             budget: Duration::from_secs(3600),
+            left: String::new(),
+            select: ht_core::zh::select::SelectOptions::default(),
         };
         let started = Instant::now();
         let _ = ht_core::session::redecode_full(&request);
@@ -665,6 +667,8 @@ fn run_latency(data: &EngineData, cases: &[Case]) {
                     rerank: None,
                     max_candidates: 32,
                     budget: Duration::from_secs(3600),
+                    left: String::new(),
+                    select: ht_core::zh::select::SelectOptions::default(),
                 };
                 let started = Instant::now();
                 let _ = ht_core::session::redecode_full(&request);

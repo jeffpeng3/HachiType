@@ -61,6 +61,7 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::CliError;
 use crate::{converter::ZhConverter, data};
+use ht_core::zh::select::SelectOptions;
 
 /// 保留集（holdout）切分。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -180,6 +181,14 @@ pub struct BopomolaOptions {
     pub split: Split,
     /// 產生切分清單到這個目錄，而不是評測；只需要 `--root`。
     pub write_split: Option<PathBuf>,
+    /// 啟用注音選字（zh-select）重排；baseline 預設關閉。
+    pub select_model: bool,
+    /// 選字模型前文：送已 commit 左文尾端幾個字；`0`＝不送（預設）。
+    pub select_context: usize,
+    /// 選字模型只重排前幾名；`0`＝全部（預設）。
+    pub select_gate: usize,
+    /// 量測每題 `nbest` 的延遲並在報表多印 p50／p95。
+    pub latency: bool,
 }
 
 /// 一個評測集的載入方式。
@@ -1034,9 +1043,21 @@ pub fn run(options: &BopomolaOptions, out: &mut dyn Write) -> Result<(), CliErro
             }
         },
     };
-    // baseline 用純統計排序（不接神經重排），確保可重現；空的 PersonalStore 不改動排序。
-    data::disable_select_model();
-    let converter = ZhConverter::new(resources);
+    // baseline 預設用純統計排序（不接神經重排），確保可重現；`--select-model on`
+    // 才安裝 zh-select。模型目錄由 `HT_MODELS` 或 `--testdata` 上層 `models/` 決定。
+    if options.select_model {
+        if let Err(err) = data::install_select_model(None) {
+            return Err(CliError::data(format!(
+                "--select-model on 無法載入 zh-select：{err}"
+            )));
+        }
+    } else {
+        data::disable_select_model();
+    }
+    let converter = ZhConverter::new(resources).with_select_options(SelectOptions {
+        context_chars: options.select_context,
+        gate_top: options.select_gate,
+    });
 
     // 判準：預設寬鬆對照；`--exact` 回到改動前的精確比對，不讀 variants 表。
     let lenient = if options.exact {
@@ -1089,6 +1110,7 @@ pub fn run(options: &BopomolaOptions, out: &mut dyn Write) -> Result<(), CliErro
     let mut results = Vec::new();
     let mut details = Vec::new();
     let mut rowstats: Vec<(bool, String, String)> = Vec::new();
+    let mut durations: Vec<f64> = Vec::new();
 
     if let Some(path) = &options.file {
         // `--file`：單一外部檔案；集合名稱＝檔名 stem。
@@ -1105,7 +1127,7 @@ pub fn run(options: &BopomolaOptions, out: &mut dyn Write) -> Result<(), CliErro
             details: &mut details,
             rowstats: &mut rowstats,
         };
-        let mut result = measure(&converter, &rows, options.top, &mut scorer);
+        let mut result = measure(&converter, &rows, options.top, &mut scorer, &mut durations);
         // `scorer.set` 借著 `name`；用 clone 賦值，不搬移 `name`。
         result.name = name.clone();
         results.push(result);
@@ -1149,7 +1171,7 @@ pub fn run(options: &BopomolaOptions, out: &mut dyn Write) -> Result<(), CliErro
                 retain_for_split(&mut rows, holdout, options.split);
             }
             scorer.set = spec.name;
-            let mut result = measure(&converter, &rows, options.top, &mut scorer);
+            let mut result = measure(&converter, &rows, options.top, &mut scorer, &mut durations);
             result.name = spec.name.to_string();
             results.push(result);
         }
@@ -1179,6 +1201,13 @@ pub fn run(options: &BopomolaOptions, out: &mut dyn Write) -> Result<(), CliErro
         .as_ref()
         .map(|_| (accept_entries, accept_rows));
 
+    let latency = options.latency.then(|| {
+        (
+            durations.len(),
+            ht_eval::percentile(&durations, 50.0),
+            ht_eval::percentile(&durations, 95.0),
+        )
+    });
     let meta = ReportMeta {
         top: options.top,
         source: &source,
@@ -1187,6 +1216,7 @@ pub fn run(options: &BopomolaOptions, out: &mut dyn Write) -> Result<(), CliErro
         exact: options.exact,
         accept: accept_summary,
         split: options.split,
+        latency,
     };
     if options.json {
         write_json(&results, &meta, out)?;
@@ -1296,6 +1326,7 @@ fn measure(
     rows: &[ht_eval::BopomolaRow],
     top: usize,
     scorer: &mut Scorer<'_, '_>,
+    durations: &mut Vec<f64>,
 ) -> SetResult {
     let mut result = SetResult::default();
     for row in rows {
@@ -1303,11 +1334,15 @@ fn measure(
             result.skipped += 1;
             continue;
         };
+        // 前文只送已 commit 的左文（題庫的 `前文` 欄）；選字模型實際取幾個
+        // 字由 `--select-context` 決定，`0` 表示不送。
+        let started = std::time::Instant::now();
         let ranked: Vec<(String, i32)> = converter
-            .nbest(&case.reading, top)
+            .nbest_with_context(&case.reading, top, &row.context)
             .into_iter()
             .map(|candidate| (candidate.surface, candidate.cost))
             .collect();
+        durations.push(started.elapsed().as_secs_f64() * 1000.0);
         scorer.score(&mut result, row, &case, &ranked);
     }
     result
@@ -1360,6 +1395,8 @@ struct ReportMeta<'a> {
     accept: Option<(usize, usize)>,
     /// 切分。
     split: Split,
+    /// `--latency` 的（次數、p50、p95）；沒給時 `None`，輸出逐位元組不變。
+    latency: Option<(usize, f64, f64)>,
 }
 
 /// 輸出表格。
@@ -1452,6 +1489,19 @@ fn write_table(
         total.skipped,
         total.cer_rate() * 100.0,
     )?;
+    if let Some((calls, p50, p95)) = meta.latency {
+        writeln!(
+            out,
+            "nbest 延遲：{calls} 次，p50 {p50:.3} ms，p95 {p95:.3} ms"
+        )?;
+        if let Some(stats) = data::select_model_stats() {
+            writeln!(
+                out,
+                "zh-select 推論：{} 次，p50 {:.3} ms，p95 {:.3} ms",
+                stats.calls, stats.p50_ms, stats.p95_ms
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1472,6 +1522,7 @@ fn write_json(
         exact,
         accept,
         split,
+        latency,
     } = *meta;
     let mut total = SetResult::default();
     let mut sets = Vec::new();
@@ -1549,6 +1600,13 @@ fn write_json(
         json["split"] = serde_json::json!({
             "name": split.as_str(),
             "n": total.n,
+        });
+    }
+    if let Some((calls, p50, p95)) = latency {
+        json["latency"] = serde_json::json!({
+            "calls": calls,
+            "p50_ms": p50,
+            "p95_ms": p95,
         });
     }
     writeln!(
@@ -1861,6 +1919,7 @@ mod tests {
             exact: false,
             accept: None,
             split: Split::All,
+            latency: None,
         };
         let mut table = Vec::new();
         write_table(std::slice::from_ref(&result), &meta, &mut table).unwrap();
@@ -2017,6 +2076,7 @@ mod tests {
             exact: false,
             accept: None,
             split: Split::All,
+            latency: None,
         };
         let mut all_table = Vec::new();
         write_table(std::slice::from_ref(&result), &meta_all, &mut all_table).unwrap();
@@ -2036,6 +2096,7 @@ mod tests {
                 exact: false,
                 accept: None,
                 split: Split::All,
+                latency: None,
             }
         };
         let mut holdout_table = Vec::new();
@@ -2066,6 +2127,7 @@ mod tests {
                 exact: false,
                 accept: None,
                 split: Split::All,
+                latency: None,
             }
         };
         let mut tune_json = Vec::new();
@@ -2358,6 +2420,7 @@ mod tests {
             exact: false,
             accept: None,
             split: Split::All,
+            latency: None,
         };
         let mut plain = Vec::new();
         write_json(std::slice::from_ref(&result), &meta, &mut plain).unwrap();
