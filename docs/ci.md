@@ -76,6 +76,26 @@ job，`publish` 再等全部（含 `linux-lint`）。
 預期關鍵路徑約 14 分鐘：x64 9m54＋存檔 183 秒＋打包約 1m ≈ 13m57；
 x86 與 x64 平行，不再另加。實際秒數要等下一次 Windows CI run 才會有真數字。
 
+### 可重現性檢查：比 payload，不比 setup.exe
+
+**ISCC 本身不可重現。** v0.4.4 實測：同一份 payload 連編兩次，`setup.exe` 的
+SHA-256 不同、大小相同（未簽章），差異來自 Inno 的封裝（uninstaller／檔頭帶
+編譯時間）。所以 CI 不再「第二次編譯 setup.exe 再比 SHA」，改成驗兩件能驗的事：
+
+1. **payload 可重現**：`Get-ChildItem -Recurse` 逐檔算 SHA-256，排序後寫進
+   `target/installer/payload-sha256.txt`。payload 內的 exe／dll 已由 `/Brepro` 與
+   `/DEBUG:NONE` 固定位元組（見 `.cargo/config.toml`），這份清單是可重現的。
+   在**同一份** payload 上再產生一次清單只是恆等，意義不大，所以不做第二次對照。
+2. **payload 與 x64／x86 artifact 一致**：拿 `target/installer-input/{x64,x86}/
+   sha256sums.txt` 交叉核對，清單裡的每個檔案都必須在 payload 以相同 SHA-256
+   出現。這才是真正的「來源一致性」。payload 內的資料檔與授權文件不在 artifact
+   清單，略過。
+
+不一致才 `throw`；這與舊的第二次編譯檢查相同，只有這一條會擋發版。`signed=true`
+時跳過：簽章會在 ISCC 前直接改寫 payload 內的 exe／dll，簽章後位元組一定與
+artifact 清單不同，不能把簽章差異誤判成來源不一致。檢查失敗不影響 `publish` 的
+其他邏輯——它只在 `build-windows` 這一個 job 內紅。
+
 ### `linux-lint`：不需要資料包的驗證不要排在測試前面
 
 fmt、clippy、dev feature 型別檢查、Windows target 型別檢查、授權清單、品牌掃描

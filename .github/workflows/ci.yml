@@ -1508,65 +1508,87 @@ jobs:
           # 印出實際大小，方便之後比較體積變化（strip／LTO、payload 增減）。
           Get-Item $setup | Select-Object Name, Length | Format-Table -AutoSize
 
-      # 可重現性檢查：payload 內的 exe/dll 已由 /Brepro 與 /DEBUG:NONE 固定
-      # 位元組（見 .cargo/config.toml），這裡再跑一次 ISCC，確認 Inno 自己也
-      # 逐位元組穩定。ISCC 的輸出行為沒有在 CI 以外的環境驗證過，所以先以
-      # warning 記錄差異、不擋發版；確認穩定後再把 warning 改成 throw。
+      # 可重現性檢查：比對 payload，不比 setup.exe。
       #
-      # 簽章後 setup.exe 一定不同（Authenticode 的時間戳記每次都不一樣），
-      # 所以 signed=true 時跳過，不能把簽章差異誤判成可重現性問題。
-      - name: 可重現性檢查（setup.exe 編兩次）
+      # ISCC 本身不可重現：v0.4.4 實測同一份 payload 連編兩次，setup.exe 的
+      # SHA-256 不同、大小相同（未簽章），差異來自 Inno 的封裝（uninstaller／
+      # 檔頭帶編譯時間）。所以這裡驗兩件事，而非 setup.exe 的位元組：
+      #   1) payload 目錄可逐檔列出 SHA-256（清單本身是恆等，意義不大）；
+      #   2) payload 與 x64／x86 artifact 的 target/installer-input/<arch>/
+      #      sha256sums.txt 一致——這才是「來源一致性」。
+      # 不一致才紅；與舊的第二次編譯相同，只有這一條會擋發版。
+      #
+      # 簽章會在 ISCC 前直接改寫 payload 內的 exe／dll（見 build.ps1），簽章後
+      # 檔案位元組一定與 artifact 清單不同；signed=true 時跳過，別把簽章差異
+      # 誤判成來源不一致。
+      - name: 可重現性檢查（payload 逐檔 SHA 與 artifact 一致）
         if: steps.signing.outputs.signed != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $first = Join-Path 'target\installer' "hachitype-$env:RELEASE_VERSION-x64-setup.exe"
-          # ISCC 會以 .iss 所在目錄（installer\）解析 /DPayloadDir 的相對路徑，
-          # 傳相對值會變成 installer\target\installer\payload（0.4.3 失敗的原因）。
-          # 一律先組成 repo 根目錄下的絕對路徑，與 build.ps1 的 $TargetRoot 一致。
           $repoRoot = if ([string]::IsNullOrWhiteSpace($env:GITHUB_WORKSPACE)) {
             (Get-Location).Path
           } else {
             $env:GITHUB_WORKSPACE
           }
           $payload = Join-Path $repoRoot 'target\installer\payload'
-          $iss = Join-Path $repoRoot 'installer\hachitype.iss'
-          Write-Host "ISCC /DPayloadDir=$payload"
-          Write-Host "ISCC .iss=$iss"
-          foreach ($path in @($payload, $iss)) {
-            if (-not (Test-Path $path)) {
-              throw "找不到 $path（可重現性檢查的第二次編譯）"
+          if (-not (Test-Path $payload)) {
+            throw "找不到 payload 目錄：$payload"
+          }
+
+          # 1) 記錄 payload 的逐檔 SHA-256，路徑排序後寫檔（不含清單本身）。
+          $manifestPath = Join-Path $repoRoot 'target\installer\payload-sha256.txt'
+          $lines = @(Get-ChildItem -Path $payload -Recurse -File |
+            Sort-Object FullName |
+            ForEach-Object {
+              $rel = $_.FullName.Substring($payload.Length).TrimStart('\', '/')
+              $rel = $rel -replace '\\', '/'
+              $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+              "$hash  $rel"
+            })
+          if ($lines.Count -eq 0) { throw "payload 目錄是空的：$payload" }
+          Set-Content -Path $manifestPath -Value $lines -Encoding ascii
+          Write-Host "寫入 payload 清單 $manifestPath（$($lines.Count) 個檔案）"
+          $payloadHashes = @{}
+          foreach ($line in $lines) {
+            $parts = $line -split '\s+', 2
+            $payloadHashes[$parts[1]] = $parts[0]
+          }
+
+          # 2) 與 x64／x86 artifact 的 sha256sums.txt 交叉核對：清單裡的每個檔案
+          #    都必須在 payload 以相同 SHA-256 出現。payload 其他資料／授權檔不在
+          #    artifact 清單，略過。
+          $mismatch = @()
+          foreach ($arch in 'x64', 'x86') {
+            $sums = Join-Path $repoRoot "target\installer-input\$arch\sha256sums.txt"
+            if (-not (Test-Path $sums)) {
+              throw "找不到 $sums；x64／x86 artifact 下載或上傳不完整。"
             }
+            $count = 0
+            foreach ($line in Get-Content $sums -Encoding ascii) {
+              if ([string]::IsNullOrWhiteSpace($line)) { continue }
+              $parts = $line -split '\s+', 2
+              if ($parts.Count -ne 2) { throw "artifact 清單格式錯誤（$sums）：$line" }
+              $expected = $parts[0].ToLowerInvariant()
+              $name = $parts[1]
+              $actual = $payloadHashes[$name]
+              if (-not $actual) {
+                $mismatch += "$arch/$name 不在 payload（artifact 清單 $expected）"
+              } elseif ($actual -ne $expected) {
+                $mismatch += "$arch/$name 的 SHA-256 不符：artifact $expected，payload $actual"
+              }
+              $count++
+            }
+            if ($count -eq 0) { throw "artifact 清單 $sums 是空的。" }
+            Write-Host "核對 $arch：$count 個檔案"
           }
-          $secondDir = Join-Path $env:RUNNER_TEMP 'setup-repro'
-          New-Item -ItemType Directory -Path $secondDir -Force | Out-Null
 
-          & ISCC.exe `
-            "/DMyAppVersion=$env:RELEASE_VERSION" `
-            "/DIsoVersion=$env:ISO_VERSION" `
-            "/DPayloadDir=$payload" `
-            "/O$secondDir" `
-            $iss
-          if ($LASTEXITCODE -ne 0) {
-            throw "ISCC 第二次編譯失敗（exit $LASTEXITCODE）"
+          if ($mismatch.Count -gt 0) {
+            $mismatch | ForEach-Object { Write-Host "  $_" }
+            throw "payload 與 x64／x86 artifact 清單不一致（$($mismatch.Count) 項）"
           }
-
-          $second = Join-Path $secondDir "hachitype-$env:RELEASE_VERSION-x64-setup.exe"
-          if (-not (Test-Path $second)) {
-            throw "第二次編譯找不到 setup.exe：$second"
-          }
-
-          $firstItem = Get-Item $first
-          $secondItem = Get-Item $second
-          $firstHash = (Get-FileHash -Algorithm SHA256 $first).Hash.ToLowerInvariant()
-          $secondHash = (Get-FileHash -Algorithm SHA256 $second).Hash.ToLowerInvariant()
-          if ($firstHash -eq $secondHash) {
-            Write-Host "可重現：setup.exe 兩次編譯逐位元組相同（$firstHash）"
-          } else {
-            Write-Host ("::warning::setup.exe 兩次編譯不同：$firstHash（$($firstItem.Length) bytes）" +
-              " vs $secondHash（$($secondItem.Length) bytes）")
-          }
+          Write-Host "payload 與 x64／x86 artifact 一致（payload $($lines.Count) 檔）"
 
       - name: 上傳 Windows artifact
         uses: actions/upload-artifact@v6
