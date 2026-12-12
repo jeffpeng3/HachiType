@@ -171,6 +171,11 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # dev-only bin 也要過 clippy：上面的 workspace clippy 沒帶 --features dev，
+      # 看不到 `required-features = ["dev"]` 的 bin。下面的 check 只驗型別，不能
+      # 取代 lint；這一步用與本機相同的 scripts/check.sh 入口。
+      - name: Clippy（--features dev）
+        run: scripts/check.sh --workspace --all-targets --features dev -- -D warnings
       # dev 工具的分界：出貨建置（build-windows／build-linux）不帶 feature，
       # 開發 bin 靠 `required-features = ["dev"]` 擋住。這步只驗「release profile
       # 帶 feature 時仍能編」，不上傳、不打包，也不進安裝包。

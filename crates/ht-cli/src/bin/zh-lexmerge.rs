@@ -1641,7 +1641,7 @@ mod tests {
         let dir = temp_dir("exclude-file-bad");
         let path = dir.join("exclude.txt");
         std::fs::write(&path, "甲=乙\n這行壞掉\n").unwrap();
-        let err = parse_exclude_file(&path).err().expect("壞行要報錯");
+        let err = parse_exclude_file(&path).expect_err("壞行要報錯");
         assert!(err.to_string().contains(":2"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
