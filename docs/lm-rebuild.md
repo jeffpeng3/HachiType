@@ -66,6 +66,52 @@ base/lm.bin       7a971c79598f1a7c2b044c6d3eee284a4af000e6cf5bc22315e5d11e6eefce
 base/lexicon.bin  46721ccb95e55c7fc36abd3a351f9191eef087e47bd30b580c5711c05dc30f57
 ```
 
+### 1.1 `phrase.occ` 如何進入 base LM
+
+`-unigram 'mcbopomofo=2,0c_collect=1'` 的 `mcbopomofo` 欄不是 BPMFMappings
+的詞數，而是 McBopomofo `Source/Data/phrase.occ` 的自由次數。這一步在 repo
+外的 0c 資料管線完成：
+
+1. 上游 `openvanilla/McBopomofo` pin
+   `a5ad2e94a173d6721b9d52e60f4d0266251a76ba`，檔名 `Source/Data/phrase.occ`，
+   大小 1,768,276 bytes，SHA-256
+   `dcd11597090b2bef88fb385bdd567e235ccd916728c84b8d0d3f8069ccfc7b8d`，
+   授權 MIT（Copyright (c) 2011-2026 Mengjuei Hsieh et al.）。
+2. 前身 `0c-import` 讀入 phrase.occ → `importer.FreeCounts` 由長到短扣除
+   子字串覆蓋 → 寫出 `counts-mcbopomofo.tsv`；`0c-import -apply` 把同一批
+   次數寫回 `data/lm/unigram.tsv` 的 `mcbopomofo` 欄。
+3. `0c-compile -unigram 'mcbopomofo=2,0c_collect=1'` 依 per-source 正規化混合，
+   編進 `lexicon/base/lm.bin`；上面的核對點 `base/lm.bin 7a971c…` 就是含這
+   一欄的結果。
+4. `zh-lexmerge` 只讀 `lexicon/base/lm.bin`，不讀 phrase.occ；所以 repo 內
+   `grep phrase.occ` 只找到 README／NOTICE，不代表它沒被使用。
+
+格式重點：
+
+- 兩欄、空白分隔：`詞面 次數`；無表頭。
+- key 只有詞面；讀音另取 `BPMFMappings.txt`（詞）與 `BPMFBase.txt`（單字）。
+- 161,806 列；161,803 個相異詞面（3 個重複）。
+- 54,426 列次數 0；47 列非漢字（注音、`〇`、日文假名等），匯入端跳過。
+- 次數是子字串計數，不能直接當斷詞後詞頻；`FreeCounts` 例：`的`
+  615,175→480,041、`是` 236,262→101,617。
+- `lm/unigram.tsv` 的 `mcbopomofo` 欄有 105,633 個正值；其中 105,624 與
+  FreeCounts 完全相同、5 個 ±1（`松`、`二`、`子`、`四`、`菜`）、4 個只在
+  欄位裡。4,534 個詞沒有 `0c_collect` 次數，靠這一欄取得 T1 頻率。
+
+實驗（1151 題，base pack；只差 unigram 來源，lexicon／bigram 相同）：
+
+| 變體 | top1 | CER |
+|---|---:|---:|
+| `mcbopomofo=2,0c_collect=1`（現況） | 913/1151 = 79.32% | 336/9590 = 3.50% |
+| 去掉 mcbopomofo（`0c_collect=1`） | 890/1151 = 77.32% | 370/9590 = 3.86% |
+| 只留 1,000 個 no-0c 詞的 mcbopomofo | 910/1151 = 79.06% | 336/9590 = 3.50% |
+
+- 現況 vs 去掉：37 題由對變錯、14 題由錯變對，McNemar 二項 p=0.0018。
+- 現況 vs 1,000 筆：34／31，p=0.80；1,000 筆只是訊號探針，不能取代完整欄位。
+- 結論：phrase.occ 已在 base LM 使用，**不要再把它當新資料源加一次**。
+  要調 `mcbopomofo` 權重只能看 `--split tune`；這次只證明「有比沒有好」，
+  沒有證明 `2` 是最佳值。
+
 ## 2. shadow 資料包：`zh-lexmerge`
 
 `zh-lexmerge` 是 repo 內的開發用 bin（`required-features = ["dev"]`，不進
