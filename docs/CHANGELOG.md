@@ -4,6 +4,25 @@
 `[workspace.package] version`；release workflow 會抓 `## <version>` 段落放進
 GitHub Release。較舊的版本留在 git 歷史，`git log -- docs/CHANGELOG.md` 可回溯。
 
+## 0.4.5 - 2026-12-13
+
+### 改善
+
+- 日文評測的 top-10 改為真實計算（先前 `top10_rate` 是 `top5_rate` 的抄本）。
+- 注音選字可選「已 commit 前文」與「只讓前 N 名進模型」（預設關）。
+
+### 修正
+
+- 注音神經選字的排序提升會被後續「按成本重排」抵銷（等於模型沒開）；改為在
+  所有重排之後才套用。無模型時行為不變。
+
+### 內部
+
+- 文件：視窗解碼的 frontier 剪枝準則與量測（beam 寬度維持 8）、phrase.occ
+  如何進入 base LM。
+- 工具：`lm-noise.py` 加姓氏保護（清單本身不採用）。
+- CI：可重現性檢查改比 payload 與 artifact 清單；dev-only bin 也跑 clippy。
+
 ## 0.4.4 - 2026-12-12
 
 0.4.3 的 tag 已推但未發布：`build-windows` 的「可重現性檢查（setup.exe 編兩次）」
