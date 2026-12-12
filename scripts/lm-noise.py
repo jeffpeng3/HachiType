@@ -18,6 +18,7 @@
     且 lift > --lift
     且 total(前詞) < --max-prev-total
     且 前詞、後詞各 <= --max-word-chars 個字
+    且 前詞不是 --surname-file 裡的姓氏
     且（可選）合成候選不在 --lexicon-words 裡
 
 `--lift 8`、`--max-prev-total 30000` 的由來：動機案例 `藝|店` 的
@@ -29,6 +30,17 @@ lift 是 8.42、BopoMola 前詞總次數 23,279，門檻都在它之上留一點
 `--lexicon-words` 有給時，合成候選已經是詞庫詞的 pair 不排除——它可能有
 真實詞義，砍掉 bigram 會傷到它。這些都是單一常數、對所有 pair 一致，
 不是逐題挑 pair。
+
+**姓氏保護**：前詞是常見姓氏時不排除，即使它符合上面所有條件。理由見
+`docs/lm-rebuild.md` §3.2：`廖|欽`（BopoMola 14 次、lift 52.9）也會被規則
+抓到，但 `廖欽` 是「姓＋名用字」的合法人名；砍掉它會讓 `ㄌㄧㄠˋ ㄑㄧㄣ`
+從第 1 名掉到第 3 名（`廖親`）。姓氏清單預設是腳本同目錄的
+`lm-noise-surnames.txt`（112 年內政部戶政司前 100 大姓，政府資料開放授權
+條款第 1 版；詳見檔案開頭），可用 `--surname-file` 換成別份清單，
+`--no-surname-protection` 只供對照實驗。只用 `p_uni(後詞)` 當罕用字門檻
+無法分開人名與雜訊：`廖|欽` 的 `p_uni` 是 2.28e-5，落在清單中位數附近；
+要保留它就得把 49% 的姓氏 pair 一起留在排除清單，而 `藝|店`（1.16e-4）
+反而不會被排除。
 
 `--evidence-cases` 只拿來「描述」：把已經跑好的 `bench --cases` JSON 讀進來，
 標出 `前詞+後詞` 這個合成候選出現過的題目。它不參與篩選；沒有這個檔也照樣
@@ -56,6 +68,8 @@ LM_MAGIC = b"ZUINLM\x00\x00"
 LM_VERSION = 2
 SJLM_MAGIC = b"SJLM0001"
 Q_RANGE = 8.0
+# 與這支腳本放在一起，預設啟用姓氏保護；`--no-surname-protection` 可關閉。
+DEFAULT_SURNAME_FILE = Path(__file__).with_name("lm-noise-surnames.txt")
 
 
 class InputError(Exception):
@@ -226,6 +240,7 @@ def detect(
     lift: float,
     max_prev_total: int,
     max_word_chars: int,
+    surnames: set[str] | None,
     known_words: set[str] | None,
 ):
     """回傳符合規則的 (前詞, 後詞, count, p_bi, p_uni, lift)。"""
@@ -236,6 +251,8 @@ def detect(
         if ratio <= lift:
             continue
         if len(left) > max_word_chars or len(right) > max_word_chars:
+            continue
+        if surnames is not None and left in surnames:
             continue
         if known_words is not None and left + right in known_words:
             continue
@@ -250,6 +267,23 @@ def detect(
         if count is None:
             continue
         yield left, right, count, p_bi, p_uni, ratio
+
+
+def load_surnames(path: Path) -> set[str]:
+    """讀姓氏清單：一行一個姓氏，空行與 `#` 註解略過。"""
+    out: set[str] = set()
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                surname = line.strip()
+                if not surname or surname.startswith("#"):
+                    continue
+                out.add(surname)
+    except OSError as err:
+        raise InputError(f"{path}：{err}") from err
+    if not out:
+        raise InputError(f"{path}：姓氏清單是空的")
+    return out
 
 
 def load_known_words(path: Path) -> set[str]:
@@ -296,6 +330,17 @@ def main(argv: list[str]) -> int:
         type=Path,
         help="`lexicon/words.tsv`；給定時，合成候選已是詞庫詞的 pair 不排除",
     )
+    parser.add_argument(
+        "--surname-file",
+        type=Path,
+        default=DEFAULT_SURNAME_FILE,
+        help="常見姓氏清單（一行一個）；預設腳本同目錄的 lm-noise-surnames.txt",
+    )
+    parser.add_argument(
+        "--no-surname-protection",
+        action="store_true",
+        help="停用姓氏保護（只供對照；會排除姓氏開頭的人名 pair）",
+    )
     parser.add_argument("--out", required=True, type=Path, help="`前詞=後詞` 清單")
     parser.add_argument("--evidence", type=Path, help="附證據的 TSV")
     parser.add_argument("--evidence-cases", type=Path, help="bench --cases JSON（只標註）")
@@ -314,6 +359,12 @@ def main(argv: list[str]) -> int:
     sjlm = Sjlm(args.counts)
     counts = sjlm.low_counts(args.min_count)
     totals = sjlm.prev_totals()
+    if args.no_surname_protection:
+        surnames = None
+    else:
+        if not args.surname_file.is_file():
+            parser.error(f"找不到姓氏清單 {args.surname_file}（或用 --no-surname-protection）")
+        surnames = load_surnames(args.surname_file)
     known_words = load_known_words(args.lexicon_words) if args.lexicon_words else None
     candidates = (
         load_case_candidates(args.evidence_cases) if args.evidence_cases else None
@@ -329,6 +380,7 @@ def main(argv: list[str]) -> int:
             args.lift,
             args.max_prev_total,
             args.max_word_chars,
+            surnames,
             known_words,
         )
     )
@@ -359,9 +411,13 @@ def main(argv: list[str]) -> int:
                     f"{candidate}\t{where}\n"
                 )
 
+    if surnames is None:
+        protection = "姓氏保護：關閉"
+    else:
+        protection = f"姓氏保護：{args.surname_file}（{len(surnames)} 個）"
     print(
-        f"lm-noise：{len(rows)} 對（count < {args.min_count}、lift > {args.lift}）；"
-        f"寫入 {args.out}",
+        f"lm-noise：{len(rows)} 對（count < {args.min_count}、lift > {args.lift}；"
+        f"{protection}）；寫入 {args.out}",
         file=sys.stderr,
     )
     if args.evidence:
