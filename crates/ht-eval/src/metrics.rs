@@ -7,10 +7,12 @@
 //! 開窗第一眼看得到前 10 名；因此評測固定輸出 top-10，gate 也以 top-10 為準。
 //! top-5 是 `ht-eval` 第一版的歷史慣例，保留為相容欄位。
 //!
-//! [`RunOptions::default`] 的 top-k **刻意維持 5**，與 `ja/rules.json` 的
-//! `top_n` 一致；要量 top-10 請顯式用 `RunOptions::new(10, timeout)`。日文的
-//! `NBest(n)` 在 n 變大時 pruning 會改變前 5 名，不能拿 top-10 的 depth 冒充
-//! 原 top-5。
+//! [`evaluate`] 一律向轉換器取 `max(top_n, TOP10)` 個候選：`top10_rate` 是
+//! gate 與候選窗的判定深度，即使 [`RunOptions`] 的 `top_n`（報告用的 top-k）
+//! 比 10 小，`top10_rate` 也必須是真正的 top-10，不是 `top5_rate` 的抄本。
+//! 代價是日文 `NBest(n)` 的 n 變大會改變 pruning：量到的 `top5`／`top-k` 是
+//! 「NBest(10) 的前幾名」，與舊的「NBest(5) 前幾名」不必逐位元相同。`top1`
+//! 不受深度影響（第一名就是最佳路徑）。
 
 use std::time::{Duration, Instant};
 
@@ -121,18 +123,21 @@ impl EvalCase {
 /// 一次評測的參數。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunOptions {
-    /// 每次轉換取幾個候選；也是 top-k 指標的 k。
+    /// 報告用的 top-k：`topk_rate` 的 k。
     ///
-    /// **不要對日文題庫用 [`RunOptions::default`] 再期待 top-10**：日文的
-    /// `NBest(n)` 在 n 從 5 變 10 時 pruning 會改變前 5 名的內容與順序。
-    /// 要 top-10 請顯式傳 10，並另外確認 top-5 是否仍可比。
+    /// [`evaluate`] 一律向轉換器取 `max(top_n, TOP10)` 個候選，所以 `top10_rate`
+    /// 永遠是真正的 top-10（gate 與候選窗的判定深度），與 `top_n` 是否大於 10
+    /// 無關。`top_n` 只決定 `topk_rate` 回報到第幾名。日文的 `NBest(n)` 在 n 變
+    /// 大時 pruning 會改變前幾名的內容與順序，`top5`／`top-k` 因此是「NBest(10)
+    /// 的前幾名」，與舊的「NBest(5) 前幾名」不必逐位元相同。
     pub top_n: usize,
     /// 超過這個毫秒數就記為 timeout；只記錄，不取消轉換。
     pub timeout_ms: u64,
 }
 
 impl Default for RunOptions {
-    /// 與 `ja/rules.json` 的 `top_n=5` 一致，保持既有 top-5 行為。
+    /// `top_n` 維持 5（報告用的 top-k，與 `ja/rules.json` 的 `top_n` 一致）；
+    /// [`evaluate`] 仍會取到 `TOP10` 個候選，所以 `top10_rate` 是真正的 top-10。
     fn default() -> Self {
         Self {
             top_n: TOP5,
@@ -300,6 +305,13 @@ pub fn evaluate(
     options: &RunOptions,
 ) -> CorpusEvaluation {
     let top_n = options.top_n.max(1);
+    // `top10_rate` 是 gate 與候選窗的判定深度。即使報告用的 `top_n`（top-k）比
+    // 10 小，也要向轉換器取到 `TOP10` 個候選，否則 `top10_rate` 只是
+    // `top5_rate` 的抄本（名義上的 top-10）。`top1`／`top5`／`top-k` 與
+    // `top10` 因此都從同一份 `TOP10` 深度的 N-best 取，不再各自解一次。
+    // 日文 `NBest(n)` 的 n 變大會改變 pruning；量到的 top5 是「NBest(10) 的前
+    // 5 名」，與舊的「NBest(5) 前 5 名」不必逐位元相同。
+    let depth = top_n.max(TOP10);
     let timeout = Duration::from_millis(options.timeout_ms);
     let mut items = Vec::with_capacity(cases.len());
     let mut latencies = Vec::with_capacity(cases.len());
@@ -317,7 +329,7 @@ pub fn evaluate(
 
     for case in cases {
         let started = Instant::now();
-        let conversions = converter.convert_segmented(&case.reading, top_n);
+        let conversions = converter.convert_segmented(&case.reading, depth);
         let elapsed = started.elapsed();
         let duration_ms = round_ms(elapsed);
         latencies.push(duration_ms);
@@ -622,16 +634,38 @@ mod tests {
         assert_eq!(ev.metrics.topk_rate, 1.0);
         assert_eq!(ev.metrics.topk_rate, ev.metrics.top10_rate);
 
-        // k=5 只向轉換器要 5 個候選，top-10 也看不到第 9 名。
+        // k=5：報告的 top-k 是 5，但 evaluate 仍取到 TOP10 個候選，所以
+        // top10_rate 是真正的 top-10（第 9 名中），topk／top5 仍是 0。
         let ev = evaluate(&Fixed(candidates), &[case], &RunOptions::new(5, 100));
         assert_eq!(ev.metrics.topk_rate, 0.0);
         assert_eq!(ev.metrics.top5_rate, 0.0);
-        assert_eq!(ev.metrics.top10_rate, 0.0);
+        assert_eq!(ev.metrics.top10_rate, 1.0);
+    }
+
+    #[test]
+    fn top10_is_real_when_top_n_below_ten() {
+        // `top10_rate` 是 gate 與候選窗的判定深度；即使報告用的 `top_n`（top-k）
+        // 是 5，轉換器也必須取到 10 個候選，`top10_rate` 才是真正的 top-10，
+        // 不是 `top5_rate` 的抄本。正解在第 9 名：top5／top-k(5) 不中，
+        // top10 要中。
+        let mut candidates: Vec<&'static str> = (0..8).map(|_| "x").collect();
+        candidates.push("target");
+        let case = EvalCase::new("a", "r", "target");
+        let ev = evaluate(
+            &Fixed(candidates.clone()),
+            std::slice::from_ref(&case),
+            &RunOptions::new(5, 100),
+        );
+        assert!(!ev.items[0].top5_hit);
+        assert_eq!(ev.metrics.top5_rate, 0.0);
+        assert_eq!(ev.metrics.topk_rate, 0.0);
+        assert_eq!(ev.metrics.top10_rate, 1.0);
     }
 
     #[test]
     fn default_run_options_keep_top5_window() {
-        // 歷史行為：default 只取 5 個候選；即使 top-10 欄位存在也看不到第 9 名。
+        // default 的報告 top-k 維持 5（topk_rate／top5_rate 的窗口）；但 evaluate
+        // 仍取到 TOP10 個候選，所以 top10_rate 是真正的 top-10（第 9 名中）。
         assert_eq!(RunOptions::default().top_n, TOP5);
         let mut candidates: Vec<&'static str> = (0..8).map(|_| "x").collect();
         candidates.push("target");
@@ -643,7 +677,7 @@ mod tests {
         );
         assert_eq!(ev.metrics.topk_rate, 0.0);
         assert_eq!(ev.metrics.top5_rate, 0.0);
-        assert_eq!(ev.metrics.top10_rate, 0.0);
+        assert_eq!(ev.metrics.top10_rate, 1.0);
     }
 
     #[test]
