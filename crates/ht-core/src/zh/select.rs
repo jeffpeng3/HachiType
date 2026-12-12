@@ -76,6 +76,58 @@ impl SelectConfig {
     }
 }
 
+/// 重排的執行期選項：前文與 gating。
+///
+/// 兩者預設都是關閉（`0`），呼叫端沒有明確開啟時行為與沒有這組參數完全
+/// 相同：前文固定空字串、所有合法候選都參與重排。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SelectOptions {
+    /// 送進模型的前文字數上限；`0` 表示不送前文（現況）。
+    ///
+    /// 前文取「已 commit 左文」的尾端：只包含使用者已送出的文字，不含目前
+    /// 組字。模型本身的 `context_policy` 另有 [`MAX_CONTEXT_RUNES`] 上限。
+    pub context_chars: usize,
+    /// 只讓前幾名候選參與重排；`0` 表示全部（現況）。
+    ///
+    /// 現在的路徑會讓所有詞表內的候選（受
+    /// [`SelectManifest::max_candidates`] 限制）一起比融合分數。gating 把
+    /// 第 `gate_top` 名以後的候選排除在重排之外，維持原本的統計順序。
+    pub gate_top: usize,
+}
+
+impl SelectOptions {
+    /// 是否會送前文。
+    pub fn uses_context(&self) -> bool {
+        self.context_chars > 0
+    }
+
+    /// gating 上限；`None` 表示不 gating。
+    pub fn gate(&self) -> Option<usize> {
+        (self.gate_top > 0).then_some(self.gate_top)
+    }
+}
+
+/// 取前文尾端 `limit` 個字元；`limit == 0` 或空輸入回空字串。
+///
+/// 與學習提示用的 [`crate::learn::hint::text_tail`] 同一種「尾端」定義：
+/// 只看已 commit 的文字，超過上限時丟掉最左邊的字。
+pub fn context_tail(context: &str, limit: usize) -> &str {
+    if limit == 0 || context.is_empty() {
+        return "";
+    }
+    let len = context.chars().count();
+    if len <= limit {
+        return context;
+    }
+    let skip = len - limit;
+    let byte = context
+        .char_indices()
+        .nth(skip)
+        .map(|(byte, _)| byte)
+        .unwrap_or(0);
+    &context[byte..]
+}
+
 /// 選字模型的錯誤。
 #[derive(Debug, thiserror::Error)]
 pub enum SelectError {
@@ -584,17 +636,36 @@ pub fn cost_to_log_score(cost: i32) -> f64 {
 /// `margin` 時才會回傳它的索引；否則保留 0。長度不符、權重或分數不是有限值
 /// 時也回傳 0，讓呼叫端整筆回退。
 pub fn choose(engine: &[f64], neural: &[f64], weight: f64, margin: f64) -> usize {
+    choose_gated(engine, neural, weight, margin, 0)
+}
+
+/// 與 [`choose`] 相同，但只讓前 `gate_top` 名參與重排。
+///
+/// `gate_top == 0` 或大於候選數時等於 [`choose`]。第 `gate_top` 名以後的
+/// 候選維持原本順序：即使它的統計分數就足以超過首選，也不會被提升。
+pub fn choose_gated(
+    engine: &[f64],
+    neural: &[f64],
+    weight: f64,
+    margin: f64,
+    gate_top: usize,
+) -> usize {
     if engine.is_empty() || engine.len() != neural.len() {
         return 0;
     }
     if !weight.is_finite() || weight <= 0.0 || !margin.is_finite() || margin < 0.0 {
         return 0;
     }
-    let mut values = Vec::with_capacity(engine.len());
+    let limit = if gate_top == 0 {
+        engine.len()
+    } else {
+        gate_top.min(engine.len())
+    };
+    let mut values = Vec::with_capacity(limit);
     let mut best = 0usize;
-    for (index, (&engine, &neural)) in engine.iter().zip(neural.iter()).enumerate() {
-        let value = engine + weight * neural;
-        if !engine.is_finite() || !neural.is_finite() || !value.is_finite() {
+    for index in 0..limit {
+        let value = engine[index] + weight * neural[index];
+        if !engine[index].is_finite() || !neural[index].is_finite() || !value.is_finite() {
             return 0;
         }
         values.push(value);
@@ -615,8 +686,11 @@ mod model {
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Instant;
 
-    use super::{choose, cost_to_log_score, prepare, Arrays, Request, SelectError};
-    use super::{SelectConfig, SelectManifest, Vocabulary};
+    use super::{
+        choose, choose_gated, context_tail, cost_to_log_score, prepare, Arrays, Request,
+        SelectError,
+    };
+    use super::{SelectConfig, SelectManifest, SelectOptions, Vocabulary};
 
     static MODEL: OnceLock<Mutex<Option<Arc<SelectModel>>>> = OnceLock::new();
 
@@ -886,11 +960,14 @@ mod model {
 
     /// 用已安裝的模型重排 N-best；沒有模型或不符合契約時原樣保留。
     ///
-    /// 呼叫端是 [`crate::decode::Decoder::nbest`]。前文目前固定為空字串：
-    /// 這個工作階段只保留尚未提交的組字，已提交的文字不回頭送進模型。
+    /// 呼叫端是 [`crate::decode::Decoder::nbest`]。`context` 是已 commit 的左
+    /// 文（不含目前組字）；[`SelectOptions::context_chars`] 是 `0` 時不送前
+    /// 文，與舊行為逐位元相同。`options` 的 gating 只讓前幾名參與重排。
     pub fn rerank_nbest(
         hypotheses: &mut Vec<crate::decode::Hypothesis>,
         reading: &[String],
+        context: &str,
+        options: SelectOptions,
     ) -> bool {
         let Some(model) = installed() else {
             return false;
@@ -899,15 +976,20 @@ mod model {
         if reading.len() < manifest.min_syllables || reading.len() > manifest.max_syllables {
             return false;
         }
+        let context = context_tail(context, options.context_chars);
         // 未知詞邊的字面就是讀音本身（例如「我ㄒㄧㄤˇ」），模型沒有這種候選。
         // 與前身 `zhGroups` 一樣跳過，不能因為一個無效候選就放棄整句。
         let vocab = model.vocab();
         let valid: Vec<usize> = hypotheses
             .iter()
             .enumerate()
-            .filter(|(_, hypothesis)| {
-                let chars: Vec<char> = hypothesis.text.chars().collect();
-                chars.len() == reading.len() && chars.iter().all(|ch| vocab.char_id(*ch).is_some())
+            .filter(|(index, hypothesis)| {
+                options.gate().is_none_or(|gate| *index < gate)
+                    && hypothesis.text.chars().count() == reading.len()
+                    && hypothesis
+                        .text
+                        .chars()
+                        .all(|ch| vocab.char_id(ch).is_some())
             })
             .map(|(index, _)| index)
             .collect();
@@ -918,7 +1000,7 @@ mod model {
             .iter()
             .map(|index| hypotheses[*index].text.as_str())
             .collect();
-        let key = score_key("", reading, &texts);
+        let key = score_key(context, reading, &texts);
         let cached = score_cache()
             .lock()
             .ok()
@@ -926,7 +1008,7 @@ mod model {
         let scores = match cached {
             Some(scores) => scores,
             None => {
-                let Ok(scores) = model.score("", reading, &texts) else {
+                let Ok(scores) = model.score(context, reading, &texts) else {
                     return false;
                 };
                 if let Ok(mut cache) = score_cache().lock() {
@@ -949,7 +1031,13 @@ mod model {
             .map(|hypothesis| cost_to_log_score(hypothesis.cost))
             .collect();
         let config = SelectConfig::default();
-        let winner = choose(&engine, &neural, config.weight, config.margin);
+        let winner = choose_gated(
+            &engine,
+            &neural,
+            config.weight,
+            config.margin,
+            options.gate_top,
+        );
         if winner > 0 && winner < hypotheses.len() {
             let promoted = hypotheses.remove(winner);
             hypotheses.insert(0, promoted);
@@ -973,7 +1061,6 @@ pub use model::{
     clear, install, install_shared, installed, latency_stats, rerank_nbest, resolve_model_dir,
     LatencyStats, SelectModel,
 };
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1098,6 +1185,46 @@ mod tests {
         assert_eq!(config.weight, 0.5);
         assert_eq!(config.margin, 3.0);
         assert!(config.is_valid());
+    }
+
+    #[test]
+    fn test_select_options_default_is_off() {
+        let options = SelectOptions::default();
+        assert!(!options.uses_context(), "前文預設不送");
+        assert_eq!(options.gate(), None, "gating 預設關閉");
+        let on = SelectOptions {
+            context_chars: 8,
+            gate_top: 3,
+        };
+        assert!(on.uses_context());
+        assert_eq!(on.gate(), Some(3));
+    }
+
+    #[test]
+    fn test_context_tail_keeps_last_chars() {
+        assert_eq!(context_tail("", 8), "");
+        assert_eq!(context_tail("我愛你", 0), "", "0 表示不送前文");
+        assert_eq!(context_tail("我愛你", 8), "我愛你", "不足上限時全送");
+        assert_eq!(context_tail("一二三四五六七八九十", 3), "八九十");
+        // 多位元組字元不能切在 byte 邊界。
+        assert_eq!(context_tail("注音選字", 2), "選字");
+    }
+
+    #[test]
+    fn test_choose_gated_limits_promotions_to_top_n() {
+        let engine = [-10.0, -10.2, -10.4, -10.6];
+        let neural = [0.0, 0.0, 0.0, 5.0];
+        // 第 4 名融合分數最高；gating 到前 3 名時不得覆寫。
+        assert_eq!(choose(&engine, &neural, 0.5, 0.0), 3);
+        assert_eq!(choose_gated(&engine, &neural, 0.5, 0.0, 3), 0);
+        // 前 3 名內仍照原規則提升。
+        let neural = [0.0, 0.0, 5.0, 0.0];
+        assert_eq!(choose_gated(&engine, &neural, 0.5, 0.0, 3), 2);
+        // gate 0 等於不 gating。
+        assert_eq!(
+            choose_gated(&engine, &neural, 0.5, 0.0, 0),
+            choose(&engine, &neural, 0.5, 0.0)
+        );
     }
 
     #[test]

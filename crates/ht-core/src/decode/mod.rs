@@ -23,6 +23,7 @@ use crate::lang::Lang;
 use crate::lattice::{Edge, Lattice, LexEntry, Lexicon};
 use crate::score::{ScoreContext, Scorer};
 use crate::segment::{Script, Segment};
+use crate::zh::select::SelectOptions;
 
 pub mod across;
 pub mod bias;
@@ -326,6 +327,13 @@ pub struct Decoder<'a> {
     /// 正解；沒有 LM 時成本是可加的分詞成本，多留只是白花時間（每鍵延遲
     /// 預算見 `tone7`／`zh_long_latency`）。
     pub deep_nbest: bool,
+    /// 注音選字模型的前文（已 commit 左文；空字串＝不送前文，現況）。
+    ///
+    /// 只在 [`SelectOptions::context_chars`] 大於 0 時真正送進模型；預設空
+    /// 字串與舊行為逐位元相同。
+    pub select_context: &'a str,
+    /// 注音選字模型的重排選項（前文長度、gating）；預設全關。
+    pub select_options: SelectOptions,
 }
 
 impl<'a> Decoder<'a> {
@@ -339,7 +347,22 @@ impl<'a> Decoder<'a> {
             beam: 0,
             max_candidates: 0,
             deep_nbest: false,
+            select_context: "",
+            select_options: SelectOptions::default(),
         }
+    }
+
+    /// 指定注音選字模型的已 commit 前文（左文）；需搭配
+    /// [`SelectOptions::context_chars`] 才會真正送進模型。
+    pub fn with_select_context(mut self, context: &'a str) -> Self {
+        self.select_context = context;
+        self
+    }
+
+    /// 指定注音選字模型的前文與 gating 選項。
+    pub fn with_select_options(mut self, options: SelectOptions) -> Self {
+        self.select_options = options;
+        self
     }
 
     /// 指定另一個連接成本評分器（注音是 bigram 的 [`crate::score::LmScorer`]）。

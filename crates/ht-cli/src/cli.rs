@@ -345,6 +345,14 @@ pub enum Command {
         split: Split,
         /// 產生切分清單到這個目錄，而不是評測。
         write_split: Option<PathBuf>,
+        /// 啟用注音選字（zh-select）重排；baseline 預設關閉。
+        select_model: bool,
+        /// 選字模型前文：送已 commit 左文尾端幾個字；`0`＝不送（預設）。
+        select_context: usize,
+        /// 選字模型只重排前幾名；`0`＝全部（預設）。
+        select_gate: usize,
+        /// 量測每題 nbest 延遲（p50／p95）；預設不印，輸出逐位元組不變。
+        latency: bool,
     },
     /// 走引擎實際路徑重播 BopoMola 評測集，量每百字選字次數與省鍵。
     Replay {
@@ -1022,6 +1030,10 @@ fn parse_bench(args: &[String]) -> Result<Command, CliError> {
     let mut accept = None;
     let mut split = Split::All;
     let mut write_split = None;
+    let mut select_model = false;
+    let mut select_context = 0usize;
+    let mut select_gate = 0usize;
+    let mut latency = false;
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
@@ -1078,6 +1090,25 @@ fn parse_bench(args: &[String]) -> Result<Command, CliError> {
                 index += 1;
                 write_split = Some(PathBuf::from(value(args, index, "--write-split")?));
             }
+            "--select-model" => {
+                index += 1;
+                select_model = switch(value(args, index, "--select-model")?, "--select-model")?;
+            }
+            "--select-context" => {
+                index += 1;
+                let text = value(args, index, "--select-context")?;
+                select_context = text.parse().map_err(|_| {
+                    CliError::Usage(format!("--select-context 需要整數字數：{text}"))
+                })?;
+            }
+            "--select-gate" => {
+                index += 1;
+                let text = value(args, index, "--select-gate")?;
+                select_gate = text
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("--select-gate 需要整數名次：{text}")))?;
+            }
+            "--latency" => latency = true,
             other => {
                 return Err(CliError::Usage(format!("bench 不認得的參數 {other}")));
             }
@@ -1115,6 +1146,10 @@ fn parse_bench(args: &[String]) -> Result<Command, CliError> {
         accept,
         split,
         write_split,
+        select_model,
+        select_context,
+        select_gate,
+        latency,
     })
 }
 
@@ -1509,6 +1544,10 @@ pub fn run_command(command: &Command, out: &mut dyn Write) -> Result<(), CliErro
             accept,
             split,
             write_split,
+            select_model,
+            select_context,
+            select_gate,
+            latency,
         } => crate::bopomola_cmd::run(
             &crate::bopomola_cmd::BopomolaOptions {
                 root: root.clone(),
@@ -1523,6 +1562,10 @@ pub fn run_command(command: &Command, out: &mut dyn Write) -> Result<(), CliErro
                 accept: accept.clone(),
                 split: *split,
                 write_split: write_split.clone(),
+                select_model: *select_model,
+                select_context: *select_context,
+                select_gate: *select_gate,
+                latency: *latency,
             },
             out,
         ),
@@ -2275,6 +2318,10 @@ mod tests {
                 accept: None,
                 split: Split::All,
                 write_split: None,
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
         // 預設是寬鬆對照。
@@ -2293,8 +2340,46 @@ mod tests {
                 accept: None,
                 split: Split::All,
                 write_split: None,
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
+    }
+
+    #[test]
+    fn parses_bench_select_context_and_gating() {
+        // 四個新旗標都能解析；預設值是全關（與 baseline 逐位元組相同）。
+        let command = parse(&args(&[
+            "bench",
+            "--select-model",
+            "on",
+            "--select-context",
+            "8",
+            "--select-gate",
+            "3",
+            "--latency",
+        ]))
+        .unwrap();
+        let Command::Bench {
+            select_model,
+            select_context,
+            select_gate,
+            latency,
+            ..
+        } = command
+        else {
+            panic!("應解析成 bench");
+        };
+        assert!(select_model);
+        assert_eq!(select_context, 8);
+        assert_eq!(select_gate, 3);
+        assert!(latency);
+        // `--select-context` 只接受整數。
+        assert!(parse(&args(&["bench", "--select-context", "eight"])).is_err());
+        // `--select-model` 只接受 on／off。
+        assert!(parse(&args(&["bench", "--select-model", "yes"])).is_err());
     }
 
     #[test]
@@ -2314,6 +2399,10 @@ mod tests {
                 accept: None,
                 split: Split::Holdout,
                 write_split: None,
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
         assert_eq!(
@@ -2331,6 +2420,10 @@ mod tests {
                 accept: None,
                 split: Split::Tune,
                 write_split: None,
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
         assert_eq!(
@@ -2348,6 +2441,10 @@ mod tests {
                 accept: None,
                 split: Split::All,
                 write_split: Some(PathBuf::from("/tmp/split")),
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
         // 只收三個值，其他一律當使用錯誤。
@@ -2374,6 +2471,10 @@ mod tests {
                 accept: None,
                 split: Split::All,
                 write_split: None,
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
         // --file 可與 --cases／--rowstats／--json／--exact 併用。
@@ -2403,6 +2504,10 @@ mod tests {
                 accept: None,
                 split: Split::All,
                 write_split: None,
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
         // --file 與 --root／--write-split／--split（非預設）互斥。
@@ -2453,6 +2558,10 @@ mod tests {
                 accept: Some(PathBuf::from("/tmp/accept")),
                 split: Split::All,
                 write_split: None,
+                select_model: false,
+                select_context: 0,
+                select_gate: 0,
+                latency: false,
             }
         );
         // 只收 v1／v2，其他一律當使用錯誤。

@@ -128,12 +128,44 @@ lane 被 `go`／ㄕㄟ 的原型詞碰撞重置，已於 2026-12-12 修正）。
 差異：ja 的句子天然短、逐鍵重解負擔得起；注音長句逐鍵整句解碼會回退
 延遲，所以注音用「視窗解碼打底＋settle 整句重解修正」的兩層設計。
 
-## 4. frontier 剪枝準則（2026-12-13 量測：鬱症 case 與兩個保留方向）
+## 4. zh-select 重排的現況、前文與 gating（2026-12-12，預設全關）
+
+注音候選的神經重排在 `crates/ht-core/src/zh/select.rs`：`Decoder::nbest` 的最後
+呼叫 `rerank_nbest`（`crates/ht-core/src/decode/nbest.rs`），模型缺席、音節數不在
+`min..=max_syllables`、或合法候選不在 `2..=max_candidates` 時原樣保留統計排序。
+
+既有設定（`SelectConfig::default()`）：`weight = 0.5`、`margin = 3.0`；前文固定空
+字串；重排範圍是**全部**詞表內的候選（最多 `max_candidates`，目前 16）。合法候選
+超過上限就整筆放棄，所以 `ht-cli bench --top 32` 下模型幾乎不跑（實測 1151 題
+只有 2 題）。
+
+本分支加的是**預設關閉**的可選參數（不改預設，行為與改動前逐位元相同）：
+
+| 參數 | 預設 | 意義 |
+|---|---|---|
+| `SelectOptions::context_chars` | 0 | 送進模型的已 commit 前文字數；0＝不送 |
+| `SelectOptions::gate_top` | 0 | 只讓前幾名參與重排；0＝全部 |
+| `SessionConfig::select_context_chars` | 0 | 同上，走 Session 路徑 |
+| `SessionConfig::select_gate_top` | 0 | 同上 |
+
+前文的取值是 `Session::committed`（已 commit 的左文，**不含**目前組字）：
+`ZhAssembly::committed` 給視窗解碼，`SettleRequest::left` 給 settle 重解；截尾用
+`context_tail`（與學習提示的尾端同一種定義）。評測旗標：`ht-cli bench
+--select-model on --select-context N --select-gate N --latency`。
+
+量測（1151 題、寬鬆、`--top 32`，2026-12-12）：A（現況）／B（前文 8）／
+C（top-3 gating）／D（前文＋gating）四組的 top1／top5／top10／oracle／OOV／CER
+**完全相同**（79.4%／95.7%／96.9%／98.3%／1.7%／3.47%），`--split holdout` 也
+相同；`--cases` 的 SHA 四組一致。模型分數確實隨前文變（同一題前文不同、分數不同），
+但融合後沒有任何候選超過 `margin = 3.0`，所以排序不動。延遲見
+`/tmp/opencode/select-context-result.md`。結論：**不改預設**。
+
+## 5. frontier 剪枝準則（2026-12-13 量測：鬱症 case 與兩個保留方向）
 
 注音解碼有兩個 frontier，**兩者的排序都只看累計成本，沒有 lookahead、
 沒有 heuristic 欄位**：
 
-### 4.1 實際準則
+### 5.1 實際準則
 
 **nbest 路徑**（產品逐鍵 `rebuild_zh_inner`、settle `redecode_full`、
 `ht-cli bench` 都走這裡；`crates/ht-core/src/decode/nbest.rs`）：
@@ -156,7 +188,7 @@ lane 被 `go`／ㄕㄟ 的原型詞碰撞重置，已於 2026-12-12 修正）。
 - `frontier`：`(cost, len, 穩定鍵)` 排序取前 `beam`（0＝不限）。
 - 同樣沒有 lookahead。
 
-### 4.2 鬱症 case 的完整追蹤
+### 5.2 鬱症 case 的完整追蹤
 
 `dev/user-reported/116`，讀音 `ㄩˋ ㄓㄥˋ ㄏㄞˊ ㄍㄨˋ ㄧˋ ㄓㄜˋ ㄧㄤˋ
 ㄍㄠˇ ㄖㄣˊ`，正解「鬱症還故意這樣搞人」。
@@ -190,7 +222,7 @@ bigram 強（這一步 1586，比 育→症 的 6488 便宜 4902），比 育症
 21767 比 鬱+症 單字組合 14779 貴，強 bigram 只存在於 LM，不存在於
 詞條成本。
 
-### 4.3 兩個「保留更多 frontier」方向的量測（程式已刪，數字留存）
+### 5.3 兩個「保留更多 frontier」方向的量測（程式已刪，數字留存）
 
 兩個方向都曾用暫態的 `Decoder` 欄位實作並量測：`frontier_lb`（下方
 估計）與 `frontier_tail`（分層保留，含 `Scorer::bigram_potential` 與
@@ -251,7 +283,7 @@ CLI、呼叫端不設），留著只是熱路徑上永遠 false 的 if。完整�
   | `frontier_tail=8` | 29.5µs | 19.25ms（+120%） | 15.56ms（+117%） |
   | `frontier_tail=16` | 26.0µs | 22.81ms（+160%） | 20.78ms（+190%） |
 
-### 4.4 結論：不改預設、程式刪除
+### 5.4 結論：不改預設、程式刪除
 
 驗收線是「修好 case 且 p95 沒有可觀惡化（< +20%）」：`frontier_tail=3`
 修好 case，但 80 音節 p95 **+46%**——超過預算兩倍多。**維持
@@ -266,7 +298,7 @@ CLI、呼叫端不設），留著只是熱路徑上永遠 false 的 if。完整�
 4. 兩個參數在產品路徑不可達（無 env、無 CLI、呼叫端不設），留著就是
    死碼——依「專案相容性原則」直接刪，結論與量測數字留在本節。
 
-### 4.5 未來若要做該怎麼做
+### 5.5 未來若要做該怎麼做
 
 1. **可做的下一步——修成本模型而不是修搜尋**：鬱症的詞條成本 21767
    比 鬱+症 單字組合 14779 貴——強 bigram 只在 LM、不在詞條成本，
@@ -280,14 +312,14 @@ CLI、呼叫端不設），留著只是熱路徑上永遠 false 的 if。完整�
 3. **詞級後綴下界取代位置級下界**：`suffix_table()` 已經算「從 `at`
    到結尾的最佳成本」（詞性級）。延伸到（前詞, 詞性）級並拿來排
    frontier，就是 A* 的精確 heuristic——可加、不剪最優路徑，代價是
-   一次向後 DP（解碼約 2 倍）。4.3(a) 的位置級下界已證明無效，只有
+   一次向後 DP（解碼約 2 倍）。5.3(a) 的位置級下界已證明無效，只有
    這個詞級精確版有作用。
 4. **分層保留若要做**：掃描窗改自適應（例如只掃到第 `2×beam` 個
    key、且只有第 beam 與 beam+1 名的分差小於門檻時才掃），並把逐鍵
    與 settle 分開量；在拿出「p95 < +20% 且收益顯著」的量測之前，
    不要進產品路徑。
 
-### 4.6 量測方法（可重現）
+### 5.6 量測方法（可重現）
 
 - 1151 題：`ht-cli bench --root /mnt/work/jc/eval/bopomola --top 32
   --cases <file> --rowstats <file>`；配對統計用
@@ -306,7 +338,7 @@ CLI、呼叫端不設），留著只是熱路徑上永遠 false 的 if。完整�
 - 鬱症追蹤：beam 掃描 {0, 4, 8, …, 1024} ＋ `nbest` loop 重現（重現
   與實際輸出的差異只在 32 候選平分的穩定鍵排序，血緣與排名一致）。
 
-## 5. 相關文檔
+## 6. 相關文檔
 
 - `docs/port/testing.md`「視窗解碼與 stateless n-best 的既知分歧（已由
   settle 重解修正）」：3 題的歷史釘住記錄與回退依據。

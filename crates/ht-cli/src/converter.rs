@@ -23,6 +23,7 @@ use ht_core::personal::PersonalStore;
 use ht_core::reading::Unit;
 use ht_core::score::ScoreContext;
 use ht_core::session::neural::{self, maybe_convert, NeuralConfig, NeuralDecision, NeuralInput};
+use ht_core::zh::select::SelectOptions;
 use ht_core::zh::syllable::class_of;
 use ht_eval::Converter;
 use serde_json::json;
@@ -35,6 +36,7 @@ use crate::data::{self, ZhResources};
 pub struct ZhConverter {
     resources: ZhResources,
     personal: PersonalStore,
+    select: SelectOptions,
 }
 
 /// 一次轉換的 bigram 查詢統計。
@@ -54,7 +56,14 @@ impl ZhConverter {
         Self {
             resources,
             personal: PersonalStore::new(),
+            select: SelectOptions::default(),
         }
+    }
+
+    /// 設定注音選字模型的執行期選項（前文與 gating）；預設全關。
+    pub fn with_select_options(mut self, select: SelectOptions) -> Self {
+        self.select = select;
+        self
     }
 
     /// 接上個人化學習資料；候選排序會套用單字手選與自訂詞。
@@ -71,11 +80,27 @@ impl ZhConverter {
 
     /// 前 `n` 個候選；讀音是空白分隔的注音音節。
     pub fn nbest(&self, reading: &str, n: usize) -> Vec<Candidate> {
-        self.nbest_with_stats(reading, n).0
+        self.nbest_with_context(reading, n, "")
+    }
+
+    /// 與 [`ZhConverter::nbest`] 相同，但把已 commit 的左文尾端送進選字模型
+    /// （實際取幾個字由 [`SelectOptions::context_chars`] 決定；`0` 表示不送）。
+    pub fn nbest_with_context(&self, reading: &str, n: usize, context: &str) -> Vec<Candidate> {
+        self.nbest_with_stats_context(reading, n, context).0
     }
 
     /// 與 [`ZhConverter::nbest`] 相同，另回傳 bigram 查詢統計。
     pub fn nbest_with_stats(&self, reading: &str, n: usize) -> (Vec<Candidate>, LmQueryStats) {
+        self.nbest_with_stats_context(reading, n, "")
+    }
+
+    /// 與 [`ZhConverter::nbest_with_stats`] 相同，另帶選字模型的已 commit 前文。
+    pub fn nbest_with_stats_context(
+        &self,
+        reading: &str,
+        n: usize,
+        context: &str,
+    ) -> (Vec<Candidate>, LmQueryStats) {
         let syllables = ht_core::zh::syllable::parse_reading(reading);
         if syllables.is_empty() || n == 0 {
             return (Vec::new(), LmQueryStats::default());
@@ -96,6 +121,8 @@ impl ZhConverter {
                 let mut decoder =
                     Decoder::new(&self.resources.lexicon, &self.resources.ctx).with_scorer(scorer);
                 decoder.beam = ht_core::decode::DEFAULT_BEAM;
+                decoder.select_context = context;
+                decoder.select_options = self.select;
                 let (hypotheses, _) = decoder.nbest(&lattice, &Locks::new(), false, n);
                 let stats = LmQueryStats {
                     queries: scorer.queries(),
@@ -104,7 +131,9 @@ impl ZhConverter {
                 (hypotheses, stats)
             }
             None => {
-                let decoder = Decoder::new(&self.resources.lexicon, &self.resources.ctx);
+                let mut decoder = Decoder::new(&self.resources.lexicon, &self.resources.ctx);
+                decoder.select_context = context;
+                decoder.select_options = self.select;
                 let (hypotheses, _) = decoder.nbest(&lattice, &Locks::new(), false, n);
                 (hypotheses, LmQueryStats::default())
             }
