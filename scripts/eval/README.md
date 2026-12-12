@@ -300,8 +300,11 @@ ht-cli bench --judge v2 --accept <dir>     # 三層全開
 
 v2 比 v1 多對 2 題（`learn/cases/28` 祕→秘、`moedict/169` 晒→曬，都是 forms 的
 單字對）。目前 repo 的 accept 檔只有 `dev302`（本 baseline 沒有這個集合）、
-`user-typing`（0 句）與 `user-reported`（2 句）能對上已載入的集合，那 2 列在
-v1 就已經 top-1 正確，所以 accept 四組的差是 0。
+`user-typing`（0 句）與 `user-reported`（2 句）能對上已載入的集合。那 2 列在
+v1 的排名不同：`dev/user-reported/35` 的正解只排第 2（top-1 是「的是站這麼低了
+嗎」），可接受句「的市占這麼低了嗎」也沒進 top-1；`dev/user-reported/126` 的正解
+是 top-1，可接受句「影片同時作」排第 2。兩列都不是靠 L3 才算對，所以 accept
+四組的差仍是 0。
 
 ## 怎麼跑 baseline
 
