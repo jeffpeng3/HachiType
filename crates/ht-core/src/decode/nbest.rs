@@ -341,7 +341,12 @@ impl Decoder<'_> {
             }
         }
         // 選字模型只重排首選；沒有安裝模型或不符合模型契約時保持統計順序。
-        crate::zh::select::rerank_nbest(&mut result, lat.readings());
+        crate::zh::select::rerank_nbest(
+            &mut result,
+            lat.readings(),
+            self.select_context,
+            self.select_options,
+        );
         (result, stats)
     }
 

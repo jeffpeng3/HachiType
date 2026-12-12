@@ -128,7 +128,39 @@ lane 被 `go`／ㄕㄟ 的原型詞碰撞重置，已於 2026-12-12 修正）。
 差異：ja 的句子天然短、逐鍵重解負擔得起；注音長句逐鍵整句解碼會回退
 延遲，所以注音用「視窗解碼打底＋settle 整句重解修正」的兩層設計。
 
-## 4. 相關文檔
+## 4. zh-select 重排的現況、前文與 gating（2026-12-12，預設全關）
+
+注音候選的神經重排在 `crates/ht-core/src/zh/select.rs`：`Decoder::nbest` 的最後
+呼叫 `rerank_nbest`（`crates/ht-core/src/decode/nbest.rs`），模型缺席、音節數不在
+`min..=max_syllables`、或合法候選不在 `2..=max_candidates` 時原樣保留統計排序。
+
+既有設定（`SelectConfig::default()`）：`weight = 0.5`、`margin = 3.0`；前文固定空
+字串；重排範圍是**全部**詞表內的候選（最多 `max_candidates`，目前 16）。合法候選
+超過上限就整筆放棄，所以 `ht-cli bench --top 32` 下模型幾乎不跑（實測 1151 題
+只有 2 題）。
+
+本分支加的是**預設關閉**的可選參數（不改預設，行為與改動前逐位元相同）：
+
+| 參數 | 預設 | 意義 |
+|---|---|---|
+| `SelectOptions::context_chars` | 0 | 送進模型的已 commit 前文字數；0＝不送 |
+| `SelectOptions::gate_top` | 0 | 只讓前幾名參與重排；0＝全部 |
+| `SessionConfig::select_context_chars` | 0 | 同上，走 Session 路徑 |
+| `SessionConfig::select_gate_top` | 0 | 同上 |
+
+前文的取值是 `Session::committed`（已 commit 的左文，**不含**目前組字）：
+`ZhAssembly::committed` 給視窗解碼，`SettleRequest::left` 給 settle 重解；截尾用
+`context_tail`（與學習提示的尾端同一種定義）。評測旗標：`ht-cli bench
+--select-model on --select-context N --select-gate N --latency`。
+
+量測（1151 題、寬鬆、`--top 32`，2026-12-12）：A（現況）／B（前文 8）／
+C（top-3 gating）／D（前文＋gating）四組的 top1／top5／top10／oracle／OOV／CER
+**完全相同**（79.4%／95.7%／96.9%／98.3%／1.7%／3.47%），`--split holdout` 也
+相同；`--cases` 的 SHA 四組一致。模型分數確實隨前文變（同一題前文不同、分數不同），
+但融合後沒有任何候選超過 `margin = 3.0`，所以排序不動。延遲見
+`/tmp/opencode/select-context-result.md`。結論：**不改預設**。
+
+## 5. 相關文檔
 
 - `docs/port/testing.md`「視窗解碼與 stateless n-best 的既知分歧（已由
   settle 重解修正）」：3 題的歷史釘住記錄與回退依據。

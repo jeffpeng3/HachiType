@@ -223,6 +223,11 @@ pub struct SessionConfig {
     /// `HT_SETTLE_REDECODE=off` 或 [`ZhSettleConfig::enabled`] = false 關閉；
     /// 關閉時行為與沒有這套機制逐位元相同。
     pub zh_settle: ZhSettleConfig,
+    /// 注音選字（zh-select）前文：送已 commit 左文尾端幾個字；`0` 表示不送
+    /// （現況）。不含目前尚未送出的組字。
+    pub select_context_chars: usize,
+    /// 注音選字只重排前幾名候選；`0` 表示全部（現況）。
+    pub select_gate_top: usize,
 }
 
 /// 固定替身重排設定。
@@ -267,6 +272,8 @@ impl Default for SessionConfig {
             style: InputStyle::default(),
             ja_toggle_key: KeyCode::F(7),
             zh_settle: ZhSettleConfig::default(),
+            select_context_chars: 0,
+            select_gate_top: 0,
         }
     }
 }
