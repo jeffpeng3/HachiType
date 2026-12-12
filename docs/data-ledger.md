@@ -20,6 +20,16 @@
 帳本是**資料**，不是程式：改一個 pin 不需要動 repo；改欄位定義或規則就要動
 `ledger.rs`／`merge.rs` 並更新這份文件。
 
+## mcbopomofo 與 phrase.occ
+
+資料根帳本的 `mcbopomofo` 列（`lexicon/sources/ledger.tsv`）把 `phrase.occ`
+列在同一 origin：pin `a5ad2e94a173d6721b9d52e60f4d0266251a76ba`、授權 MIT，
+與 `docs/lm-rebuild.md` §1.1 及 `legal/licenses/ZH-DATA-NOTICE.txt` 一致。
+帳本備註「有 phrase.occ 次數→T1、無頻率→T2」是 tier 規則的來源說明；實際
+`zh-lexmerge` 仍是用 `lexicon/base/lm.bin` 的 `uni > 平滑地板` 判 T1，不直接
+讀 phrase.occ。phrase.occ 如何變成 base LM 的 `mcbopomofo` 欄，見
+`docs/lm-rebuild.md` §1.1。
+
 ## 帳本格式
 
 `lexicon/sources/ledger.tsv` 是 UTF-8 TSV，一列一個 origin：
