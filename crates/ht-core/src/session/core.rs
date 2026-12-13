@@ -53,6 +53,14 @@ pub(super) fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+/// 字元是否為數字變體：半形 ASCII `0`–`9` 或全形 `０`–`９`。
+///
+/// 逐字変換的數字退化判斷用：`hachi→8` 的顯示字面與殘留候選可能是半形或
+/// 全形數字，兩者是同一個數字的變體，不是詞典詞。
+pub(super) fn is_digit_variant(ch: char) -> bool {
+    ch.is_ascii_digit() || matches!(ch, '０'..='９')
+}
+
 impl Session {
     /// 把送出的文字接到左文尾巴，長度上限對齊前身 `MaxLeftContextUnits`。
     pub(super) fn remember_committed(&mut self, text: &str) {
@@ -3980,13 +3988,31 @@ impl Session {
         };
         // 逐字変換的 preview 路徑（`deferred_sentence`）雖然每鍵都有
         // `plan.result`，但不應每次都重建 N-best（會改變正常 preview 候選
-        // 契約）。只對預覽結果為 ASCII 數字且現有候選少於兩項的情況補建：
-        // 這能修復 `hachi→8` 的數字詞面只剩顯示候選；正常 `watashi` 的
-        // `wa` 顯示「わ」，不會展開統計 N-best，維持既有 golden 候選契約。
+        // 契約）。只在「數字退化預覽」時補建，判準：
+        //
+        // 1. `plan.result` 存在（有可顯示的轉換結果）；
+        // 2. `display` 是數字變體（半形 ASCII `0`–`9` 或全形 `０`–`９`）；
+        // 3. 既有候選的每個字面都是數字變體，且沒有任何一條是詞典來源
+        //    （`CandidateSource::Lexicon`）。
+        //
+        // 三項同時成立代表候選窗只剩 `hachi→8` 這種數字變體（例如實機的
+        // `8`／`８` 兩條，半形＋全形），沒有任何真正詞彙，因此用讀音補組
+        // N-best。正常詞（如 `watashi→わ`）顯示不是數字，判準不成立，不展開
+        // 統計 N-best，維持既有 golden 候選契約。
+        //
+        // 舊判準用 `candidates.len() < 2`：實機 `hachi` 已有 `8`／`８` 兩條，
+        // `< 2` 不成立 → 不補組。改成「全是數字變體且無詞典來源」後，無論
+        // 剩幾條都成立。
         let preview_candidates_degenerate = plan.result.is_some()
-            && self.candidates.len() < 2
             && !display.is_empty()
-            && display.chars().all(|ch| ch.is_ascii_digit());
+            && display.chars().all(is_digit_variant)
+            && !self
+                .candidates
+                .iter()
+                .any(|candidate| candidate.source == CandidateSource::Lexicon)
+            && self.candidates.iter().all(|candidate| {
+                !candidate.surface.is_empty() && candidate.surface.chars().all(is_digit_variant)
+            });
         let live = self.ja_engine.assemble_live_candidates(
             &view,
             reading,
@@ -4003,7 +4029,12 @@ impl Session {
         // 剛用 Space 開好片段候選窗時也一樣，不能讓整句候選蓋掉片段候選。
         let keep_open_candidates = self.candidate_window && !self.candidates.is_empty();
         let mut insert_raw = false;
-        if (plan.convert || self.candidates.is_empty()) && !keep_open_candidates {
+        // 數字退化預覽補組的 N-best 要蓋掉殘留的數字變體候選，因此把
+        // `preview_candidates_degenerate` 加進指派條件（原本只在 convert 或
+        // 候選為空時指派）。
+        if (plan.convert || preview_candidates_degenerate || self.candidates.is_empty())
+            && !keep_open_candidates
+        {
             self.last_ja_results = results;
             // 畫面上顯示的是高亮候選；第一個候選必須與逐字変換的結果一致。
             if candidates
@@ -4212,6 +4243,66 @@ mod tests {
             got.iter()
                 .all(|candidate| candidate.language == crate::candidate::LanguageId::Ja),
             "日文候選的學習 namespace 一律是 Ja"
+        );
+    }
+
+    /// 數字退化預覽的 N-best 補組：既有候選全是數字變體（半形／全形）且
+    /// 沒有詞典來源時，即使已經有兩條（`8`／`８`）也要重組 N-best。
+    ///
+    /// 實機上 `hachi→8` 的候選窗是 `8`／`８` 兩條數字變體（都不是詞典來源）；
+    /// 舊判準 `< 2` 在兩條時不成立，N-best 不會補組。這裡直接構造一個
+    /// `result.surface == "8"` 的 plan、把候選設成 `8`／`８`（模擬實機狀態），
+    /// 再走一次 `apply_live_plan`，驗收補組後是 `8`／鉢／ハチ／蜂／は血 五條。
+    #[test]
+    fn digit_variant_preview_rebuilds_nbest() {
+        use crate::ja::decode::JaClauseSegment;
+        let Some(decoder) = crate::test_support::ja_decoder_copy() else {
+            ht_testdata::report_missing("缺少測試資料：packs/ja-lexicon-mozc-v2.pack");
+            return;
+        };
+        let mut config = SessionConfig::new(Mode::Mixed);
+        // 與 production 一致：`EngineData::session_config` 的 `max_candidates`
+        // 是 5，ja decoder 開 `particle_rewrite`。`hachi` 補組後就是這 5 條。
+        config.ja = Some(std::sync::Arc::new(decoder.with_particle_rewrite(true)));
+        config.ja_only = true;
+        config.max_candidates = 5;
+        let mut s = Session::new(config);
+        // 模擬實機：預覽結果是數字「8」，候選窗只剩兩條數字變體（半形／全形），
+        // 都不是詞典來源。
+        let result = JaResult {
+            clauses: vec![JaClause {
+                reading: "はち".to_string(),
+                surface: "8".to_string(),
+                segments: vec![JaClauseSegment {
+                    reading: "はち".to_string(),
+                    surface: "8".to_string(),
+                    pos: None,
+                }],
+                cost: 0,
+            }],
+            cost: 0.0,
+            score: 0.0,
+        };
+        let plan = LivePlan {
+            result: Some(result),
+            convert: false,
+            ..Default::default()
+        };
+        s.candidates = vec![
+            Candidate::new("8", "はち", 0, CandidateSource::Literal),
+            Candidate::new("８", "はち", 0, CandidateSource::Literal),
+        ];
+        let units = vec![Unit::new("は"), Unit::new("ち")];
+        s.apply_live_plan(&plan, &units, "はち");
+        let surfaces: Vec<&str> = s
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.surface.as_str())
+            .collect();
+        assert_eq!(
+            surfaces,
+            ["8", "鉢", "ハチ", "蜂", "は血"],
+            "數字變體退化預覽要補組 N-best：{surfaces:?}"
         );
     }
 
