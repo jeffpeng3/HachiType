@@ -258,16 +258,37 @@ impl PathState {
 }
 
 /// 把一段片段接在既有指紋後面。
+///
+/// **確定性 FNV-1a 64 位元**：固定初始值，不靠 `DefaultHasher` 的每行程隨機
+/// 種子。舊實作用 `DefaultHasher::new()`（`RandomState`，每行程隨機_seed_），
+/// 而 [`crate::decode::nbest`] 的 `Arena::less=(cost, len, fingerprint)` 拿指紋
+/// 當 `(cost, len)` 平手時的 tiebreaker 並據此 truncate：平手路徑的存活與順序
+/// 會隨行程隨機種子變動（RandomState 洩進排序）。FNV-1a 對相同輸入恆產生相同
+/// 指紋，跨行程穩定。指紋只用於排序 tiebreak 與 `same_path` 的前置篩（正確性
+/// 由 [`Seg::key`] 精確比對兜底），碰撞不影響正確性。
 pub(crate) fn fingerprint_after(previous: u64, seg: &Seg) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    previous.hash(&mut hasher);
-    seg.word.hash(&mut hasher);
-    seg.start.hash(&mut hasher);
-    seg.end.hash(&mut hasher);
-    seg.partial.hash(&mut hasher);
-    seg.matched.hash(&mut hasher);
-    hasher.finish()
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    // 欄位間以 0xff 區隔，避免相鄰欄位界線含糊造成碰撞。
+    let mut absorb = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+    };
+    absorb(&previous.to_le_bytes());
+    absorb(&[0xff]);
+    absorb(seg.word.as_bytes());
+    absorb(&[0xff]);
+    absorb(&seg.start.to_le_bytes());
+    absorb(&[0xff]);
+    absorb(&seg.end.to_le_bytes());
+    absorb(&[0xff]);
+    absorb(&[seg.partial as u8]);
+    absorb(&[0xff]);
+    absorb(seg.matched.as_bytes());
+    hash
 }
 
 /// 路徑排序：成本、段數，最後才比完整穩定鍵。
@@ -1159,5 +1180,51 @@ mod tests {
 
     fn d_edges(lat: &Lattice) -> Vec<Edge> {
         lat.edges_from(0).to_vec()
+    }
+
+    /// commit 2 回歸測試：`fingerprint_after` 必須是確定性 FNV-1a（固定種子），
+    /// 不靠 `DefaultHasher` 的每行程隨機種子。
+    ///
+    /// 舊實作用 `DefaultHasher::new()`（`RandomState`），而 `nbest` 的
+    /// `Arena::less=(cost, len, fingerprint)` 拿指紋當平手 tiebreaker 並據此
+    /// truncate：`(cost, len)` 平手時哪個活著、排前面會隨行程隨機種子變動。
+    /// 下面用獨立算出的 FNV-1a 比對：修正前（DefaultHasher 隨機值）必不相等 →
+    /// 紅；修正後（FNV）相等 → 綠。
+    #[test]
+    fn fingerprint_after_is_deterministic_fnv1a() {
+        // 獨立實作：FNV-1a 64 位元，固定初始值，不經 DefaultHasher。
+        fn independent_fnv1a(previous: u64, seg: &Seg) -> u64 {
+            const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+            const PRIME: u64 = 0x0000_0100_0000_01b3;
+            let mut h = BASIS;
+            let mut absorb = |bytes: &[u8]| {
+                for &b in bytes {
+                    h ^= u64::from(b);
+                    h = h.wrapping_mul(PRIME);
+                }
+            };
+            absorb(&previous.to_le_bytes());
+            absorb(&[0xff]);
+            absorb(seg.word.as_bytes());
+            absorb(&[0xff]);
+            absorb(&seg.start.to_le_bytes());
+            absorb(&[0xff]);
+            absorb(&seg.end.to_le_bytes());
+            absorb(&[0xff]);
+            absorb(&[seg.partial as u8]);
+            absorb(&[0xff]);
+            absorb(seg.matched.as_bytes());
+            h
+        }
+
+        let seg = Seg::new("我", 0, 1);
+        assert_eq!(
+            fingerprint_after(0, &seg),
+            independent_fnv1a(0, &seg),
+            "指紋必須是固定種子的 FNV-1a，不是每行程隨機的 DefaultHasher"
+        );
+        // 相同輸入恆等（跨行程靠固定種子）；不同 previous 必不同指紋。
+        assert_eq!(fingerprint_after(0, &seg), fingerprint_after(0, &seg));
+        assert_ne!(fingerprint_after(0, &seg), fingerprint_after(1, &seg));
     }
 }

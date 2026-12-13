@@ -78,16 +78,17 @@ pub use crate::engine::{LangScript, Provenance, Unit};
 /// 一次送出算一次選取，與 [`crate::personal::Store::note_language`] 的預設權重相同。
 pub const COMMIT_WEIGHT: u32 = 1;
 
-/// `prepare()` 的防禦性時間上限。
+/// `prepare()` 的防禦性計時門檻（僅供診斷計數）。
 ///
-/// 正常輸入的 `prepare` 是數百微秒級；這個上限只擋病態情況（例如 store 被
-/// 異常放大），超過就回 [`LearningHint::none()`]，行為與「沒有 hint」相同：
-/// 候選照系統成本排序。
+/// 正常輸入的 `prepare` 是數百微秒級；這個門檻只標記病態情況（例如 store 被
+/// 異常放大）。**超時不丟結果**：[`LearningEngine::timed_prepare`] 先跑完
+/// `hint::prepare` 才量 elapsed，超過只把 [`LearningEngine::prepare_timeouts`]
+/// 加一，永遠回傳算出的 hint。
 ///
-/// **它不縮短當次延遲**：[`LearningEngine::timed_prepare`] 先跑完 `hint::prepare`
-/// 才量 elapsed，超時只是丟棄結果並把 `none()` 放進快取；當次呼叫已經付掉
-/// 完整成本。價值在「同一個 revision／keys 的後續呼叫不再重付」：快取命中
-/// 就是空的 hint，直到學習資料 revision 改變。不要把它當成防卡鍵。
+/// 舊行為超時回 [`LearningHint::none()`]，等於把整份學習偏好抹掉：忙碌機器
+/// （CI、多 agent 同時跑）上 `Session::new` 的唯一一次 `prepare` 被排執行緒拖
+/// 過 5ms 就整批失效，`learning_golden` 因而偽失敗（泥的 lift 消失、候選順序
+/// 翻轉）。回傳算出的 hint 永遠不劣於 `none()`。不要把它當成防卡鍵。
 pub const PREPARE_BUDGET: Duration = Duration::from_millis(5);
 
 /// `observe()` 的結果。
@@ -156,12 +157,12 @@ impl LearningEngine {
         }
     }
 
-    /// 跑一次 `hint::prepare`，超過預算就丟棄並回 `none()`。
+    /// 跑一次 `hint::prepare`；超過預算只計數，**不丟結果**。
     ///
-    /// 計時順序是「先跑完、再量」：超時**不會縮短這次呼叫**，只是丟掉結果
-    /// 並讓呼叫端把它快取成 `none()`；同一個 revision／keys 之後不必再付。
-    /// 正常輸入不會命中；命中時結果與「沒有 hint」逐欄相同，只在
-    /// [`LearningEngine::prepare_timeouts`] 留一筆計數。
+    /// 計時順序是「先跑完、再量」：計時只供診斷（[`LearningEngine::prepare_timeouts`]），
+    /// 不影響回傳值。舊行為超時回 `none()`，會把整份學習偏好抹掉——忙碌機器上
+    /// 唯一一次 `prepare` 被排執行緒拖過預算就整批失效。現在永遠回傳算出的
+    /// hint：有學習一定不劣於沒有學習，且 `none()` 與算出的 hint 不再混用。
     fn timed_prepare(
         &mut self,
         store: &PersonalStore,
@@ -188,8 +189,12 @@ impl LearningEngine {
         }
         let elapsed = started.elapsed();
         if elapsed > self.prepare_budget() {
+            // 只計數供診斷，**不丟結果**：hint 已經算完（成本已付），丟掉是純
+            // 損失。舊行為超時回 `none()`，等於把整份學習偏好抹掉——忙碌機器
+            // （CI、多 agent 同時跑）上 `Session::new` 的唯一一次 `prepare` 被排
+            // 執行緒拖過 5ms 就整批失效，`learning_golden` 因而偽失敗。回傳算出
+            // 的 hint 永遠不劣於 `none()`（有學習一定勝過沒有學習）。
             self.prepare_timeouts = self.prepare_timeouts.saturating_add(1);
-            return LearningHint::none();
         }
         hint
     }
@@ -447,28 +452,33 @@ mod tests {
         assert_eq!(first.context("去"), hint::BOOST_UNIT);
     }
 
-    /// 防禦性上限：慢的 store 超過預算就丟棄 hint，結果等於「沒有 hint」，
-    /// 且計數加一；同一份資料的正常速度路徑不受影響。
+    /// 超時不丟結果：慢的 store 超過預算照樣回傳已算出的 hint（學習偏好不得
+    /// 靜默消失），只把計數加一供診斷；正常速度路徑不受影響。
+    ///
+    /// 這是 v0.4.5 CI `learning_golden` 偽失敗的回歸測試：舊行為超時回
+    /// `none()`，忙碌機器上 `Session::new` 的唯一一次 `prepare` 被排執行緒拖過
+    /// 5ms 就整批遺失學習，泥的 lift 消失、候選順序翻轉。注入延遲強迫超時，
+    /// 斷言 hint 仍是算出的那份（非 `none()`、boost 還在）。
     #[test]
-    fn slow_prepare_is_skipped_and_equals_no_hint() {
+    fn slow_prepare_still_returns_the_computed_hint() {
         let mut store = PersonalStore::new();
         let mut engine = LearningEngine::new();
         engine.observe(
             &mut store,
             committed(1, LanguageId::Zh, "ㄨㄛˇ", "去", "我"),
         );
-        // 注入 20ms 的慢 store；預設預算是 5ms，必定命中。
+        // 注入 20ms 的慢 store；預設預算是 5ms，必定命中超時分支。
         engine.prepare_delay = Some(Duration::from_millis(20));
-        let skipped = engine.prepare(&store, LanguageId::Zh, "wo3", "去");
-        assert_eq!(
-            *skipped,
+        let hint = engine.prepare(&store, LanguageId::Zh, "wo3", "去");
+        // 超時也不得回 none()：學習結果必須保留（成本已付，丟掉是純損失）。
+        assert_ne!(
+            *hint,
             LearningHint::none(),
-            "跳過的結果必須與沒有 hint 逐欄相同"
+            "超時不得回 none()，學習偏好不可靜默遺失"
         );
-        assert_eq!(skipped.surface("我"), 0);
-        assert_eq!(skipped.context("去"), 0);
-        assert_eq!(skipped.revision, 0);
-        assert_eq!(engine.prepare_timeouts(), 1, "跳過要計數");
+        assert_eq!(hint.surface("我"), hint::BOOST_UNIT, "超時仍要有詞面 boost");
+        assert_eq!(hint.context("去"), hint::BOOST_UNIT, "超時仍要有左文 boost");
+        assert_eq!(engine.prepare_timeouts(), 1, "超時仍要計數（診斷用）");
 
         // 同一份資料、不注入延遲：正常路徑照常產生 boost，不會被誤擋。
         let mut fast_store = PersonalStore::new();
@@ -477,9 +487,9 @@ mod tests {
             &mut fast_store,
             committed(1, LanguageId::Zh, "ㄨㄛˇ", "去", "我"),
         );
-        let hint = fast.prepare(&fast_store, LanguageId::Zh, "wo3", "去");
-        assert_eq!(hint.surface("我"), hint::BOOST_UNIT);
-        assert_eq!(hint.context("去"), hint::BOOST_UNIT);
+        let fast_hint = fast.prepare(&fast_store, LanguageId::Zh, "wo3", "去");
+        assert_eq!(fast_hint.surface("我"), hint::BOOST_UNIT);
+        assert_eq!(fast_hint.context("去"), hint::BOOST_UNIT);
         assert_eq!(fast.prepare_timeouts(), 0, "正常速度不該計數");
     }
 
