@@ -62,14 +62,15 @@ JSON、snake_case、`format = 1`。讀到較新的格式回 `PersonalError::Newe
 語言模型由呼叫端注入，個人化不自己開檔。`Undo` 保存操作前後整份 `Store` 快照，
 復原時逐項比對。
 
-## hint 的防禦性時間上限
+## prepare 的診斷計時門檻（不丟結果）
 
 `LearningEngine::prepare` 在呼叫 `hint::prepare` 後量一次 elapsed；超過
-`PREPARE_BUDGET`（預設 5ms）就把結果換成 `LearningHint::none()`，並遞增
-`prepare_timeouts()`。正常輸入是數百微秒級，不應命中。
+`PREPARE_BUDGET`（預設 5ms）只遞增 `prepare_timeouts()` 供診斷，**永遠回傳
+算出的 hint**（不再回 `none()`）。正常輸入是數百微秒級，不會被計數。
 
-這個上限**不會縮短當次延遲**：它先跑完才知道超時，丟掉的只是結果；當次呼叫
-已經付掉完整成本。它的價值是「同一個 store revision／keys 的後續呼叫不再
-重付」：`none()` 會進 hint 快取，直到學習資料 revision 改變。不要把它當成
-防卡鍵或 timeout 預算；它只是病態 store 的防禦性丟棄，並留下計數供診斷。
+舊行為超時把結果換成 `LearningHint::none()`，等於靜默抹掉整份學習偏好：忙碌
+機器（CI、多 agent 同時跑）上 `Session::new` 的唯一一次 `prepare` 被排執行緒拖
+過 5ms 就整批失效（`learning_golden` 的偽失敗正是此：泥的 lift 消失、候選順序
+翻轉）。算出的 hint 永遠不劣於 `none()`（有學習一定勝過沒有學習），且 `prepare`
+已經付掉完整成本，丟掉是純損失。不要把它當成防卡鍵或 timeout 預算。
 
