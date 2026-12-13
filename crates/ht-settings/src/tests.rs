@@ -463,6 +463,66 @@ fn test_newer_schema_is_read_only() {
     }
 }
 
+/// 2026-12-13 Windows 實機 fixture（sanitized）：`schema: 3` 與本版相同，
+/// 但 top-level 有已退休的 `toneless`，風格快照的 `values` 也有 `toneless`
+/// （`653538e` 前它是 `PROFILE_KEY`）。兩者都只能被忽略，不得把設定鎖成
+/// 唯讀；存檔要成功且不再寫回 `toneless`。
+#[test]
+fn test_schema3_windows_fixture_with_retired_toneless_is_writable() {
+    let fixture = r#"{
+  "schema": 3,
+  "selection": "neural",
+  "punctuation": false,
+  "document_context": true,
+  "left_shift": true,
+  "esc_clear": true,
+  "emoji_shortcut": "equals",
+  "selection_keys": "1234567890",
+  "toggle_key": "both",
+  "start_mode": "zhuyin",
+  "output_variant": "simplified",
+  "simplified_hotkey": false,
+  "ctrl_punctuation": true,
+  "shift_symbol_halfwidth": false,
+  "all_symbols_halfwidth": false,
+  "cjk_latin_space": false,
+  "zhuyin_error_hint": true,
+  "toneless": false,
+  "ja_conversion": "live",
+  "ja_live_conversion": true,
+  "ja_learning": true,
+  "ja_neural_mode": "auto",
+  "primary_language": "zh",
+  "keybinds": { "symbol_menu": "ctrl+alt+;", "emoji_palette": "ctrl+alt+'" },
+  "input_profile": { "active": "custom-f05548d1ebe5f0b1e66a0b27", "items": [
+    { "id": "0c", "name": "靈犀注音", "builtin": true, "source": "0c", "version": 1,
+      "values": { "ctrl-punctuation": "on", "emoji-shortcut": "equals", "esc-clear": "on", "selection-keys": "1234567890", "toggle-key": "both", "toneless": "off" },
+      "rules": { "shift_letter": "inline", "punctuation": "0c", "version": 1, "shift_space": "disabled" } },
+    { "id": "custom-f05548d1ebe5f0b1e66a0b27", "name": "靈犀注音（自訂）", "builtin": false, "source": "0c", "version": 1,
+      "values": { "ctrl-punctuation": "on", "emoji-shortcut": "equals", "esc-clear": "on", "selection-keys": "1234567890", "toggle-key": "both", "toneless": "off" },
+      "rules": { "shift_letter": "inline", "punctuation": "0c", "version": 1, "shift_space": "disabled" } }
+  ] }
+}"#;
+    let dir = tmpdir("schema3-fixture");
+    let path = dir.join("settings.json");
+    write_settings(&path, fixture);
+    let report = read(&path, "windows");
+    assert!(report.error.is_none(), "載入不得報錯：{:?}", report.error);
+    assert!(!report.read_only, "schema 等於本版，不得判成唯讀");
+    assert!(
+        !report.settings.read_only(),
+        "schema 等於本版，read_only() 必為 false"
+    );
+    assert!(
+        crate::change::writable(&report.settings),
+        "schema 等於本版，editable 必為 true"
+    );
+    save(&path, &report.settings).expect("必須可寫入");
+    let text = read_text(&path);
+    assert!(!text.contains("toneless"), "退休鍵不得寫回：{text}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn test_save_writes_schema_first_in_stable_order() {
     let dir = tmpdir("save-order");
