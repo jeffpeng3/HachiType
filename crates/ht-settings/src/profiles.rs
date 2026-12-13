@@ -128,7 +128,7 @@ fn managed_key(key: &str) -> bool {
 }
 
 fn inputstyle_default_rules() -> Rules {
-    inputstyle::get("0c")
+    inputstyle::get(inputstyle::BUILTIN_ID)
         .map(|preset| preset.rules)
         .unwrap_or_default()
 }
@@ -159,7 +159,7 @@ const RETIRED_RULE_FIELDS: [&str; 7] = [
     "candidate_space",
 ];
 
-/// 把退休的規則欄位補回 0c 預設，讓 `Rules::validate` 不會因為缺欄位而失敗。
+/// 把退休的規則欄位補回內建預設，讓 `Rules::validate` 不會因為缺欄位而失敗。
 fn restore_retired_rules(rules: &mut Rules) {
     let defaults = inputstyle_default_rules();
     rules.candidate_navigation = defaults.candidate_navigation;
@@ -171,8 +171,28 @@ fn restore_retired_rules(rules: &mut Rules) {
     rules.candidate_space = defaults.candidate_space;
 }
 
+/// 舊內建代號 `0c` 映射到現行代號：舊檔的內建 item 改寫 id、名稱與來源，
+/// `active` 指到 `0c` 的一併改寫。自訂 id（`custom-...`）不改。
+fn migrate_legacy_builtin_id(store: &mut ProfileStore) {
+    let legacy = inputstyle::LEGACY_BUILTIN_ID;
+    let current = inputstyle::BUILTIN_ID;
+    for profile in &mut store.items {
+        if profile.builtin && profile.id == legacy {
+            profile.id = current.to_string();
+            profile.name = inputstyle::BUILTIN_NAME.to_string();
+            if profile.source == legacy {
+                profile.source = current.to_string();
+            }
+        }
+    }
+    if store.active == legacy {
+        store.active = current.to_string();
+    }
+}
+
 /// 丟掉舊快照的退休值，並把退休規則欄位正規化。
 fn normalize_store(store: &mut ProfileStore) {
+    migrate_legacy_builtin_id(store);
     for profile in &mut store.items {
         profile
             .values
@@ -335,7 +355,7 @@ impl Settings {
         if let Some(profile) = store.items.iter().find(|p| p.id == store.active) {
             return profile.clone();
         }
-        match inputstyle::get_for_platform("0c", goos) {
+        match inputstyle::get_for_platform(inputstyle::BUILTIN_ID, goos) {
             Some(preset) => builtin_profile(&preset),
             None => Profile::default(),
         }
@@ -510,6 +530,9 @@ impl Settings {
             self.read_only = true;
             return;
         };
+        // 舊內建代號先映射到現行代號，再進 validation；否則 `reserved` 不認得
+        // 舊 id，舊檔會被鎖成唯讀。
+        migrate_legacy_builtin_id(&mut store);
         // mixed_input、caps-lock-english 與 english-autocomplete 已從契約移除；
         // 舊快照的值直接丟棄，不進記憶體也不寫回，更不能因此把風格判成無效。
         // 這一輪退休的 candidate／emoji／space 鍵也走同一條路。
@@ -588,11 +611,11 @@ impl Settings {
     }
 }
 
-/// 全新安裝的設定：選用內建「靈犀注音」，只留這一個風格。
+/// 全新安裝的設定：選用內建「HachiType」，只留這一個風格。
 pub(crate) fn fresh_settings(goos: &str) -> Settings {
     let mut settings = Settings::default_for_platform(goos);
     settings
-        .profile_action(ProfileAction::Select, "0c", "", goos)
+        .profile_action(ProfileAction::Select, inputstyle::BUILTIN_ID, "", goos)
         .expect("內建輸入習慣必須合法");
     let mut store = settings.profile_store();
     if !store.items.is_empty() {
@@ -723,6 +746,65 @@ mod tests {
             !settings.profile_invalid,
             "讀得懂舊 store 時不能標成 invalid"
         );
+    }
+
+    /// 舊版內建風格 id 是 `0c`、名稱是「靈犀注音」：改名後讀入舊檔時，active
+    /// 與內建 item 要映射到新 id 與新名稱，不得變成唯讀。
+    #[test]
+    fn old_store_builtin_0c_migrates_to_hachitype() {
+        let mut settings = fresh_settings("linux");
+        let mut raw = serde_json::to_value(settings.profile_store()).expect("序列化風格");
+        let items = raw["items"].as_array_mut().expect("items 陣列");
+        assert!(!items.is_empty(), "預設 store 要有風格");
+        for item in items {
+            item["id"] = serde_json::json!("0c");
+            item["name"] = serde_json::json!("靈犀注音");
+            item["source"] = serde_json::json!("0c");
+        }
+        raw["active"] = serde_json::json!("0c");
+        settings.load_profiles(raw);
+        assert!(!settings.read_only(), "舊 0c 內建風格不得鎖成唯讀");
+        assert!(!settings.profile_invalid, "舊 0c 內建風格不得標成 invalid");
+        let active = settings.active_profile("linux");
+        assert_eq!(active.id, "hachitype", "active 要指到新內建 id");
+        assert_eq!(active.name, "HachiType");
+        assert!(active.builtin);
+    }
+
+    /// 自訂風格的 id 不改：active 指到舊 `custom-...` 的，載入後仍有效；只有
+    /// 內建 item 映射到新 id。
+    #[test]
+    fn old_store_custom_active_survives_and_builtin_migrates() {
+        let mut settings = fresh_settings("linux");
+        settings
+            .profile_action(ProfileAction::Copy, "hachitype", "我的自訂", "linux")
+            .expect("複製");
+        let custom_id = settings.active_profile("linux").id;
+        assert!(
+            custom_id.starts_with("custom-"),
+            "自訂 id 前綴：{custom_id}"
+        );
+        let mut raw = serde_json::to_value(settings.profile_store()).expect("序列化風格");
+        for item in raw["items"].as_array_mut().expect("items 陣列") {
+            if item["builtin"] == serde_json::json!(true) {
+                item["id"] = serde_json::json!("0c");
+                item["name"] = serde_json::json!("靈犀注音");
+                item["source"] = serde_json::json!("0c");
+            }
+        }
+        settings.load_profiles(raw);
+        assert!(!settings.read_only(), "舊檔仍要可讀");
+        let active = settings.active_profile("linux");
+        assert_eq!(active.id, custom_id, "active 要仍指到自訂風格");
+        assert_eq!(active.name, "我的自訂");
+        let store = settings.profile_store();
+        let builtin = store
+            .items
+            .iter()
+            .find(|profile| profile.builtin)
+            .expect("要有內建風格");
+        assert_eq!(builtin.id, "hachitype");
+        assert_eq!(builtin.name, "HachiType");
     }
 
     /// 舊版 store 的 rules 一定有 `candidate_enter`；欄位已移除，但讀取時要

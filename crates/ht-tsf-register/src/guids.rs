@@ -16,7 +16,7 @@ pub const GUID_PROFILE_HT_TSF: GUID = GUID::from_u128(0xc4e8d217_5b3f_4a96_8e0c_
 pub const LANGID_ZH_TW: u16 = 0x0404;
 
 /// profile 的顯示名稱。
-pub const PROFILE_DESCRIPTION: &str = "HachiType 注音";
+pub const PROFILE_DESCRIPTION: &str = "HachiType";
 
 /// 引擎 pipe 前綴，與 `crates/ht-tsf/src/guids.rs` 一致。
 pub const PIPE_PREFIX: &str = "hachitype";
@@ -52,7 +52,7 @@ mod tests {
             registry_key(&GUID_PROFILE_HT_TSF),
             "{C4E8D217-5B3F-4A96-8E0C-7F1A2B3D4E56}"
         );
-        assert_eq!(PROFILE_DESCRIPTION, "HachiType 注音");
+        assert_eq!(PROFILE_DESCRIPTION, "HachiType");
         assert_eq!(PIPE_PREFIX, "hachitype");
     }
 }

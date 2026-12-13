@@ -61,13 +61,13 @@ impl Kind {
     }
     fn description(self) -> &'static str {
         match self {
-            Self::Input => "靈犀注音：組字",
-            Self::Locked => "靈犀注音：已選字",
-            Self::Corrected => "靈犀注音：自動修正",
-            Self::Marked => "靈犀注音：加入詞庫的範圍",
-            Self::Reading => "靈犀注音：按空白會變成中文的數字",
-            Self::Clause => "靈犀：日文文節",
-            Self::ClauseActive => "靈犀：目前的日文文節",
+            Self::Input => "HachiType：組字",
+            Self::Locked => "HachiType：已選字",
+            Self::Corrected => "HachiType：自動修正",
+            Self::Marked => "HachiType：加入詞庫的範圍",
+            Self::Reading => "HachiType：按空白會變成中文的數字",
+            Self::Clause => "HachiType：日文文節",
+            Self::ClauseActive => "HachiType：目前的日文文節",
         }
     }
     fn attributes(self) -> TF_DISPLAYATTRIBUTE {

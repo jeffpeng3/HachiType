@@ -68,7 +68,7 @@ pub fn tooltip_text(english: bool, simplified: bool) -> String {
         (false, true) => "中・簡體輸出",
         (false, false) => "中文",
     };
-    format!("HachiType 注音 Mixed（{mode}）")
+    format!("HachiType Mixed（{mode}）")
 }
 
 #[cfg(test)]

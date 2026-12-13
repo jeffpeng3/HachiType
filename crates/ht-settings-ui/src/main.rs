@@ -1,4 +1,4 @@
-//! 0c 設定程式：用 GPUI Kit 讀寫 `settings.json`。
+//! HachiType 設定程式：用 GPUI Kit 讀寫 `settings.json`。
 //!
 //! 進入點照 GPUI Kit 的用法：`application().run(...)` 內先 `init`，再開視窗。
 //! 設定檔位置與平台預設值都由 `ht-settings` 決定，這個 crate 只負責畫面。
@@ -68,7 +68,7 @@ fn window_options() -> WindowOptions {
             size: size(px(1080.), px(720.)),
         })),
         titlebar: Some(TitlebarOptions {
-            title: Some("0c 設定".into()),
+            title: Some("HachiType 設定".into()),
             ..Default::default()
         }),
         ..Default::default()

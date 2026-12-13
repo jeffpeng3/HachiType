@@ -1902,7 +1902,7 @@ jobs:
               if ($cells.desktop -eq 'headless') {
                 Write-Host '::warning::CI runner 沒有互動桌面，跳過 UI 探針'
               } else {
-                Write-Host "::warning::HachiType 注音未安裝或未為目前使用者啟用，跳過 UI 探針：$($check.detail)"
+                Write-Host "::warning::HachiType 未安裝或未為目前使用者啟用，跳過 UI 探針：$($check.detail)"
               }
               exit 0
             }
@@ -2006,7 +2006,7 @@ jobs:
           Write-Host "machine profile 機碼存在，Description=$description"
 
           # 使用者層級：user-install 的 EnableLanguageProfile 會寫 HKCU 的
-          # Enable=1。這才是「這個使用者真的切得到 HachiType 注音」的機器可驗證證據；
+          # Enable=1。這才是「這個使用者真的切得到 HachiType」的機器可驗證證據；
           # msctf 的 IsEnabledLanguageProfile 也是讀這裡。
           if (-not (Test-Path $userKey)) { throw "缺少使用者層級的 profile 機碼：$userKey" }
           $userEnable = (Get-ItemProperty -Path $userKey -Name 'Enable' -ErrorAction SilentlyContinue).Enable
@@ -2115,8 +2115,8 @@ jobs:
           foreach ($root in $uninstallRoots) {
             foreach ($item in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {
               $props = Get-ItemProperty -Path $item.PSPath -ErrorAction SilentlyContinue
-              if ($props.DisplayName -like 'HachiType 注音*') {
-                throw "反安裝後解除安裝登錄仍有 HachiType 注音：$($item.PSPath)"
+              if ($props.DisplayName -like 'HachiType*') {
+                throw "反安裝後解除安裝登錄仍有 HachiType：$($item.PSPath)"
               }
             }
           }

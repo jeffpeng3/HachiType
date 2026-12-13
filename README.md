@@ -23,7 +23,7 @@ TSF 前端完成，x64 的 Inno Setup `setup.exe` 可安裝；M6 的設定程式
 | Mixed 路由 | 注音／日文／英文分段、英文直通與前綴補完；`eval mixed` 6/6 |
 | 個人化 | rollback window、弱負向訊號、最短觸發長度；機制在 `ht-core`，資料可寫成 `personal.json` |
 | 引擎行程 | stdio、Unix domain socket、Windows named pipe；`--supervise` 提供單一實例與崩潰重啟 |
-| Windows TSF | x64 `setup.exe` 安裝「HachiType 注音」：組字、候選窗、滑鼠點選、虛線底線、`Win+Space` |
+| Windows TSF | x64 `setup.exe` 安裝「HachiType」：組字、候選窗、滑鼠點選、虛線底線、`Win+Space` |
 | 設定程式 | `ht-settings-ui`（GPUI Kit）讀寫 `settings.json`，引擎每秒 stat 熱重載 |
 | client crate | `ht-transport` 已支援 Windows named pipe 與 Unix domain socket |
 | 平台 wrapper | Windows TSF 完成（x64）；Linux／macOS adapter 尚未實作，未來用 `ht-fcitx5`／`ht-ibus`／`ht-macos` |
@@ -87,8 +87,8 @@ cargo run -p ht-engine --release -- --data <資料根> --supervise
 ## 安裝（Windows）
 
 下載 `hachitype-<version>-x64-setup.exe` 後雙擊，步驟與反安裝見
-[`docs/install.md`](docs/install.md)。安裝後用 `Win+Space` 選「HachiType 注音」，
-設定用開始功能表的「ht 設定」。未簽章警告與其他限制見
+[`docs/install.md`](docs/install.md)。安裝後用 `Win+Space` 選「HachiType」，
+設定用開始功能表的「HachiType 設定」。未簽章警告與其他限制見
 [`docs/release.md`](docs/release.md)。
 
 ## 跑評測

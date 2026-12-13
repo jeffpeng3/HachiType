@@ -283,7 +283,7 @@ fn unavailable(reason: String) -> Outcome {
     Outcome {
         verdict: Verdict::Unavailable,
         detail: format!(
-            "{}；HachiType 注音未安裝或未為目前使用者啟用（{reason}）；候選窗無法驗證，\
+            "{}；HachiType 未安裝或未為目前使用者啟用（{reason}）；候選窗無法驗證，\
              不算失敗（先以目前使用者執行 ht-tip-register.exe user-install）",
             cells.detail()
         ),

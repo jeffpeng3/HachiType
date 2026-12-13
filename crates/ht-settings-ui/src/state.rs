@@ -654,7 +654,7 @@ mod tests {
         let path = dir.0.join("settings.json");
         let mut builtin = Settings::default_for_platform("linux");
         builtin
-            .profile_action(ProfileAction::Select, "0c", "", "linux")
+            .profile_action(ProfileAction::Select, "hachitype", "", "linux")
             .expect("選用內建風格");
         save(&path, &builtin).expect("寫入內建風格設定");
         let mut view = view(&dir);

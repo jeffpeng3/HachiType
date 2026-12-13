@@ -908,7 +908,7 @@ fn test_profiles_migration_and_complete_round_trip() {
     assert_eq!(settings.toggle_key, "left");
     assert_eq!(read_text(&path), original, "讀取不得改寫設定");
 
-    for id in ["microsoft", "chewing", "mcbopomofo", "macos", "0c"] {
+    for id in ["microsoft", "chewing", "mcbopomofo", "macos", "hachitype"] {
         settings
             .profile_action(ProfileAction::Select, id, "", "linux")
             .unwrap_or_else(|err| panic!("{id}: {err}"));
@@ -985,7 +985,7 @@ fn test_profile_copies_rules_and_keeps_custom_changes() {
     assert_eq!(settings, before, "不合法的名稱不得改動快照");
 
     settings
-        .profile_action(ProfileAction::Select, "0c", "", "linux")
+        .profile_action(ProfileAction::Select, "hachitype", "", "linux")
         .expect("選用內建");
     settings
         .profile_action(ProfileAction::Delete, &id, "", "linux")
@@ -1002,7 +1002,7 @@ fn test_unknown_profile_metadata_read_only_and_safe_rules() {
         (r#""shift_space":"disabled""#, r#""shift_space":"future""#),
         (r#""rules":{"#, r#""rules":{"future":true,"#),
         (r#""builtin":true"#, r#""builtin":false"#),
-        (r#""id":"0c""#, r#""id":"unknown""#),
+        (r#""id":"hachitype""#, r#""id":"unknown""#),
     ] {
         let body = raw.replacen(from, to, 1);
         let mut got: Settings = serde_json::from_str(&body).expect("仍可讀");
@@ -1053,7 +1053,7 @@ fn test_profile_locks_all_managed_entry_points() {
 fn test_retired_keyboard_layout_is_rejected() {
     let mut settings = Settings::default();
     settings
-        .profile_action(ProfileAction::Copy, "0c", "custom", "linux")
+        .profile_action(ProfileAction::Copy, "hachitype", "custom", "linux")
         .expect("複製");
     settings
         .set("style-punctuation", "microsoft", "linux")

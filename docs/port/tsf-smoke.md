@@ -43,7 +43,7 @@ Linux 也會一起編譯並跑單元測試。
 | CLSID | `{2F6B41D8-9E07-4C3A-B5F1-8D2C6A9E0473}` |
 | profile GUID | `{C4E8D217-5B3F-4A96-8E0C-7F1A2B3D4E56}` |
 | LANGID | `0x0404`（`0x00000404`） |
-| 顯示名稱 | `HachiType 注音` |
+| 顯示名稱 | `HachiType` |
 | 引擎 pipe | `hachitype-<SID 尾段>`（可用 `HT_IME_PIPE` 覆寫） |
 
 值與 `crates/ht-tsf/src/guids.rs`、`installer/ht-tip-register/src/guids.rs` 相同。
@@ -281,7 +281,7 @@ desktop=interactive；composition=ㄨㄛˇ；candidate_visible=true；candidate_
   或 `SendInput` 被系統拒絕（Session 0、服務工作階段、鎖定中的桌面）。記
   `[SKIP]`，**不算失敗**；`detail` 會寫出原因。
 - 本產品還沒安裝，或 `IsEnabledLanguageProfile=false`：記 `[SKIP]`，`detail`
-  寫明「HachiType 注音未安裝或未為目前使用者啟用」並指向 `user-install`。真正的安裝
+  寫明「HachiType 未安裝或未為目前使用者啟用」並指向 `user-install`。真正的安裝
   問題由檢查 10 判 `[FAIL]`，不重複紅。
 - 讀不到組字字串而且候選窗完全沒出現：TIP 根本沒接到按鍵（前景、TSF 或
   桌面環境不對）。記 `[SKIP]`（inconclusive），`detail` 寫明這是環境問題、
@@ -312,7 +312,7 @@ desktop=interactive；composition=ㄨㄛˇ；candidate_visible=true；candidate_
 每項一行，格式固定：
 
 ```text
-[PASS] 9. machine profile 機碼：…\LanguageProfile\0x00000404\{…}：64 位元：Enable=0、Description=HachiType 注音；32 位元：…
+[PASS] 9. machine profile 機碼：…\LanguageProfile\0x00000404\{…}：64 位元：Enable=0、Description=HachiType；32 位元：…
 [FAIL] 10. 使用者啟用：IsEnabledLanguageProfile=false；EnumLanguageProfiles(0x0404)=true（共 12 個 profile）；目前啟用 {…}（不是本產品）
        修復：以目前使用者執行 "C:\Program Files\hachitype\ht-tip-register.exe" user-install
 ```
@@ -441,7 +441,7 @@ JSON 的頂層 `status` 對應：有 `fail` 是 `fail`、沒有 `fail` 但有 `s
 ### 完整安裝、引擎已啟動
 
 ```text
-HachiType 安裝診斷（HachiType 注音）
+HachiType 安裝診斷（HachiType）
 不需要管理員；只讀機碼與 TSF API，不呼叫 Register／ActivateProfile。
 
 [INFO] CoInitializeEx(APARTMENTTHREADED) = 0x00000000
@@ -455,7 +455,7 @@ HachiType 安裝診斷（HachiType 注音）
 [PASS] 6. 引擎 pipe：Hello → 協定 3、引擎 ht-engine 0.1.4、session 1；Key(Escape) → State（組字 ""、候選 0 個）
 [PASS] 7. 註冊探測：兩個檢視都有 {2F6B41D8-…}：64 位元 → C:\Program Files\hachitype\ht-tsf.dll（12 個 TIP）、32 位元 → C:\Program Files\hachitype\ht-tsf-x86.dll（12 個 TIP）
 [PASS] 8. 安裝檔案：安裝目錄 C:\Program Files\hachitype；C:\Program Files\hachitype\ht-tsf.dll（SHA-256 …，版本 0.1.4.0）；…
-[PASS] 9. machine profile 機碼：…\LanguageProfile\0x00000404\{…}：64 位元：Enable=0、Description=HachiType 注音；32 位元：Enable=0、Description=HachiType 注音
+[PASS] 9. machine profile 機碼：…\LanguageProfile\0x00000404\{…}：64 位元：Enable=0、Description=HachiType；32 位元：Enable=0、Description=HachiType
 [PASS] 10. 使用者啟用：IsEnabledLanguageProfile=true；EnumLanguageProfiles(0x0404)=true（共 12 個 profile）；目前啟用 {C4E8D217-…}（本產品）
 [PASS] 11. 語言清單：Languages 3 項（含 zh-Hant-TW）；zh-Hant-TW\InputMethodTips 2 項（含 0404:{2F6B41D8-…}{C4E8D217-…}）
 [PASS] 12. 引擎細節：引擎 ht-engine 0.1.4；協定 3；session 1；健康狀態 正常；連線 1、組字中 0、引擎 session 數 1、pid 4242
@@ -503,7 +503,7 @@ HachiType 安裝診斷（HachiType 注音）
 ### 典型安裝後失敗
 
 ```text
-[FAIL] 9. machine profile 機碼：32 位元檢視的 …\LanguageProfile\0x00000404\{C4E8D217-…} 不存在；64 位元：Enable=0、Description=HachiType 注音
+[FAIL] 9. machine profile 機碼：32 位元檢視的 …\LanguageProfile\0x00000404\{C4E8D217-…} 不存在；64 位元：Enable=0、Description=HachiType
        修復：以管理員執行 ht-tip-register machine-register；若機碼完全不存在，先重跑 setup.exe 修復安裝
 [FAIL] 10. 使用者啟用：IsEnabledLanguageProfile=false；EnumLanguageProfiles(0x0404)=true（共 12 個 profile）；目前啟用 {00000000-…}（不是本產品）
        修復：以目前使用者執行 "C:\Program Files\hachitype\ht-tip-register.exe" user-install

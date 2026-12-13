@@ -81,7 +81,7 @@ function Show-DoctorAlert {
         [void][System.Windows.Forms.MessageBox]::Show(
             $owner,
             $Message,
-            'HachiType 注音 安裝診斷',
+            'HachiType 安裝診斷',
             [System.Windows.Forms.MessageBoxButtons]::OK,
             [System.Windows.Forms.MessageBoxIcon]::Warning
         )

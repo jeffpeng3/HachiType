@@ -1,4 +1,4 @@
-﻿; HachiType 注音的 Inno Setup 安裝腳本。
+﻿; HachiType 的 Inno Setup 安裝腳本。
 ;
 ; # 怎麼建
 ;
@@ -26,7 +26,7 @@
 ; AppId 一旦發布就不能改。Windows 靠它認出「同一個程式的新版本」；改了會變成
 ; 兩個項目並存，舊版還會留在「應用程式與功能」裡。
 
-#define MyAppName "HachiType 注音"
+#define MyAppName "HachiType"
 #define MyAppPublisher "hachitype"
 #define MyAppURL "https://github.com/jeffpeng3/hachitype"
 
@@ -85,20 +85,20 @@ Name: "zh"; MessagesFile: "languages\ChineseTraditional.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-zh.EnableIme=安裝後把 HachiType 注音加入輸入法清單
-en.EnableIme=Add ht Bopomofo to the input method list
+zh.EnableIme=安裝後把 HachiType 加入輸入法清單
+en.EnableIme=Add HachiType to the input method list
 zh.RunSmoke=安裝後執行診斷（會花幾秒；結果寫到 %LOCALAPPDATA%\hachitype\doctor）
 en.RunSmoke=Run diagnostics after installation (takes a few seconds; results go to %LOCALAPPDATA%\hachitype\doctor)
 zh.MsgRegistering=正在向系統註冊輸入法…
 en.MsgRegistering=Registering the input method...
-zh.MsgEnabling=正在把 HachiType 注音加入輸入法清單…
-en.MsgEnabling=Adding HachiType Bopomofo to the input method list...
-zh.OpenSettings=開啟 HachiType 注音設定
-en.OpenSettings=Open HachiType Bopomofo settings
-zh.ErrLocked=無法更新 HachiType 注音：舊的程式檔正在使用中，而且無法讓路。請重新開機後再安裝一次。
-en.ErrLocked=Cannot update HachiType Bopomofo: an old program file is in use and could not be moved aside. Please restart Windows and run the installer again.
-zh.ErrEngineRunning=無法停止正在執行的 HachiType 引擎，檔案可能還是舊版。請關閉所有使用 HachiType 注音的程式，或重新開機後再安裝一次。
-en.ErrEngineRunning=Cannot stop the running HachiType engine, so the new files may not take effect. Close all programs using HachiType Bopomofo, or restart Windows and run the installer again.
+zh.MsgEnabling=正在把 HachiType 加入輸入法清單…
+en.MsgEnabling=Adding HachiType to the input method list...
+zh.OpenSettings=開啟 HachiType 設定
+en.OpenSettings=Open HachiType settings
+zh.ErrLocked=無法更新 HachiType：舊的程式檔正在使用中，而且無法讓路。請重新開機後再安裝一次。
+en.ErrLocked=Cannot update HachiType: an old program file is in use and could not be moved aside. Please restart Windows and run the installer again.
+zh.ErrEngineRunning=無法停止正在執行的 HachiType 引擎，檔案可能還是舊版。請關閉所有使用 HachiType 的程式，或重新開機後再安裝一次。
+en.ErrEngineRunning=Cannot stop the running HachiType engine, so the new files may not take effect. Close all programs using HachiType, or restart Windows and run the installer again.
 
 [Tasks]
 Name: "enableime"; Description: "{cm:EnableIme}"
@@ -176,8 +176,8 @@ Source: "{#PayloadDir}\data\models\zh-select\model.q8_0.gguf"; DestDir: "{common
 ; END GENERATED DATA FILES
 
 [Icons]
-Name: "{group}\HachiType 注音設定"; Filename: "{app}\ht-settings-ui.exe"; WorkingDir: "{app}"
-Name: "{group}\HachiType 注音授權"; Filename: "{app}\ht-tip-register.exe"; Parameters: "legal"; WorkingDir: "{app}"
+Name: "{group}\HachiType 設定"; Filename: "{app}\ht-settings-ui.exe"; WorkingDir: "{app}"
+Name: "{group}\HachiType 授權"; Filename: "{app}\ht-tip-register.exe"; Parameters: "legal"; WorkingDir: "{app}"
 
 [Registry]
 ; CLSID 的兩個機碼檢視。TSF 依宿主位元數挑選：64 位元行程讀 64 位元檢視，
