@@ -68,9 +68,5 @@ fn digit_string_candidate_window_has_homophones_and_raw_input() {
     {
         s.choose_candidate(index).expect("套用原始輸入候選");
     }
-    assert_eq!(
-        s.commit(),
-        "20030704",
-        "選原始輸入後整串應變回 20030704"
-    );
+    assert_eq!(s.commit(), "20030704", "選原始輸入後整串應變回 20030704");
 }

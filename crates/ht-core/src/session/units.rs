@@ -2041,20 +2041,24 @@ mod tests {
     /// 逐讀音對齊：每個音節的畫面是它自己的顯示符號或一個漢字，按鍵逐音節切。
     #[test]
     fn mixed_han_zhuyin_units_keep_keys_and_reading() {
-        let segment =
-            CompSegment::new(0..6, "ㄉㄢ ㄢˇ ㄢ˙ ㄢˋ", 4, Lang::Zh, Owner::Auto)
-                .with_keys("20030704");
+        let segment = CompSegment::new(0..6, "ㄉㄢ ㄢˇ ㄢ˙ ㄢˋ", 4, Lang::Zh, Owner::Auto)
+            .with_keys("20030704");
         let units = split_zh_units(&['ㄉ', 'ㄢ', '俺', 'ㄢ', '˙', '案'], &segment, "20030704");
         let keys: Vec<&str> = units.iter().map(|unit| unit.keys.as_str()).collect();
-        let readings: Vec<Option<&str>> = units
-            .iter()
-            .map(|unit| unit.reading.as_deref())
-            .collect();
+        let readings: Vec<Option<&str>> =
+            units.iter().map(|unit| unit.reading.as_deref()).collect();
         let metas: Vec<DisplayUnitMeta> = units.iter().map(|unit| unit.meta).collect();
         assert_eq!(keys, ["2", "0", "03", "0", "7", "04"]);
         assert_eq!(
             readings,
-            [Some("ㄉ"), Some("ㄢ"), Some("ㄢˇ"), Some("ㄢ"), Some("˙"), Some("ㄢˋ")]
+            [
+                Some("ㄉ"),
+                Some("ㄢ"),
+                Some("ㄢˇ"),
+                Some("ㄢ"),
+                Some("˙"),
+                Some("ㄢˋ")
+            ]
         );
         assert_eq!(
             metas,
