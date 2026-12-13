@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::lattice::Lexicon;
-use crate::zh::syllable::{class_of, Class, Syllable, TONE1};
+use crate::zh::syllable::{class_of, Class, TONE1};
 
 /// 游標的 lane 視圖。
 ///
@@ -52,10 +52,10 @@ pub fn tone_mark_keys(mixed_input: bool, standard_layout: bool) -> bool {
 impl Session {
     /// 依「打錯注音時提示」安裝聲調閘門（上游 `refuseTone`）。
     ///
-    /// 只有開啟設定、注音模式、沒有開聲調選填時才擋。擋下的條件是：加聲調
-    /// 後的讀音在詞典裡完全沒有字、也不是任何詞的開頭，模糊音近音也沒有字；
-    /// 單一注音符號的讀音不擋（注音文）。同一處、同一讀音、同一聲調連按第二
-    /// 次視為使用者故意打注音文，放行一次。
+    /// 開啟設定、注音模式時才擋。擋下的條件是：加聲調後的讀音在詞典裡完全
+    /// 沒有字、也不是任何詞的開頭，模糊音近音也沒有字；單一注音符號的讀音不
+    /// 擋（注音文）。同一處、同一讀音、同一聲調連按第二次視為使用者故意打注
+    /// 音文，放行一次。
     pub(super) fn install_tone_gate(&mut self) {
         if !self.config.zhuyin_error_hint {
             self.zh.set_tone_gate(crate::zh::input::allow_all_tones);
@@ -63,12 +63,12 @@ impl Session {
         }
         let lexicon = self.lexicon.clone();
         let fuzzy = self.config.fuzzy_pairs.clone();
-        let toneless = self.config.toneless;
         let retry = Arc::new(Mutex::new(None::<(String, String)>));
         self.zh.set_tone_gate(move |pending, done| {
-            if toneless || done.untoned() || single_symbol(pending) {
+            if done.untoned() || single_symbol(pending) {
                 return false;
             }
+
             let key = (pending.to_string(), done.as_str().to_string());
             {
                 let mut last = lock(&retry);
@@ -517,7 +517,7 @@ impl Session {
         self.segment_manual = None;
     }
 
-    /// 聲調鍵、聲調選填與孤立字面空白的前置處理。
+    /// 聲調鍵與孤立字面空白的前置處理。
     ///
     /// 回傳 `true` 表示這一鍵已經處理完；`false` 表示仍要交給一般按鍵路徑。
     pub(super) fn segments_press(&mut self, key: &Key) -> bool {
@@ -533,14 +533,7 @@ impl Session {
             return false;
         }
         match key.code {
-            KeyCode::Char(ch) => {
-                if ch == '\'' && self.zh.awaiting_tone() && self.config.toneless {
-                    // 對照 `untonedSeparator`：組字中按 ' 只切音節，不送出頓號。
-                    self.complete_pending();
-                    self.pending_tone = None;
-                    return true;
-                }
-                self.untoned_break(ch);
+            KeyCode::Char(_) => {
                 if self.tone_key(*key) {
                     return true;
                 }
@@ -555,10 +548,6 @@ impl Session {
                 self.literal_space()
             }
             KeyCode::Enter | KeyCode::Tab | KeyCode::ArrowLeft | KeyCode::ArrowRight => {
-                if self.finish_untoned() {
-                    // 先讓新完成的音節進轉換結果，Enter／Tab 才看得到它。
-                    self.rebuild();
-                }
                 self.pending_tone = None;
                 false
             }
@@ -635,49 +624,6 @@ impl Session {
             return false;
         }
         self.push_literal(" ");
-        true
-    }
-
-    /// 對照 `untonedBreak`：聲調選填時，接不上的注音先完成目前的音節。
-    ///
-    /// 回傳 `true` 表示已把目前的音節收進組字，後續按鍵從新音節開始。現有
-    /// 模型把一聲音節當成可展開聲調的音節，因此這裡用一聲完成，效果與上游的
-    /// `UntonedMark` 相同。
-    fn untoned_break(&mut self, ch: char) -> bool {
-        if !self.config.toneless || !self.zh.awaiting_tone() {
-            return false;
-        }
-        let Some(symbol) = self.zh.keyboard().symbol(ch) else {
-            return false;
-        };
-        let class = class_of(symbol);
-        if !matches!(class, Class::Initial | Class::Medial | Class::Final) {
-            return false;
-        }
-        let pending = self.zh.pending();
-        let current = Syllable::from_raw(pending.clone());
-        if !current.legal() {
-            return false;
-        }
-        let has_class = pending.chars().any(|existing| class_of(existing) == class);
-        let last_class = pending.chars().map(class_of).max().unwrap_or(Class::None);
-        let extended = Syllable::from_raw(format!("{pending}{symbol}"));
-        if !has_class && last_class < class && crate::zh::pinyin::legal_prefix(&extended) {
-            return false;
-        }
-        self.complete_pending();
-        true
-    }
-
-    /// 聲調選填時，在會用到整段組字的按鍵前完成未打完的音節。
-    fn finish_untoned(&mut self) -> bool {
-        if !self.config.toneless || !self.zh.awaiting_tone() {
-            return false;
-        }
-        if !Syllable::from_raw(self.zh.pending()).legal() {
-            return false;
-        }
-        self.complete_pending();
         true
     }
 
@@ -867,6 +813,7 @@ mod tests {
     use super::*;
     use crate::engine::zh_candidates::one_symbol_apart;
     use crate::lattice::LexEntry;
+    use crate::zh::syllable::Syllable;
 
     fn lexicon() -> InMemoryLexicon {
         let mut lexicon = InMemoryLexicon::new();
@@ -1236,33 +1183,53 @@ mod tests {
         assert!(tone_mark_keys(false, false));
     }
 
-    /// 對照 `untonedSeparator`：組字中按 ' 只切音節。
+    /// 契約：空白是一聲鍵。西安要兩個音節都打空白（一聲）；`'` 不再補聲調，
+    /// 沒打聲調鍵的音節不選字。
     #[test]
-    fn test_toneless_separator_splits_syllables() {
+    fn test_tone1_requires_explicit_space() {
+        // 西安：ㄒㄧ（一聲）＋ㄢ（一聲），各用空白補一聲；toneless 的一聲
+        // 跨聲調比對挑出 西（ㄒㄧ）安（ㄢ）。
         let mut s = toneless_session();
-        type_keys(&mut s, "vu");
-        s.press(Key::char('\'', false));
-        type_keys(&mut s, "0");
-        s.press(Key::new(KeyCode::Space, None, false));
+        type_keys(&mut s, "vu 0 ");
         s.press(Key::new(KeyCode::Enter, None, false));
         assert_eq!(s.commit(), "西安");
 
+        // 沒有空白：ㄒㄧ 不是完整音節，不產生漢字候選（也不靠 `'` 補一聲）。
         let mut s = toneless_session();
-        type_keys(&mut s, "vu0");
-        s.press(Key::new(KeyCode::Space, None, false));
-        s.press(Key::new(KeyCode::Enter, None, false));
-        assert_eq!(s.commit(), "仙", "沒有分隔鍵時 ㄒㄧ＋ㄢ 是一個音節");
+        type_keys(&mut s, "vu");
+        s.press(Key::char('\'', false));
+        let surfaces: Vec<&str> = s
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.surface.as_str())
+            .collect();
+        assert!(
+            !surfaces.contains(&"西") && !surfaces.contains(&"西安"),
+            "沒打聲調鍵的 ㄒㄧ 不得產生漢字候選：{surfaces:?}"
+        );
     }
 
-    /// 對照 `untonedBreak`：接不上的注音先完成目前的音節。
+    /// 契約：連續輸入下一個注音時，前一段未完成的音節不隱式補一聲。
     #[test]
-    fn test_toneless_break_starts_new_syllable() {
+    fn test_next_syllable_does_not_complete_previous() {
+        // 你好：明確三聲（3），不靠隱式補一聲。
         let mut s = toneless_session();
-        type_keys(&mut s, "su");
-        type_keys(&mut s, "cl");
-        assert_eq!(s.snapshot().preedit, "你ㄏㄠ");
+        type_keys(&mut s, "su3cl3");
         s.press(Key::new(KeyCode::Enter, None, false));
         assert_eq!(s.commit(), "你好");
+
+        // su（ㄋㄧ）後接 cl：沒有聲調鍵，不產生完整音節，也不選出 你好。
+        let mut s = toneless_session();
+        type_keys(&mut s, "sucl");
+        let surfaces: Vec<&str> = s
+            .candidates()
+            .iter()
+            .map(|candidate| candidate.surface.as_str())
+            .collect();
+        assert!(
+            !surfaces.contains(&"你好") && !surfaces.contains(&"你"),
+            "su+cl 沒有聲調鍵不得產生 你好：{surfaces:?}"
+        );
     }
 
     /// 對照 `phoneticWindow` 的明確候選：尾端差一個符號的完整詞。
@@ -1474,17 +1441,18 @@ mod tests {
         assert_eq!(snap.preedit, "ㄘㄨㄛˋ");
     }
 
-    /// 聲調選填不套用擋聲調規則。
+    /// 收斂後的 `toneless`（已完成音節的一聲跨聲調比對）不再影響「打錯注音
+    /// 時提示」的聲調閘門：同一個沒有字的讀音照樣被擋。
     #[test]
-    fn test_tone_gate_is_off_when_toneless() {
+    fn test_tone_gate_unaffected_by_toneless() {
         let mut config = SessionConfig::new(Mode::Mixed);
         config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
         config.zhuyin_error_hint = true;
         config.toneless = true;
         let mut s = Session::new(config);
         let snap = type_syllable_snapshot(&mut s, "ㄘㄨㄛˋ");
-        assert!(!s.tone_blocked());
-        assert_eq!(snap.preedit, "ㄘㄨㄛˋ");
+        assert_eq!(snap.preedit, "ㄘㄨㄛ", "toneless 不再關掉擋聲調閘門");
+        assert!(s.tone_blocked());
     }
 
     fn type_syllable_snapshot(session: &mut Session, reading: &str) -> Snapshot {

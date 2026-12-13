@@ -152,7 +152,7 @@ pub struct EffectiveSettings {
     pub punctuation: bool,
     /// 補上的標點；`punctuation` 關閉時為 `None`。
     pub punct_mark: Option<char>,
-    /// 不打聲調也能選字。
+    /// 已完成音節的一聲跨聲調比對；不替沒打聲調鍵的音節補聲調。
     pub toneless: bool,
     /// 打錯注音時提示。
     pub zhuyin_error_hint: bool,

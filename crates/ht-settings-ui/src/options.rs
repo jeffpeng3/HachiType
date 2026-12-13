@@ -240,8 +240,8 @@ pub const ZH: [Opt; 9] = [
     },
     Opt {
         key: "toneless",
-        title: "不打聲調也能選字",
-        help: "輸入注音時可以省略聲調，候選仍會出現。",
+        title: "一聲跨聲調比對",
+        help: "已完成的一聲音節會跨聲調比對，選成本最便宜的字；未打聲調鍵的音節不選字。",
         kind: Kind::Switch,
         group: "注音規則",
     },

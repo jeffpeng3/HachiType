@@ -308,11 +308,8 @@ impl ZhInput {
     }
 
     fn press_enter(&mut self) -> ZhInputEvent {
-        if !self.composer.empty() {
-            if let Some(syl) = self.composer.add(TONE1) {
-                self.syllables.push(syl);
-            }
-        }
+        // Enter 不補聲調：沒有聲調鍵的音節不是完整音節，不送出一聲，也不
+        // 選字。只送出已經打了聲調的音節；未完成的注音留在組音器。
         self.commit()
     }
 
@@ -493,14 +490,18 @@ mod tests {
     }
 
     #[test]
-    fn enter_flushes_pending_then_commits() {
+    fn enter_commits_completed_syllables_only() {
         let mut input = ZhInput::standard();
+        // ㄓㄨㄥˋ 已打聲調完成；後面的 ㄧ 沒有聲調鍵，維持暫存。
         press_all(&mut input, "5j/4u");
+        assert_eq!(input.pending(), "ㄧ", "ㄧ 沒有聲調鍵，等聲調");
         assert_eq!(
             input.press(Key::new(KeyCode::Enter, None, false)),
-            ZhInputEvent::Commit("ㄓㄨㄥˋ ㄧ".to_string())
+            ZhInputEvent::Commit("ㄓㄨㄥˋ".to_string()),
+            "Enter 只送出已打聲調的音節，不替 ㄧ 補一聲"
         );
         assert_eq!(input.reading(), "");
+        assert_eq!(input.pending(), "ㄧ", "未完成的 ㄧ 留在組音器，不送出一聲");
     }
 
     #[test]

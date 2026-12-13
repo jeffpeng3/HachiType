@@ -322,7 +322,7 @@ pub struct Settings {
     pub cjk_latin_space: bool,
     /// 打錯注音時提示。
     pub zhuyin_error_hint: bool,
-    /// 不打聲調也能選字。
+    /// 已完成音節的一聲跨聲調比對；不替沒打聲調鍵的音節補聲調。
     pub toneless: bool,
     /// 日英同形優先順序；引擎固定並列，欄位保留給舊檔相容。
     pub ja_ambiguous: String,
@@ -811,7 +811,7 @@ impl Settings {
         self.ctrl_punctuation || self.symbol_width() == "all"
     }
 
-    /// 引擎實際使用的「不打聲調也能選字」。
+    /// 引擎實際使用的「一聲跨聲調比對」。
     pub fn effective_toneless(&self) -> bool {
         self.toneless && self.symbol_width() != "all"
     }

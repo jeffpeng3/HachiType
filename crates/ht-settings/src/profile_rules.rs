@@ -81,7 +81,7 @@ pub(crate) fn rule_value_label(key: &str, value: &str) -> String {
 /// 設定項目的顯示名稱，用於衝突訊息。
 pub(crate) fn feature_label(key: &str) -> &'static str {
     match key {
-        "toneless" => "不打聲調也能選字",
+        "toneless" => "一聲跨聲調比對",
         _ => "設定",
     }
 }

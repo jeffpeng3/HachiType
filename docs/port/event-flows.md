@@ -291,7 +291,7 @@ sequenceDiagram
 
 注音決策順序：
 
-1. `segments_press` 先處理聲調、聲調選填、孤立字面空白。回傳 `true` 代表這一鍵已被吃掉。
+1. `segments_press` 先處理聲調與孤立字面空白。回傳 `true` 代表這一鍵已被吃掉。
 2. `key_policy` 依 `candidate_key`、`lane_key`、`global_key` 的固定順序決策。
 3. 數字鍵只有 `candidate_window` 開著才走選字；`select_by_digit` 先找高亮所在頁與欄，再換算絕對 index。
 4. Enter 第一次只套用高亮候選，第二次才 `finalize_lane`。選單是例外，套用即送出。
