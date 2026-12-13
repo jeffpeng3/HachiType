@@ -1459,6 +1459,28 @@ impl Session {
             units.splice(start..end, replacement);
             self.override_units(units);
         }
+        // 把選定的字面鎖進逐字変換控制器：整段讀音成一個 `UserSegment`，
+        // 游標移動與後續重建由 `convert_suffix` 原樣插入，不會把 `8` 選成
+        // 全形 `８` 後又重轉回半形 `8`。控制器沒有讀音序列時（live 關閉、
+        // romaji 已清空）不鎖，維持原本只改顯示的行為。
+        if self.live.as_ref().is_some_and(|live| !live.is_empty()) {
+            let romaji_units = self.romaji.units().to_vec();
+            let reading: String = romaji_units.iter().map(|unit| unit.as_str()).collect();
+            let segments = vec![crate::ja::live::UserSegment {
+                start: 0,
+                units: romaji_units.len(),
+                reading,
+                surface: self.base.clone(),
+            }];
+            let locked = self
+                .live
+                .as_mut()
+                .and_then(|live| live.fix_display(segments))
+                .is_some();
+            if locked {
+                self.capture_ja_users();
+            }
+        }
         self.mixed_target = None;
         self.mixed_choices.clear();
         self.candidates.clear();
