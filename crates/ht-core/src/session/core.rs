@@ -3989,9 +3989,16 @@ impl Session {
             personal: &self.personal,
             committed: &self.committed,
         };
-        let live =
-            self.ja_engine
-                .assemble_live_candidates(&view, reading, units.len(), plan.convert);
+        // 逐字変換的 preview 路徑（`deferred_sentence`）每鍵都給 `plan.result`
+        // 但 `plan.convert == false`；原本只認 `plan.convert` 時候選清單留
+        // 空，`hachi` 這類「顯示字面＝游標原始輸入」的詞只剩顯示候選一項。
+        // 有結果可顯示時就組候選，讓候選窗不會只有一項。
+        let live = self.ja_engine.assemble_live_candidates(
+            &view,
+            reading,
+            units.len(),
+            plan.convert || plan.result.is_some(),
+        );
         let mut candidates = live.candidates;
         let results = live.results;
         if let Some(surface) = live.display_override {
