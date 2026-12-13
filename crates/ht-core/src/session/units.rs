@@ -1120,6 +1120,22 @@ fn split_zh_units(chars: &[char], segment: &CompSegment, raw: &str) -> Vec<Displ
             return out;
         }
     }
+    // 混合片段：未轉換的注音符號與已轉換的漢字在同一個解碼片段（`20030704`
+    // → `ㄉㄢ俺ㄢ˙案`，部分音節成詞、部分留注音符號），字數對不上音節數，
+    // 也無法逐符號切按鍵。用整個片段的讀音與按鍵當一個 unit 保住
+    // provenance：候選窗才看得到同讀音候選與「原始輸入」，不會只剩最後
+    // 一個字。讀音與按鍵都拿不到時才退成 Unknown。
+    if !segment.reading.is_empty() && !raw.is_empty() && raw.is_ascii() {
+        let surface: String = chars.iter().collect();
+        return vec![DisplayUnit::new(
+            surface,
+            raw.to_string(),
+            Some(segment.reading.clone()),
+            Lang::Zh,
+            segment.owner,
+            DisplayUnitMeta::Zh,
+        )];
+    }
     // 對不上單位數：這一段失去 provenance（Unknown），不假裝 keys = surface。
     chars
         .iter()
