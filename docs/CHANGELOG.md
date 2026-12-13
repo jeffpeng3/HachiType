@@ -4,6 +4,13 @@
 `[workspace.package] version`；release workflow 會抓 `## <version>` 段落放進
 GitHub Release。較舊的版本留在 git 歷史，`git log -- docs/CHANGELOG.md` 可回溯。
 
+## 0.4.8 - 2026-12-13
+
+### 修正
+
+- `test-windows`（無資料包環境）的測試回歸：`zh_candidate_provenance` 在沒有
+  `HT_TESTDATA` 時會 panic，改為跳過。
+
 ## 0.4.7 - 2026-12-13
 
 ### 修正
