@@ -2,6 +2,8 @@
 //! 同音候選與「原始輸入」，選原始輸入要能整串變回按鍵。
 //!
 //! 走引擎實際路徑（`load_engine_data` → `Session::press`）。
+//!
+//! 需要 `HT_TESTDATA`；資料不存在時跳過。
 
 use ht_core::session::Session;
 use ht_core::{Key, KeyCode, Mode};
@@ -30,7 +32,10 @@ fn surfaces(session: &Session) -> Vec<String> {
 /// 要有目前音節的其他同音候選，也要有「原始輸入 20030704」可選回整串。
 #[test]
 fn digit_string_candidate_window_has_homophones_and_raw_input() {
-    let data = support::data().expect("HT_TESTDATA");
+    let Some(data) = support::data() else {
+        ht_testdata::report_missing("缺少測試資料：HT_TESTDATA");
+        return;
+    };
     let mut s = session(data);
     type_keys(&mut s, "20030704");
     // 未開窗清單：目前音節（ㄢˋ）的同音候選 + 原始輸入都要在。
