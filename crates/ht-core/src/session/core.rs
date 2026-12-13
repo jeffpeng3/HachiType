@@ -3989,9 +3989,21 @@ impl Session {
             personal: &self.personal,
             committed: &self.committed,
         };
-        let live =
-            self.ja_engine
-                .assemble_live_candidates(&view, reading, units.len(), plan.convert);
+        // 逐字変換的 preview 路徑（`deferred_sentence`）雖然每鍵都有
+        // `plan.result`，但不應每次都重建 N-best（會改變正常 preview 候選
+        // 契約）。只對預覽結果為 ASCII 數字且現有候選少於兩項的情況補建：
+        // 這能修復 `hachi→8` 的數字詞面只剩顯示候選；正常 `watashi` 的
+        // `wa` 顯示「わ」，不會展開統計 N-best，維持既有 golden 候選契約。
+        let preview_candidates_degenerate = plan.result.is_some()
+            && self.candidates.len() < 2
+            && !display.is_empty()
+            && display.chars().all(|ch| ch.is_ascii_digit());
+        let live = self.ja_engine.assemble_live_candidates(
+            &view,
+            reading,
+            units.len(),
+            plan.convert || preview_candidates_degenerate,
+        );
         let mut candidates = live.candidates;
         let results = live.results;
         if let Some(surface) = live.display_override {
