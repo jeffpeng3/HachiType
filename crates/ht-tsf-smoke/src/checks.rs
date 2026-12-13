@@ -50,7 +50,7 @@ pub fn run(args: Vec<String>) -> std::process::ExitCode {
         Some(CheckFilter::UiProbe) => {
             report.heading(format!("hachitype UI 探針（{}）", product::DISPLAY_NAME));
             report.heading(
-                "需要已安裝並啟用的 HachiType 注音與互動桌面；只把按鍵送到本行程建立的 EDIT，\
+                "需要已安裝並啟用的 HachiType 與互動桌面；只把按鍵送到本行程建立的 EDIT，\
                  不改系統或使用者的預設輸入法。",
             );
         }

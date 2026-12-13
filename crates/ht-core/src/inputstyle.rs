@@ -9,6 +9,15 @@ use thiserror::Error;
 /// `Rules` 的格式版本。
 pub const VERSION: i32 = 1;
 
+/// 現行內建風格的代號。舊版用 `0c`，由 `ht-settings` 讀取舊設定檔時映射。
+pub const BUILTIN_ID: &str = "hachitype";
+
+/// 舊版內建風格的代號；只用於映射舊設定檔，不是現行有效的風格。
+pub const LEGACY_BUILTIN_ID: &str = "0c";
+
+/// 現行內建風格的顯示名稱。
+pub const BUILTIN_NAME: &str = "HachiType";
+
 /// 輸入風格規則的驗證錯誤。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum InputStyleError {
@@ -237,7 +246,7 @@ pub fn get_for_platform(id: &str, goos: &str) -> Option<Preset> {
         behavior,
     };
     match id {
-        "0c" => preset.name = "靈犀注音".to_string(),
+        BUILTIN_ID => preset.name = BUILTIN_NAME.to_string(),
         "microsoft" => {
             preset.name = "微軟新注音".to_string();
             preset.behavior.toggle_key = "both".to_string();
@@ -288,7 +297,7 @@ pub fn presets() -> Vec<Preset> {
 
 /// 列出指定平台的全部預設。
 pub fn presets_for_platform(goos: &str) -> Vec<Preset> {
-    ["0c", "microsoft", "chewing", "mcbopomofo", "macos"]
+    [BUILTIN_ID, "microsoft", "chewing", "mcbopomofo", "macos"]
         .iter()
         .filter_map(|id| get_for_platform(id, goos))
         .collect()
@@ -316,7 +325,7 @@ mod tests {
 
     #[test]
     fn test_invalid_rules_are_rejected() {
-        let preset = get("0c").expect("0c 存在");
+        let preset = get(BUILTIN_ID).expect("內建預設存在");
         let mut bad_tab = preset.rules.clone();
         bad_tab.tab = "unknown".to_string();
         for rules in [
@@ -337,7 +346,7 @@ mod tests {
 
     #[test]
     fn test_shift_letter_lower_is_valid() {
-        let mut preset = get("0c").expect("0c 存在");
+        let mut preset = get(BUILTIN_ID).expect("內建預設存在");
         assert_eq!(preset.rules.shift_letter, "inline", "預設值被改動");
         preset.rules.shift_letter = "lower".to_string();
         assert!(preset.rules.validate().is_ok());

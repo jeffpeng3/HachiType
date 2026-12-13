@@ -396,7 +396,7 @@ Windows 的程式有 66 處 `#[cfg(windows)]`，Linux 的 `cargo test` 完全看
    讓 TSF DLL 不再被載入；runner 上重開 explorer 不影響後續步驟。
 6. `{app}\unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEMP%\uninstall.log`，
    同樣等 10 分鐘；結束碼只接受 `0`。
-7. 斷言 `C:\Program Files\hachitype` 消失、解除安裝登錄沒有「HachiType 注音」、Run 值
+7. 斷言 `C:\Program Files\hachitype` 消失、解除安裝登錄沒有「HachiType」、Run 值
    `hachitype-engine` 不存在，profile 機碼在 64 位元與 32 位元檢視都不存在。
 
 ### 失敗時去哪裡看

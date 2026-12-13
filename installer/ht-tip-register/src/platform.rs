@@ -63,7 +63,7 @@ static NO_ICON: [u16; 1] = [0];
 
 /// 註冊的六個分類；順序與日誌名稱一起固定在這裡。
 const CATEGORIES: [(&str, GUID); 6] = [
-    // 沒有這個分類，Windows 8 之後的輸入法設定頁不會列出「HachiType 注音」。
+    // 沒有這個分類，Windows 8 之後的輸入法設定頁不會列出「HachiType」。
     ("GUID_TFCAT_TIP_KEYBOARD", GUID_TFCAT_TIP_KEYBOARD),
     // 沒有這個能力分類，Windows 不會接受 ITfUIElementMgr::BeginUIElement。
     (
@@ -72,7 +72,7 @@ const CATEGORIES: [(&str, GUID); 6] = [
     ),
     // Windows Store／MSIX 等 immersive 宿主只載入宣告這個分類的 TIP。
     // Windows Terminal 的 TSF client 會帶 TF_TMF_IMMERSIVEMODE；少了這項，
-    // 語言清單看得到「HachiType 注音」但切不過去。
+    // 語言清單看得到「HachiType」但切不過去。
     (
         "GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT",
         GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
@@ -364,7 +364,7 @@ pub fn user_install() -> Result<(), Error> {
 
 /// 以目前使用者身分啟用現行 profile，寫入 HKCU 的 `Enable=1`。
 ///
-/// 沒有這一步，語言清單看得到「HachiType 注音」但選了也切不過去。`bEnabledByDefault=false`
+/// 沒有這一步，語言清單看得到「HachiType」但選了也切不過去。`bEnabledByDefault=false`
 /// 避免 msctf 進入 quasi-installed，兩者搭配才等於「已為目前使用者安裝並啟用」。
 fn enable_current_profile() -> Result<(), Error> {
     log::step("EnableLanguageProfile：開始");
@@ -383,14 +383,14 @@ fn enable_current_profile() -> Result<(), Error> {
             &IDENTITY_CURRENT.profile_guid,
             true,
         );
-        log_hr("EnableLanguageProfile(HachiType 注音)", &result);
+        log_hr("EnableLanguageProfile(HachiType)", &result);
         result?;
     }
     log::step("EnableLanguageProfile：成功");
     Ok(())
 }
 
-/// 刪除使用者資料；**不**移除語言清單裡的「HachiType 注音」。
+/// 刪除使用者資料；**不**移除語言清單裡的「HachiType」。
 ///
 /// 移除語系的最後一個 layout 時，Windows 會把系統地區改成英文或其他可用語言，
 /// 使用者的整個介面因此變調。參考專案在 `disable()` 明確停用

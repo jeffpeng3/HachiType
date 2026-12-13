@@ -45,7 +45,7 @@ fn usage() -> &'static str {
      \n\
      \x20 machine-register                  註冊 TSF profile 與六個分類（CLSID 由安裝器寫）\n\
      \x20 machine-unregister                反向移除 profile 與分類（CLSID 機碼由安裝器移除）\n\
-     \x20 user-install                      把 HachiType 注音加進目前使用者的語言清單\n\
+     \x20 user-install                      把 HachiType 加進目前使用者的語言清單\n\
      \x20 user-uninstall <0|1>              刪除使用者資料；1 表示保留（語言清單不動）\n\
      \x20 settings                          以目前使用者的路徑啟動 ht-settings-ui.exe\n\
      \x20 legal                             用記事本開啟 legal\\THIRD-PARTY-NOTICES.md 與 legal\\RUST-THIRD-PARTY-NOTICES.md\n\

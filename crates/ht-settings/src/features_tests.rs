@@ -204,7 +204,7 @@ fn test_all_symbols_halfwidth_fixes_ctrl_punctuation() {
 
 #[test]
 fn test_symbol_width_not_locked_by_profiles() {
-    for id in ["0c", "microsoft", "chewing", "mcbopomofo", "macos"] {
+    for id in ["hachitype", "microsoft", "chewing", "mcbopomofo", "macos"] {
         let mut settings = crate::profiles::fresh_settings("linux");
         settings
             .profile_action(ProfileAction::Select, id, "", "linux")
@@ -213,7 +213,7 @@ fn test_symbol_width_not_locked_by_profiles() {
             .set("shift-symbol-halfwidth", "all", "linux")
             .unwrap_or_else(|err| panic!("{id} 應可選所有符號鍵打半形：{err}"));
         settings
-            .profile_action(ProfileAction::Select, "0c", "", "linux")
+            .profile_action(ProfileAction::Select, "hachitype", "", "linux")
             .expect("選用");
         assert_eq!(
             settings.value("shift-symbol-halfwidth").as_deref(),

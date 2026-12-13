@@ -913,22 +913,22 @@ mod tests {
         Session::new(config)
     }
 
-    /// 對照 `TestOriginalStylePreservesLegacySequences`：0c 風格只處理明確差異，
+    /// 對照 `TestOriginalStylePreservesLegacySequences`：內建風格只處理明確差異，
     /// 一般組字序列與零規則逐鍵相同。
     #[test]
     fn test_original_style_preserves_legacy_sequences() {
         for keys in ["ji3< ", "wu/3", "`=", "ru/3"] {
-            let mut styled = style_session("0c");
+            let mut styled = style_session(crate::inputstyle::BUILTIN_ID);
             let mut zero = plain_session();
             for ch in keys.chars() {
                 let key = Key::char(ch, false);
                 let a = styled.press(key);
                 let b = zero.press(key);
-                assert_eq!(a.preedit, b.preedit, "0c 在 {ch:?} 改變了組字");
+                assert_eq!(a.preedit, b.preedit, "內建風格在 {ch:?} 改變了組字");
                 assert_eq!(
                     a.candidates.len(),
                     b.candidates.len(),
-                    "0c 在 {ch:?} 改變候選"
+                    "內建風格在 {ch:?} 改變候選"
                 );
             }
         }
@@ -1147,11 +1147,12 @@ mod tests {
             ("lower", "我a", "我a"),
             ("commit", "", "我A"),
         ] {
-            // 兩種外殼編碼：text 已是大寫，或 0c 的小寫 text＋Shift。
+            // 兩種外殼編碼：text 已是大寫，或內建風格的小寫 text＋Shift。
             for text in ['A', 'a'] {
                 let mut config = SessionConfig::new(Mode::Mixed);
                 config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
-                let mut style = InputStyle::preset("0c").expect("預設存在");
+                let mut style =
+                    InputStyle::preset(crate::inputstyle::BUILTIN_ID).expect("預設存在");
                 style.rules.shift_letter = mode.to_string();
                 config.style = style;
                 let mut s = Session::new(config);
@@ -1178,7 +1179,7 @@ mod tests {
     /// 外殼編碼下都要一致：inline／lower 接在組字後面，commit 立即送出。
     #[test]
     fn test_shift_letter_matrix_on_w96j0_shift_a() {
-        // 兩種外殼編碼：text 已是大寫，或 0c 的小寫鍵碼加 Shift。
+        // 兩種外殼編碼：text 已是大寫，或內建風格的小寫鍵碼加 Shift。
         let encodings = [
             ("text=A", Key::new(KeyCode::Char('A'), Some('A'), true)),
             (
@@ -1194,7 +1195,8 @@ mod tests {
             for (encoding, key) in encodings {
                 let mut config = SessionConfig::new(Mode::Mixed);
                 config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
-                let mut style = InputStyle::preset("0c").expect("預設存在");
+                let mut style =
+                    InputStyle::preset(crate::inputstyle::BUILTIN_ID).expect("預設存在");
                 style.rules.shift_letter = mode.to_string();
                 config.style = style;
                 let mut s = Session::new(config);
@@ -1262,7 +1264,7 @@ mod tests {
     fn test_caps_uppercase_after_pending_zhuyin_keeps_literal() {
         let mut config = SessionConfig::new(Mode::Mixed);
         config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
-        let mut style = InputStyle::preset("0c").expect("預設存在");
+        let mut style = InputStyle::preset(crate::inputstyle::BUILTIN_ID).expect("預設存在");
         style.rules.shift_letter = "lower".to_string();
         config.style = style;
         let mut s = Session::new(config);
@@ -1338,7 +1340,7 @@ mod tests {
             ('^', "^"),
             ('_', "_"),
         ] {
-            let mut s = style_session("0c");
+            let mut s = style_session(crate::inputstyle::BUILTIN_ID);
             s.style.shift_symbol_halfwidth = true;
             let snap = s.press(Key::char(key, false));
             assert_eq!(snap.preedit, "", "沒在組字時 {key:?} 直接送出");
@@ -1356,7 +1358,7 @@ mod tests {
     #[test]
     fn test_shift_symbol_halfwidth_unshifted_keys_stay_fullwidth() {
         for key in ['[', ']', '\'', '\\'] {
-            let mut s = style_session("0c");
+            let mut s = style_session(crate::inputstyle::BUILTIN_ID);
             s.style.shift_symbol_halfwidth = true;
             let snap = s.press(Key::char(key, false));
             assert_eq!(snap.preedit, key.to_string(), "{key:?} 照字面");

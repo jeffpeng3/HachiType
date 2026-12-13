@@ -90,7 +90,7 @@ TSF 在 `Ready` 取得 bindings，取得焦點時刷新，按鍵路徑最多每 
 `style-shift-delete`、`style-candidate-navigation`、`space-selects`。
 
 舊 `settings.json` 或舊 `input_profile` 帶這些鍵時：可載入、不唯讀、不警告，
-存檔不寫回；`values` 與 `rules` 兩層都清。`Rules` 的退休欄位在讀取時補回 0c
+存檔不寫回；`values` 與 `rules` 兩層都清。`Rules` 的退休欄位在讀取時補回 HachiType
 預設，避免舊 `Rules::validate` 因缺欄位失敗。
 
 `max_candidates` 不是設定欄位；固定 `DEFAULT_MAX_CANDIDATES = 200`。

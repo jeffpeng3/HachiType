@@ -2,7 +2,7 @@
 //!
 //! 這條線是 TIP 與引擎之間唯一的正式路徑。少接這段，`Session` 會用
 //! `NullTransport`：每個請求都失敗、`available=false`，所有按鍵原樣放行，
-//! 使用者看到的就是「切到 HachiType 注音打不出字」。實機 run 45145104315 的
+//! 使用者看到的就是「切到 HachiType 打不出字」。實機 run 45145104315 的
 //! `tsf.log` 就是這個樣子（`learn_mode 結束：connect_existing 失敗`）。
 //!
 //! 連不上時允許啟動引擎：使用者重開機前、引擎崩掉、或安裝後還沒登入，

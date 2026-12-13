@@ -1,4 +1,4 @@
-# HachiType 注音安裝器（Inno Setup）
+# HachiType 安裝器（Inno Setup）
 
 `installer/` 放 per-machine setup.exe 的來源。使用者文件在
 [`../docs/install.md`](../docs/install.md)。
@@ -151,7 +151,7 @@ CLSID `{2F6B41D8-9E07-4C3A-B5F1-8D2C6A9E0473}` 的兩個機碼檢視由 `[Regist
 
 ### `[Tasks]` 與 `[Run]`
 
-`enableime` 預設勾選，控制是否把 HachiType 注音加進目前使用者的語言清單。`smoke`
+`enableime` 預設勾選，控制是否把 HachiType 加進目前使用者的語言清單。`smoke`
 （安裝後執行診斷）是 `Flags: unchecked`，預設不勾；勾了才會執行
 `post-install-doctor.ps1 -NoUi`，log 寫到原使用者的
 `%LOCALAPPDATA%\hachitype\doctor\`。順序：

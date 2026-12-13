@@ -174,7 +174,12 @@ fn header(view: &SettingsView, cx: &App) -> impl IntoElement {
                 .child(
                     v_flex()
                         .gap_1()
-                        .child(Label::new("0c 設定").id("title").text_lg().font_semibold())
+                        .child(
+                            Label::new("HachiType 設定")
+                                .id("title")
+                                .text_lg()
+                                .font_semibold(),
+                        )
                         .child(
                             Label::new(format!("設定檔：{}", view.settings_path.display()))
                                 .id("settings-path")

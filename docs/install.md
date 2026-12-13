@@ -36,12 +36,12 @@ hachitype-0.1.0-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEM
    `%ProgramData%\hachitype\data\`。
 2. 用 `[Registry]` 寫 `HKCR\CLSID\{2F6B41D8-...}\InprocServer32` 的兩個檢視：
    64 位元檢視指到 `ht-tsf.dll`，`Wow6432Node` 指到 `ht-tsf-x86.dll`。
-3. 以管理員權限執行 `ht-tip-register.exe machine-register`，註冊「HachiType 注音」的
+3. 以管理員權限執行 `ht-tip-register.exe machine-register`，註冊「HachiType」的
    profile 與分類（`ITfInputProcessorProfileMgr::RegisterProfile` 加
    `ITfCategoryMgr::RegisterCategory`）。這一步在 CLSID 機碼寫好之後執行，
    `RegisterCategory` 才找得到類別工廠；失敗時先看 `install.log` 的
    `machine-register` 結束碼，再看 `%TEMP%\hachitype-install.log` 的註冊細節。
-   32 位元程式因此看得到同一項「HachiType 注音」。
+   32 位元程式因此看得到同一項「HachiType」。
 4. 寫入引擎開機啟動：`HKLM\Software\Microsoft\Windows\CurrentVersion\Run\hachitype-engine`。
    Run 值執行 `ht-engine-launcher.exe --supervise`，並帶 `--data`、`--settings`、
    `--personal-dir` 與 `--personal-prefix personal`；**不帶** `--socket`，pipe
@@ -50,8 +50,8 @@ hachitype-0.1.0-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEM
    subsystem 的 `ht-engine.exe`，登入時不會出現終端機視窗。重裝時安裝器先刪
    舊 Run 值再寫新值，不會同時啟動兩份。
 5. 勾選 `enableime`（預設）時，以 `runasoriginaluser` 執行 `user-install`，把
-   單一「HachiType 注音」加進你的語言清單。不改你的預設輸入法。
-6. 建立開始功能表的「HachiType 注音設定」與「HachiType 注音授權」兩個捷徑。
+   單一「HachiType」加進你的語言清單。不改你的預設輸入法。
+6. 建立開始功能表的「HachiType 設定」與「HachiType 授權」兩個捷徑。
 7. 勾選 `enableime`（預設）時，以原使用者身分先透過
    `ht-engine-launcher.exe` 啟動一次引擎。若另外勾了 `smoke`，再執行
    `post-install-doctor.ps1 -NoUi`，跑一次安裝診斷並把紀錄寫到
@@ -64,7 +64,7 @@ hachitype-0.1.0-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEM
 
 | 選項（Task） | 預設 | 作用 |
 |---|---|---|
-| 安裝後把 HachiType 注音加入輸入法清單（`enableime`） | 勾選 | 以 `runasoriginaluser` 執行 `user-install`，把「HachiType 注音」加進目前使用者的語言清單，並在安裝結束時先啟動引擎。取消勾選時仍會註冊機器層級的 TIP，但要自己到語言設定裡加入。 |
+| 安裝後把 HachiType加入輸入法清單（`enableime`） | 勾選 | 以 `runasoriginaluser` 執行 `user-install`，把「HachiType」加進目前使用者的語言清單，並在安裝結束時先啟動引擎。取消勾選時仍會註冊機器層級的 TIP，但要自己到語言設定裡加入。 |
 | 安裝後執行診斷（`smoke`） | **不勾選** | 以 `runasoriginaluser` 執行 `post-install-doctor.ps1 -NoUi`，把 `<時間>.json`、`<時間>.log` 與 `last.txt` 寫到 `%LOCALAPPDATA%\hachitype\doctor\`。不影響安裝成敗，只是留下疑難排解紀錄。 |
 
 靜默安裝（`/VERYSILENT`）不會顯示這一頁，只採用預設值：`enableime` 會執行，
@@ -74,7 +74,7 @@ hachitype-0.1.0-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEM
 
 ### 安裝後
 
-1. 按 `Win+Space`，清單裡應該出現「HachiType 注音」。選它可以打注音。打字時單按左或
+1. 按 `Win+Space`，清單裡應該出現「HachiType」。選它可以打注音。打字時單按左或
    右 Shift（不搭配其他鍵）會切到純英文，再按一次回到原本的中文或日文模式。
 2. 安裝器會在完成時先停掉舊引擎、啟動新引擎，再驗證執行中的版本與 SHA-256
    和剛安裝的檔案一致；之後每次登入由 Run 項目再啟動。重裝不需要登出登入。
@@ -95,9 +95,9 @@ hachitype-0.1.0-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEM
    與 TIP 相同。只有在 `HT_IME_PIPE` 環境變數或
    `HKCU\Software\hachitype\EnginePipe` 同時設成同一個自訂名稱時，才能兩邊都指定。
 
-   引擎沒跑時，`HachiType 注音` 仍然可以選取，TIP 的第一個按鍵會嘗試啟動引擎；真的
+   引擎沒跑時，`HachiType` 仍然可以選取，TIP 的第一個按鍵會嘗試啟動引擎；真的
    起不來時按鍵會直接放行，看起來像「打了沒反應」。
-3. 設定程式在「開始功能表 → HachiType 注音 → HachiType 注音設定」。存檔後引擎在 1 秒內
+3. 設定程式在「開始功能表 → HachiType → HachiType 設定」。存檔後引擎在 1 秒內
    以 mtime 加 size 的 stat 發現變更，重讀設定並 `settings_revision` +1；
    各 worker 在下一次請求開頭套用，不需要重啟。讀檔失敗、JSON 壞掉或 chord
    不合法時保留舊設定，錯誤記在 `HealthInfo.settings_error`。
@@ -157,7 +157,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass ^
 `%LOCALAPPDATA%\hachitype` 存在就會寫，不需要環境變數。要記按鍵細節時建立
 `%LOCALAPPDATA%\hachitype\tsf-debug` 檔案再重開應用程式。
 
-### 看不到「HachiType 注音」
+### 看不到「HachiType」
 
 先確認 profile 是否註冊成功：
 
@@ -168,7 +168,7 @@ reg query "HKLM\SOFTWARE\Classes\CLSID\{2F6B41D8-9E07-4C3A-B5F1-8D2C6A9E0473}\In
 ```
 
 第三條的預設值應該是 `ht-tsf-x86.dll`，第二條是 `ht-tsf.dll`。兩條都指到同一個
-CLSID，這是 32 位元程式能用同一個「HachiType 注音」的原因。
+CLSID，這是 32 位元程式能用同一個「HachiType」的原因。
 
 有機碼但 `Win+Space` 沒有項目，代表只缺使用者的語言清單：
 
@@ -290,7 +290,7 @@ Funmula 的 `zh-select` 依 `legal\licenses\MIT-Funmula.txt` 可散布，安裝�
 | `legal\RUST-THIRD-PARTY-NOTICES.md` | Rust crate 的第三方授權清單 |
 | `legal\licenses\` | 17 份授權全文與資料來源 notice（含 `README.md`） |
 
-「開始功能表 → HachiType 注音 → HachiType 注音授權」會用記事本開啟
+「開始功能表 → HachiType → HachiType 授權」會用記事本開啟
 `legal\THIRD-PARTY-NOTICES.md`。捷徑透過 `ht-tip-register.exe legal` 組合路徑，
 所以換安裝磁碟或目錄名稱都不受影響；`.md` 在乾淨的 Windows 沒有預設關聯，
 這裡不依賴檔案關聯。
@@ -308,7 +308,7 @@ copyright，符合 MIT 的散布條件。
 | `HKLM\SOFTWARE\Classes\CLSID\{2F6B41D8-9E07-4C3A-B5F1-8D2C6A9E0473}\InprocServer32` | 安裝器（`hachitype.iss` 的 `[Registry]`，兩個檢視） | 預設值為該架構的 DLL 路徑，`ThreadingModel=Apartment` |
 | `HKLM\SOFTWARE\Classes\CLSID\{2F6B41D8-9E07-4C3A-B5F1-8D2C6A9E0473}\PipePrefix` | 安裝器（`hachitype.iss` 的 `[Registry]`） | `hachitype`，啟動器用來推導引擎 pipe |
 | `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}` | `ITfInputProcessorProfileMgr::RegisterProfile` | TIP 註冊；兩個架構共用 |
-| `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\LanguageProfile\0x0404\{C4E8D217-...}` | `RegisterProfile` | 顯示名稱「HachiType 注音」 |
+| `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\LanguageProfile\0x0404\{C4E8D217-...}` | `RegisterProfile` | 顯示名稱「HachiType」 |
 | `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\Category` | `ITfCategoryMgr::RegisterCategory` | 六個分類；含 `{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`（IMMERSIVESUPPORT），MSIX／Store 宿主才載入 TIP |
 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\hachitype-engine` | 安裝器（`hachitype.iss` 的 `[Registry]`） | `REG_EXPAND_SZ`，每位使用者登入時各啟動一個引擎 |
 | `HKCU\Software\Microsoft\CTF`、`HKCU\Control Panel\International\User Profile`、`HKCU\Keyboard Layout` | `InstallLayoutOrTip` | 目前使用者的語言與輸入法清單 |
@@ -323,7 +323,7 @@ copyright，符合 MIT 的散布條件。
 
 ## 反安裝
 
-從「應用程式與功能」找到 HachiType 注音的解除安裝項目，或：
+從「應用程式與功能」找到 HachiType 的解除安裝項目，或：
 
 ```bat
 "%ProgramFiles%\hachitype\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEMP%\uninstall.log
@@ -359,7 +359,7 @@ supervisor.log、tsf.log）。要清全部使用者資料，以該使用者身�
 
 如果 `ht-tsf.dll` 正被 explorer 或其他程式載入，反安裝會把檔案改名或排到重開機後
 才刪得掉；這是 TSF DLL 的常態，重開機一次即可完成。反安裝**不從你的語言清單
-移除「HachiType 注音」**：profile 被移除後，清單項目會自然變成無效項目，請自己到
+移除「HachiType」**：profile 被移除後，清單項目會自然變成無效項目，請自己到
 「設定 → 時間與語言 → 語言」移除。
 
 反安裝由哪個帳號執行，就只清那個帳號的 `HKCU`。其他帳號的語言清單項目在 profile
@@ -439,15 +439,15 @@ signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 ^
 
 | 症狀 | 先查 |
 |---|---|
-| `Win+Space` 沒有「HachiType 注音」 | `HKLM\SOFTWARE\Microsoft\CTF\TIP\{...}` 是否存在；沒有就是註冊失敗，看 `install.log` 的 `machine-register` 結束碼與 `%TEMP%\hachitype-install.log` |
+| `Win+Space` 沒有「HachiType」 | `HKLM\SOFTWARE\Microsoft\CTF\TIP\{...}` 是否存在；沒有就是註冊失敗，看 `install.log` 的 `machine-register` 結束碼與 `%TEMP%\hachitype-install.log` |
 | 看得到但打不出注音 | 引擎是否在跑：`tasklist /fi "imagename eq ht-engine.exe"`；沒有就跑上面的啟動指令 |
 | 只有 32 位元程式打不出注音 | `reg query "HKLM\SOFTWARE\Classes\CLSID\{2F6B41D8-...}\InprocServer32" /reg:32`；預設值應該是 `ht-tsf-x86.dll`，不是就重跑 setup.exe |
 | 安裝在「新增語言」前完成 | 先安裝 zh-TW 語言，再重跑 setup.exe |
 | 安裝卡住或失敗 | 看 `/LOG=` 指定的 `install.log`；`PrepareToInstall` 的讓路與 `machine-register` 的結束碼都在裡面 |
 | 想確認 DLL 與類廠 | `cd "%ProgramFiles%\hachitype"` 後執行 `.\ht-tsf-smoke.exe` |
-| 安裝後跳出「HachiType 注音 安裝診斷」訊息 | 看 `%LOCALAPPDATA%\hachitype\doctor\last.txt`；最後一行是完整 `.log`。修正後可重跑 `post-install-doctor.ps1` |
+| 安裝後跳出「HachiType 安裝診斷」訊息 | 看 `%LOCALAPPDATA%\hachitype\doctor\last.txt`；最後一行是完整 `.log`。修正後可重跑 `post-install-doctor.ps1` |
 | 想知道 TSF 內部發生什麼 | 重開應用程式後看 `%LOCALAPPDATA%\hachitype\tsf.log`；需要按鍵細節時建立 `%LOCALAPPDATA%\hachitype\tsf-debug` 再重開。沒有檔案就看 DebugView |
-| 語言清單有「HachiType 注音」，Windows Terminal 卻切不過去 | 先看 `tsf.log` 有沒有 `activate 開始 exe=WindowsTerminal.exe`。沒有就是 TIP 沒被載入：確認 `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\Category` 底下有 `{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`（IMMERSIVESUPPORT）；沒有就以管理員重跑 `ht-tip-register.exe machine-register`，關掉 Terminal 再開。有 activate 但失敗，看 `activate flags=` 的 `comless=`／`console=`／`immersive=` 與 `AdviseKeyEventSink 失敗` 那一行 |
+| 語言清單有「HachiType」，Windows Terminal 卻切不過去 | 先看 `tsf.log` 有沒有 `activate 開始 exe=WindowsTerminal.exe`。沒有就是 TIP 沒被載入：確認 `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\Category` 底下有 `{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`（IMMERSIVESUPPORT）；沒有就以管理員重跑 `ht-tip-register.exe machine-register`，關掉 Terminal 再開。有 activate 但失敗，看 `activate flags=` 的 `comless=`／`console=`／`immersive=` 與 `AdviseKeyEventSink 失敗` 那一行 |
 | 反安裝後還有機碼 | `reg query "HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}" /reg:32`（兩個檢視都查）；用 `ht-tip-register.exe machine-unregister` 補清 profile 與分類 |
 | 找不到授權文件或捷徑打不開 | 看 `%ProgramFiles%\hachitype\LICENSE`、`NOTICE` 與 `legal\`；缺檔就重跑 setup.exe |
 
@@ -456,7 +456,7 @@ signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 ^
 Linux 只能做 `.iss`、payload 與 manifest 的靜態一致性檢查，下面全部沒跑過：
 
 1. ISCC 完整產出 setup.exe，以及 `/VERYSILENT` 安裝與 `install.log`。
-2. 安裝後 `Win+Space` 看得到「HachiType 注音」，選取後可打注音、選字、提交。
+2. 安裝後 `Win+Space` 看得到「HachiType」，選取後可打注音、選字、提交。
 3. 安裝後重新登入，`ht-engine.exe` 是否由 Run 項目透過
    `ht-engine-launcher.exe` 自動啟動，登入過程完全沒有終端機視窗；pipe
    `hachitype-<目前使用者的 SID 尾段>` 是否建立；`tsf.log` 不應出現「連線引擎 pipe
@@ -466,22 +466,22 @@ Linux 只能做 `.iss`、payload 與 manifest 的靜態一致性檢查，下面�
 5. 組字外觀、游標、Enter／Esc／Backspace 與應用程式（記事本、Word、Chromium、
    PowerShell）的相容性。
 6. UWP 應用程式（例如 Windows 設定或小算盤）與 Windows Terminal（Store MSIX
-   版）能否載入 TIP 並切換到「HachiType 注音」；若不行，檢查 `Category` 底下是否有
+   版）能否載入 TIP 並切換到「HachiType」；若不行，檢查 `Category` 底下是否有
    `IMMERSIVESUPPORT`，以及安裝目錄上 `ALL APPLICATION PACKAGES` 的讀取權限。
 7. 重裝（不登出）：先安裝並啟動引擎，再直接安裝同一份 setup.exe；重裝完
    `ht-engine --verify-running` 應通過，工作管理員只剩一個 `ht-engine.exe`，
    `supervisor.log` 有接手紀錄；新開記事本可立即打字。語言清單仍是一項
-   「HachiType 注音」、個人資料與設定檔保留；Run 值只有一條且指向啟動器。
+   「HachiType」、個人資料與設定檔保留；Run 值只有一條且指向啟動器。
 8. 反安裝後機碼、檔案是否清乾淨，`ht-engine-launcher.exe` 是否消失；反安裝只會刪除
    `%LOCALAPPDATA%\hachitype\doctor`，其他 `%LOCALAPPDATA%\hachitype` 內容要另外確認
    `user-uninstall 0` 是否清掉。
 9. 非管理員帳號只按 `Win+Space` 使用時，是否會因為 Run 項目或 ACL 出問題。
 10. 未簽章與已簽章兩種 setup.exe 的 SmartScreen 行為。
-11. 32 位元應用程式（例如舊版 Office）與 64 位元應用程式使用**同一個**「HachiType 注音」
+11. 32 位元應用程式（例如舊版 Office）與 64 位元應用程式使用**同一個**「HachiType」
     項目都能輸入；`reg query ... /reg:32` 與 `/reg:64` 分別指到 `ht-tsf-x86.dll` 與
     `ht-tsf.dll`（完整指令見 `docs/port/x86-tip.md`）。
 12. 安裝目錄的 `LICENSE`、`NOTICE` 與 `legal\` 底下 19 份授權文件是否齊全（共 21
-    份）、「HachiType 注音授權」捷徑是否真的用記事本開啟 `THIRD-PARTY-NOTICES.md`，以及
+    份）、「HachiType 授權」捷徑是否真的用記事本開啟 `THIRD-PARTY-NOTICES.md`，以及
     反安裝後 `legal\` 目錄與兩份根目錄授權檔是否消失。
 13. 單按左／右 Shift 從中文或日文切到純英文，再按一次回到原本模式；
     Shift+字母、Shift+Ctrl 等組合不誤觸。設定程式不再顯示中英切換鍵、

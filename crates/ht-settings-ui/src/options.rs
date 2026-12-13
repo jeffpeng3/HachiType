@@ -184,7 +184,7 @@ const STYLE_SHIFT_SPACE_CHOICES: &[Choice] = &[
 const STYLE_PUNCTUATION_CHOICES: &[Choice] = &[
     Choice {
         value: "0c",
-        label: "靈犀",
+        label: "HachiType",
     },
     Choice {
         value: "microsoft",

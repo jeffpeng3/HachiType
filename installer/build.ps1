@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    建置 HachiType 注音的可攜 payload 與 Inno Setup setup.exe。
+    建置 HachiType 的可攜 payload 與 Inno Setup setup.exe。
 
 .DESCRIPTION
     步驟：cargo build（x64 的 5 支執行檔與 x64 的 ht_tsf.dll 一次建完、

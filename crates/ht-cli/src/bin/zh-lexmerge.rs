@@ -1,4 +1,4 @@
-//! 把 BopoMola 可散布詞庫併進 HachiType 注音詞庫的開發用轉檔器。
+//! 把 BopoMola 可散布詞庫併進 HachiType 詞庫的開發用轉檔器。
 //!
 //! **不進 release pack**：`installer/build.ps1` 只建 `--bin` 清單內的出貨
 //! target，這支不在其中；shadow 產物目錄也不在 `ht-data` 的 catalog，資料包

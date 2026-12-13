@@ -16,7 +16,7 @@ pub const GUID_PROFILE_HT_TSF: GUID = GUID::from_u128(0xc4e8d217_5b3f_4a96_8e0c_
 pub const LANGID_ZH_TW: u16 = 0x0404;
 
 /// 語言列與設定頁看到的名稱。
-pub const DISPLAY_NAME: &str = "HachiType 注音";
+pub const DISPLAY_NAME: &str = "HachiType";
 
 /// 把 GUID 格式化成註冊機碼用的 `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`。
 ///
@@ -48,6 +48,6 @@ mod tests {
             "{C4E8D217-5B3F-4A96-8E0C-7F1A2B3D4E56}"
         );
         assert_eq!(LANGID_ZH_TW, 0x0404);
-        assert_eq!(DISPLAY_NAME, "HachiType 注音");
+        assert_eq!(DISPLAY_NAME, "HachiType");
     }
 }

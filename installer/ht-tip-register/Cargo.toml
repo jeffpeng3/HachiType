@@ -5,7 +5,7 @@ edition = "2021"
 license = "AGPL-3.0-only"
 rust-version = "1.90"
 publish = false
-description = "HachiType 注音的 MSI 自訂動作輔助程式：註冊／移除 TSF TIP 與使用者的語言清單項目"
+description = "HachiType 的 MSI 自訂動作輔助程式：註冊／移除 TSF TIP 與使用者的語言清單項目"
 
 # 安裝器工具刻意獨立於 workspace：它不進 `cargo check --workspace`，也不依賴
 # ht-* crate。空白的 [workspace] 讓 Cargo 不把它當成上層 workspace 的成員。

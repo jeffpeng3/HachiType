@@ -18,7 +18,7 @@ pub const PROFILE_HT_TSF: &str = "{C4E8D217-5B3F-4A96-8E0C-7F1A2B3D4E56}";
 pub const LANGID_ZH_TW: u16 = 0x0404;
 
 /// profile 的顯示名稱；與 `ht-tsf` 相同。
-pub const PROFILE_DESCRIPTION: &str = "HachiType 注音";
+pub const PROFILE_DESCRIPTION: &str = "HachiType";
 
 /// `InstallLayoutOrTip` 的安裝旗標：文件沒有列，實際值是 0。
 ///
@@ -77,7 +77,7 @@ mod tests {
     fn clsid_matches_tsf_crate() {
         assert_eq!(CLSID_HT_TSF, "{2F6B41D8-9E07-4C3A-B5F1-8D2C6A9E0473}");
         assert_eq!(PROFILE_HT_TSF, "{C4E8D217-5B3F-4A96-8E0C-7F1A2B3D4E56}");
-        assert_eq!(PROFILE_DESCRIPTION, "HachiType 注音");
+        assert_eq!(PROFILE_DESCRIPTION, "HachiType");
         assert_eq!(PIPE_PREFIX, "hachitype");
     }
 

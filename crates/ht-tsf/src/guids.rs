@@ -25,7 +25,7 @@ pub const DESCRIPTION: &str = "Mixed";
 // ---- 現行身分 ----
 //
 // 這一組是已發行的值，GUID 保留不改；改 CLSID 等於換一個輸入法。
-// 描述是「HachiType 注音」，pipe 與個人資料前綴不帶版本字樣。
+// 描述是「HachiType」，pipe 與個人資料前綴不帶版本字樣。
 
 /// 現行文字服務的 CLSID（InprocServer32）。已發行值，保留不改。
 pub const CLSID_HT_TSF: GUID = GUID::from_u128(0x2f6b41d8_9e07_4c3a_b5f1_8d2c6a9e0473);
@@ -34,7 +34,7 @@ pub const CLSID_HT_TSF: GUID = GUID::from_u128(0x2f6b41d8_9e07_4c3a_b5f1_8d2c6a9
 pub const GUID_PROFILE_HT_TSF: GUID = GUID::from_u128(0xc4e8d217_5b3f_4a96_8e0c_7f1a2b3d4e56);
 
 /// 顯示名稱。
-pub const PROFILE_DESCRIPTION: &str = "HachiType 注音";
+pub const PROFILE_DESCRIPTION: &str = "HachiType";
 
 /// 引擎 pipe 前綴，解析後是 `hachitype-<SID 尾段>`。
 pub const PIPE_PREFIX: &str = ht_transport::BASE_PIPE_NAME;
@@ -52,7 +52,7 @@ mod identity_tests {
     /// 身分值固定：描述與 pipe 前綴是使用者看得到、其他元件要對上的字串。
     #[test]
     fn current_identity_is_stable() {
-        assert_eq!(PROFILE_DESCRIPTION, "HachiType 注音");
+        assert_eq!(PROFILE_DESCRIPTION, "HachiType");
         assert_eq!(PIPE_PREFIX, "hachitype");
         assert_eq!(PERSONAL_FILE_PREFIX, "personal");
     }

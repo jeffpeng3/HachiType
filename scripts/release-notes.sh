@@ -166,7 +166,7 @@ else
     printf '企業的 AppLocker／WDAC 白名單也會擋下未簽章安裝程式。\n\n'
 fi
 printf '## 已知限制\n\n'
-printf -- '- Windows TIP 同時包含 x64 與 x86 兩份 DLL，共用同一個「HachiType 注音」項目；32 位元程式（例如舊版 Office）不需要手動切換。\n'
+printf -- '- Windows TIP 同時包含 x64 與 x86 兩份 DLL，共用同一個「HachiType」項目；32 位元程式（例如舊版 Office）不需要手動切換。\n'
 printf -- '- 安裝程式是 per-machine，需要系統管理員；只會把輸入法加進執行安裝的帳號。\n'
 printf -- '- Linux 版目前只有引擎、CLI 與設定程式，沒有桌面輸入法整合。\n'
 printf -- '- 設定變更後引擎會在 1 秒內熱重載，不需要重新啟動；TSF 的快捷鍵表最多 5 秒或下次取得焦點時更新。\n'

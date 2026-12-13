@@ -39,7 +39,7 @@
 //! 5. 註冊 `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`，Windows Store／MSIX 等
 //!    immersive 宿主（Windows Terminal 的 TSF client 會帶
 //!    `TF_TMF_IMMERSIVEMODE`）才會載入這個 TIP；少了它，語言清單看得到
-//!    「HachiType 注音」但切不過去。
+//!    「HachiType」但切不過去。
 //! 6. 註冊 `GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT`，LangBar 才能在通知區放托盤圖示。
 //! 7. 註冊 `GUID_TFCAT_TIPCAP_COMLESS`，COM-less 啟用的宿主才會載入這個 TIP，
 //!    否則工作列顯示「中」但按鍵直接以英文送出。
@@ -492,14 +492,14 @@ mod tests {
             registry_key(&reg.profile),
             "{C4E8D217-5B3F-4A96-8E0C-7F1A2B3D4E56}"
         );
-        assert_eq!(reg.description, "HachiType 注音");
+        assert_eq!(reg.description, "HachiType");
         assert_eq!(reg.langid, 0x0404);
         assert_eq!(reg.pipe_prefix, "hachitype");
         assert_eq!(reg.engine_pipe_name("1001"), "hachitype-1001");
     }
 
     /// Windows Terminal 等 immersive 宿主只載入宣告 IMMERSIVESUPPORT 的 TIP。
-    /// 少了這項，語言清單有「HachiType 注音」但切不過去。
+    /// 少了這項，語言清單有「HachiType」但切不過去。
     #[test]
     fn categories_include_immersive_support() {
         assert!(
