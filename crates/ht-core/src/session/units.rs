@@ -1121,10 +1121,15 @@ fn split_zh_units(chars: &[char], segment: &CompSegment, raw: &str) -> Vec<Displ
         }
     }
     // 混合片段：未轉換的注音符號與已轉換的漢字在同一個解碼片段（`20030704`
-    // → `ㄉㄢ俺ㄢ˙案`，部分音節成詞、部分留注音符號），字數對不上音節數，
-    // 也無法逐符號切按鍵。用整個片段的讀音與按鍵當一個 unit 保住
-    // provenance：候選窗才看得到同讀音候選與「原始輸入」，不會只剩最後
-    // 一個字。讀音與按鍵都拿不到時才退成 Unknown。
+    // → `ㄉㄢ俺ㄢ˙案`，部分音節成詞、部分留注音符號），字數對不上音節數。
+    // 逐讀音對齊：每個音節的畫面是它自己的顯示符號（未轉換）或一個漢字
+    // （已轉換），按鍵用 `split_zh_keys` 逐音節切。對齊才不會退成 Unknown。
+    if let Some(units) = split_mixed_zh_units(chars, &readings, raw, &keys, segment) {
+        return units;
+    }
+    // 對齊不了但讀音與按鍵都拿得到：用整個片段的讀音與按鍵當一個 unit
+    // 保住 provenance（候選窗看得到同讀音候選與「原始輸入」），不假裝
+    // 逐字按鍵。讀音或按鍵拿不到時才退成 Unknown。
     if !segment.reading.is_empty() && !raw.is_empty() && raw.is_ascii() {
         let surface: String = chars.iter().collect();
         return vec![DisplayUnit::new(
@@ -1141,6 +1146,49 @@ fn split_zh_units(chars: &[char], segment: &CompSegment, raw: &str) -> Vec<Displ
         .iter()
         .map(|ch| unknown_unit(*ch, segment.owner))
         .collect()
+}
+
+/// 混合片段逐讀音對齊：每個音節的畫面是它自己的顯示符號（未轉換）或一個
+/// 漢字（已轉換）。按鍵用 [`split_zh_keys`] 逐音節切；對不齊回傳 `None`
+/// 讓呼叫端走原本的保守路徑。
+fn split_mixed_zh_units(
+    chars: &[char],
+    readings: &[&str],
+    raw: &str,
+    keys: &str,
+    segment: &CompSegment,
+) -> Option<Vec<DisplayUnit>> {
+    if readings.is_empty() || readings.len() == chars.len() {
+        return None;
+    }
+    let key_parts = split_zh_keys(raw, keys, readings.len());
+    if key_parts.len() != readings.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for (index, reading) in readings.iter().enumerate() {
+        let display: Vec<char> = zh_reading_display(reading).chars().collect();
+        if !display.is_empty() && chars[at..].starts_with(&display) {
+            let symbols: String = display.iter().collect();
+            out.extend(zh_symbol_units(&symbols, &key_parts[index], segment.owner));
+            at += display.len();
+        } else if at < chars.len() && crate::zh::han::is_han(chars[at]) {
+            let ch = chars[at];
+            out.push(DisplayUnit::new(
+                ch.to_string(),
+                key_parts[index].clone(),
+                Some(reading.to_string()),
+                Lang::Zh,
+                segment.owner,
+                DisplayUnitMeta::Han,
+            ));
+            at += 1;
+        } else {
+            return None;
+        }
+    }
+    (at == chars.len()).then_some(out)
 }
 
 /// 全注音字面的逐符號 provenance。
@@ -1987,6 +2035,39 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "k"]
         );
+    }
+
+    /// 混合片段：部分音節成漢字、部分留注音符號（`20030704` → `ㄉㄢ俺ㄢ˙案`）。
+    /// 逐讀音對齊：每個音節的畫面是它自己的顯示符號或一個漢字，按鍵逐音節切。
+    #[test]
+    fn mixed_han_zhuyin_units_keep_keys_and_reading() {
+        let segment =
+            CompSegment::new(0..6, "ㄉㄢ ㄢˇ ㄢ˙ ㄢˋ", 4, Lang::Zh, Owner::Auto)
+                .with_keys("20030704");
+        let units = split_zh_units(&['ㄉ', 'ㄢ', '俺', 'ㄢ', '˙', '案'], &segment, "20030704");
+        let keys: Vec<&str> = units.iter().map(|unit| unit.keys.as_str()).collect();
+        let readings: Vec<Option<&str>> = units
+            .iter()
+            .map(|unit| unit.reading.as_deref())
+            .collect();
+        let metas: Vec<DisplayUnitMeta> = units.iter().map(|unit| unit.meta).collect();
+        assert_eq!(keys, ["2", "0", "03", "0", "7", "04"]);
+        assert_eq!(
+            readings,
+            [Some("ㄉ"), Some("ㄢ"), Some("ㄢˇ"), Some("ㄢ"), Some("˙"), Some("ㄢˋ")]
+        );
+        assert_eq!(
+            metas,
+            [
+                DisplayUnitMeta::Zhuyin,
+                DisplayUnitMeta::Zhuyin,
+                DisplayUnitMeta::Han,
+                DisplayUnitMeta::Zhuyin,
+                DisplayUnitMeta::Zhuyin,
+                DisplayUnitMeta::Han,
+            ]
+        );
+        assert!(units.iter().all(|unit| unit.lang == Lang::Zh));
     }
 
     #[test]
