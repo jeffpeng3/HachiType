@@ -1804,6 +1804,14 @@ impl Session {
             push(&mut out, &mut seen, candidate, action);
         }
 
+        // 整段原始輸入：混打管線把連續注音合成一個組字片段（`20030704` 的
+        // 4 音節 run → `ㄉㄢ俺ㄢ˙案`）；游標音節的按鍵（`04`）選回只換一
+        // 個字，沒有候選能整段變回按鍵。片段的 keys 是整段原始輸入；選它
+        // 把整段換回按鍵字面。
+        if let Some((candidate, action)) = self.segment_raw_choice(anchor) {
+            push(&mut out, &mut seen, candidate, action);
+        }
+
         // 往後看：長 span 先，同字面去重；原字面等於目前畫面時不重複列。
         let max_units = (self.units.len().saturating_sub(anchor)).min(Self::MAX_FORWARD_UNITS);
         let mut len = max_units;
@@ -1823,6 +1831,75 @@ impl Session {
             len -= 1;
         }
         split_choices(out)
+    }
+
+    /// 游標所在 unit 屬於多音節注音組字片段時的整段原始輸入。
+    ///
+    /// 混打管線把相鄰注音合成一個片段（`20030704` 的 4 音節 run →
+    /// `ㄉㄢ俺ㄢ˙案`）；↓ 窗的 target 只有游標所在的那個 unit，游標音節的
+    /// 按鍵（`04`）選回只換一個字，沒有候選能整段變回按鍵。片段的 keys 是
+    /// 整段原始輸入；選它把整段換回按鍵字面。片段是單音節、keys 空或非
+    /// ASCII、片段與按鍵流對不齊時回 `None`。
+    fn segment_raw_choice(&self, anchor: usize) -> Option<(Candidate, CandidateAction)> {
+        let rune_start = self.unit_start_rune(anchor);
+        let segment = self.composition.segments().iter().find(|segment| {
+            segment.is_zh()
+                && segment.units > 1
+                && !segment.keys.is_empty()
+                && segment.keys.is_ascii()
+                && segment.span.start <= rune_start
+                && rune_start < segment.span.end
+        })?;
+        let seg_rune_start = segment.span.start;
+        let seg_rune_end = segment.span.end;
+        let seg_rune_len = seg_rune_end.saturating_sub(seg_rune_start);
+        let unit_start = self.unit_index_at_rune(seg_rune_start);
+        let unit_end = self
+            .unit_index_at_rune(seg_rune_end.saturating_sub(1))
+            .saturating_add(1);
+        if unit_end <= unit_start {
+            return None;
+        }
+        let typed_start = self.unit_spans.get(unit_start)?.0;
+        let typed_end = self.unit_spans.get(unit_end.saturating_sub(1))?.1;
+        let typed = self.ascii.typed();
+        if typed.get(typed_start..typed_end) != Some(segment.keys.as_str()) {
+            return None;
+        }
+        let (toneless, tone) = split_tone_key(&segment.keys);
+        let target = MixedTarget {
+            typed: (typed_start, typed_end),
+            raw: segment.keys.clone(),
+            raw_toneless: toneless,
+            tone_key: tone,
+            rune_start: seg_rune_start,
+            rune_len: seg_rune_len,
+            syllable: None,
+            reading: Some(segment.reading.clone()),
+            ja: false,
+            zhuyin: false,
+        };
+        let candidate = Candidate::new(
+            segment.keys.clone(),
+            segment.reading.clone(),
+            0,
+            CandidateSource::Literal,
+        )
+        .with_span(unit_end - unit_start)
+        .with_start(unit_start)
+        .with_language(crate::candidate::LanguageId::Zh);
+        let action = CandidateAction {
+            insert: segment.keys.clone(),
+            leftover: String::new(),
+            force_literal: true,
+            cursor: ChoiceCursor::AfterInsert,
+            syllable_edit: None,
+            typed_span: Some((typed_start, typed_end)),
+            rune_span: Some((seg_rune_start, seg_rune_len)),
+            target: Some(target.clone()),
+            ..CandidateAction::default()
+        };
+        Some((candidate, action))
     }
 
     /// 游標之後第 `start` 個 unit 起、`len` 個 unit 的候選 span。

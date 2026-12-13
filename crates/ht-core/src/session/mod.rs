@@ -2964,6 +2964,38 @@ mod tests {
     }
 
     #[test]
+    fn test_fuzzy_pick_then_reopen_keeps_siblings() {
+        let mut config = SessionConfig::new(Mode::Mixed);
+        config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
+        config.fuzzy_pairs = vec![('ㄗ', 'ㄓ')];
+        let mut s = Session::new(config);
+        // 打 ㄗㄨㄥ：宗（本讀音）與中（模糊音 ㄓㄨㄥ）都應在清單。
+        type_syllable(&mut s, "ㄗㄨㄥ");
+        s.press(Key::new(KeyCode::Down, None, false));
+        highlight_surface(&mut s, "中");
+        s.press(Key::new(KeyCode::Enter, None, false));
+        // 選了模糊音候選「中」後重開候選窗：不能只剩中，宗（同音）要在。
+        let reopened = s.press(Key::new(KeyCode::Down, None, false));
+        let surfaces: Vec<&str> = reopened
+            .candidates
+            .iter()
+            .map(|candidate| candidate.surface.as_str())
+            .collect();
+        assert!(
+            surfaces.len() > 1,
+            "選字後重開候選應多於一個，實際 {surfaces:?}"
+        );
+        assert!(
+            surfaces.contains(&"中"),
+            "重開候選應含剛選的「中」，實際 {surfaces:?}"
+        );
+        assert!(
+            surfaces.contains(&"宗"),
+            "重開候選應含同音的「宗」（模糊音另一側），實際 {surfaces:?}"
+        );
+    }
+
+    #[test]
     fn test_fuzzy_candidates_survive_cursor_window() {
         let mut config = SessionConfig::new(Mode::Mixed);
         config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
