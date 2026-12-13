@@ -88,7 +88,7 @@ cargo run -p ht-engine --release -- --data <資料根> --supervise
 
 下載 `hachitype-<version>-x64-setup.exe` 後雙擊，步驟與反安裝見
 [`docs/install.md`](docs/install.md)。安裝後用 `Win+Space` 選「HachiType」，
-設定用開始功能表的「ht 設定」。未簽章警告與其他限制見
+設定用開始功能表的「HachiType 設定」。未簽章警告與其他限制見
 [`docs/release.md`](docs/release.md)。
 
 ## 跑評測

@@ -64,7 +64,7 @@ hachitype-0.1.0-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=%TEM
 
 | 選項（Task） | 預設 | 作用 |
 |---|---|---|
-| 安裝後把 HachiType加入輸入法清單（`enableime`） | 勾選 | 以 `runasoriginaluser` 執行 `user-install`，把「HachiType」加進目前使用者的語言清單，並在安裝結束時先啟動引擎。取消勾選時仍會註冊機器層級的 TIP，但要自己到語言設定裡加入。 |
+| 安裝後把 HachiType 加入輸入法清單（`enableime`） | 勾選 | 以 `runasoriginaluser` 執行 `user-install`，把「HachiType」加進目前使用者的語言清單，並在安裝結束時先啟動引擎。取消勾選時仍會註冊機器層級的 TIP，但要自己到語言設定裡加入。 |
 | 安裝後執行診斷（`smoke`） | **不勾選** | 以 `runasoriginaluser` 執行 `post-install-doctor.ps1 -NoUi`，把 `<時間>.json`、`<時間>.log` 與 `last.txt` 寫到 `%LOCALAPPDATA%\hachitype\doctor\`。不影響安裝成敗，只是留下疑難排解紀錄。 |
 
 靜默安裝（`/VERYSILENT`）不會顯示這一頁，只採用預設值：`enableime` 會執行，
