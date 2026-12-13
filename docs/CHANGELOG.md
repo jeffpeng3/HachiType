@@ -4,6 +4,20 @@
 `[workspace.package] version`；release workflow 會抓 `## <version>` 段落放進
 GitHub Release。較舊的版本留在 git 歷史，`git log -- docs/CHANGELOG.md` 可回溯。
 
+## 0.4.6 - 2026-12-13
+
+### 修正
+
+- 注音學習偏好在機器忙碌時靜默失效（`prepare` 的 5ms 牆鐘預算超時就丟掉已算完
+  的學習結果）；現在超時只計數、仍然套用學習。
+- `nbest` 在「同成本、同段數」的讀音上排序不穩定（指紋用每行程隨機種子的
+  `DefaultHasher`）；改成固定種子 FNV-1a。
+
+### 文件
+
+- 解碼器 §5.7 記錄「詞條 vs 單字＋強 bigram」的成本組成與一個被量掉的定價變體
+  （維持預設）。
+
 ## 0.4.5 - 2026-12-13
 
 ### 改善
