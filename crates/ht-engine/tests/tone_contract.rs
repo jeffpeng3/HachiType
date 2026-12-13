@@ -36,16 +36,11 @@ fn is_han(ch: char) -> bool {
 
 /// 候選裡是否有漢字（之／知…都算）。
 fn has_han_candidate(s: &Session) -> bool {
-    s.candidates()
-        .iter()
-        .any(|c| c.surface.chars().any(is_han))
+    s.candidates().iter().any(|c| c.surface.chars().any(is_han))
 }
 
 fn surfaces(s: &Session) -> Vec<String> {
-    s.candidates()
-        .iter()
-        .map(|c| c.surface.clone())
-        .collect()
+    s.candidates().iter().map(|c| c.surface.clone()).collect()
 }
 
 /// 驗收 1：連續 `ㄓㄓㄓ`（不按空白）不得產生任何漢字候選。
@@ -57,7 +52,11 @@ fn three_zhi_without_space_has_no_han_candidates() {
     };
     let mut s = session(data);
     type_keys(&mut s, "555");
-    eprintln!("555: preedit={:?} candidates={:?}", s.preedit(), surfaces(&s));
+    eprintln!(
+        "555: preedit={:?} candidates={:?}",
+        s.preedit(),
+        surfaces(&s)
+    );
     assert!(
         !has_han_candidate(&s),
         "連續 ㄓㄓㄓ 不按空白不得產生漢字候選：{:?}",
@@ -133,10 +132,7 @@ fn enter_sends_unfinished_as_literal() {
     s.press(Key::new(KeyCode::Enter, None, false));
     let committed = s.commit();
     eprintln!("5 + Enter: commit={committed:?}");
-    assert_eq!(
-        committed, "ㄓ",
-        "ㄓ + Enter 應送字面 ㄓ，不補一聲成 之／隻"
-    );
+    assert_eq!(committed, "ㄓ", "ㄓ + Enter 應送字面 ㄓ，不補一聲成 之／隻");
 
     // `5j/4u`（ㄓㄨㄥˋ→重 ＋ ㄧ 無聲調）+ Enter → `重ㄧ`：重 轉字、ㄧ 以字面送出。
     let mut s = session(data);

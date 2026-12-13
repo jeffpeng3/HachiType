@@ -122,8 +122,8 @@ pub const START_ENGLISH: &str = "english";
 /// 舊規則與 `space_selects`；中英切換、輸出變體等有讀者的欄位不在這裡。
 /// `ja_rerank` 是已移除的日文重排模型開關。`preview_0_2` 是 hidden spec 的
 /// 相容 no-op：讀檔丟棄、`keys()` 不列、存檔不寫回，但 `set preview-0-2 on`
-/// 仍照舊成功。
-const RETIRED_KEYS: [&str; 25] = [
+/// 仍照舊成功。`toneless` 是已移除的無聲調模式開關（聲調改為嚴格、不補一聲）。
+const RETIRED_KEYS: [&str; 26] = [
     "preview_0_2",
     "language_memory",
     "language_hotkey",
@@ -149,6 +149,7 @@ const RETIRED_KEYS: [&str; 25] = [
     "model_residency_mb",
     "allow_placeholders",
     "ja_rerank",
+    "toneless",
 ];
 
 /// 讀取結果的檔案狀態。

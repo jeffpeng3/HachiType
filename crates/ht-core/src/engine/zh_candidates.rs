@@ -1289,9 +1289,7 @@ impl ZhEngine {
         if raw.is_empty() || raw == *a.base || a.candidates.iter().any(|item| item.surface == raw) {
             return;
         }
-        let reading = self
-            .zh_readings(&a.syllables[at..at + 1])
-            .join(" ");
+        let reading = self.zh_readings(&a.syllables[at..at + 1]).join(" ");
         let candidate = Candidate::new(raw, reading, 0, CandidateSource::Literal)
             // 原始輸入只送出游標所在的那一個音節。
             .with_span(1)
