@@ -118,3 +118,34 @@ fn three_zhi_with_space_each_completes() {
         "commit 不得含字面空白：{committed:?}"
     );
 }
+
+/// Enter 語意（引擎實際可達路徑 `Session::press(Enter)` → `finish_composition` →
+/// `commit_text`）：送出組字內容，未完成的注音以字面送出，不補一聲。
+#[test]
+fn enter_sends_unfinished_as_literal() {
+    let Some(data) = support::data() else {
+        ht_testdata::report_missing("缺少測試資料：HT_TESTDATA");
+        return;
+    };
+    // `5`（ㄓ，無聲調）+ Enter → 送字面 `ㄓ`，不得變成 之／隻（不補一聲）。
+    let mut s = session(data);
+    type_keys(&mut s, "5");
+    s.press(Key::new(KeyCode::Enter, None, false));
+    let committed = s.commit();
+    eprintln!("5 + Enter: commit={committed:?}");
+    assert_eq!(
+        committed, "ㄓ",
+        "ㄓ + Enter 應送字面 ㄓ，不補一聲成 之／隻"
+    );
+
+    // `5j/4u`（ㄓㄨㄥˋ→重 ＋ ㄧ 無聲調）+ Enter → `重ㄧ`：重 轉字、ㄧ 以字面送出。
+    let mut s = session(data);
+    type_keys(&mut s, "5j/4u");
+    s.press(Key::new(KeyCode::Enter, None, false));
+    let committed = s.commit();
+    eprintln!("5j/4u + Enter: commit={committed:?}");
+    assert_eq!(
+        committed, "重ㄧ",
+        "重ㄨㄥˋ＋未完成 ㄧ + Enter 應送 重ㄧ（ㄧ 不補一聲）"
+    );
+}

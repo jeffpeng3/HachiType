@@ -74,8 +74,6 @@ pub enum ZhInputEvent {
     Consumed,
     /// 音節完成（打了聲調）。
     SyllableComplete(Syllable),
-    /// 使用者提交了整串讀音；內容是空白分隔的讀音鍵。
-    Commit(String),
     /// 使用者取消，狀態已清空。
     Cancel,
     /// 不是注音鍵，呼叫端自己處理。
@@ -254,7 +252,6 @@ impl ZhInput {
     pub fn press(&mut self, key: Key) -> ZhInputEvent {
         self.tone_blocked = false;
         let event = match key.code {
-            KeyCode::Enter => self.press_enter(),
             KeyCode::Escape => self.press_escape(),
             KeyCode::Backspace => self.press_backspace(),
             KeyCode::Space => self.press_space(),
@@ -307,12 +304,6 @@ impl ZhInput {
         }
     }
 
-    fn press_enter(&mut self) -> ZhInputEvent {
-        // Enter 不補聲調：沒有聲調鍵的音節不是完整音節，不送出一聲，也不
-        // 選字。只送出已經打了聲調的音節；未完成的注音留在組音器。
-        self.commit()
-    }
-
     fn press_escape(&mut self) -> ZhInputEvent {
         if self.composer.empty() && self.syllables.is_empty() {
             return ZhInputEvent::Ignored;
@@ -329,15 +320,6 @@ impl ZhInput {
             return ZhInputEvent::Consumed;
         }
         ZhInputEvent::Cancel
-    }
-
-    fn commit(&mut self) -> ZhInputEvent {
-        if self.syllables.is_empty() {
-            return ZhInputEvent::Ignored;
-        }
-        let key = self.reading();
-        self.syllables.clear();
-        ZhInputEvent::Commit(key)
     }
 }
 
@@ -487,21 +469,6 @@ mod tests {
             input.press(Key::new(KeyCode::Space, None, false)),
             ZhInputEvent::Ignored
         );
-    }
-
-    #[test]
-    fn enter_commits_completed_syllables_only() {
-        let mut input = ZhInput::standard();
-        // ㄓㄨㄥˋ 已打聲調完成；後面的 ㄧ 沒有聲調鍵，維持暫存。
-        press_all(&mut input, "5j/4u");
-        assert_eq!(input.pending(), "ㄧ", "ㄧ 沒有聲調鍵，等聲調");
-        assert_eq!(
-            input.press(Key::new(KeyCode::Enter, None, false)),
-            ZhInputEvent::Commit("ㄓㄨㄥˋ".to_string()),
-            "Enter 只送出已打聲調的音節，不替 ㄧ 補一聲"
-        );
-        assert_eq!(input.reading(), "");
-        assert_eq!(input.pending(), "ㄧ", "未完成的 ㄧ 留在組音器，不送出一聲");
     }
 
     #[test]
