@@ -2529,10 +2529,26 @@ impl Session {
         next.push_str(&typed[end..]);
         let literal_target = target.reading.is_none() && !target.ja && !target.zhuyin;
         let kept_spans = literal_target.then(|| self.mixed_literal_spans_after(start, end));
+        // 前段沒被改寫（`prefix` 就是 `typed[..start]`）時，前段區域
+        // （`end <= start`）的字面 span 位元組座標不變。前一手選的原始輸入
+        // （`20`）靠 `literal_span` 固定；下一次選字若把它 clear 掉，重播會
+        // 把前段重新解成注音符號，所以原樣保留。前段被改寫時（`prefix_converted`）
+        // 由下面的整段凍結處理，不在這裡保留。
+        let preserved_prefix: Vec<LiteralSpan> = if prefix_converted {
+            Vec::new()
+        } else {
+            self.literal_spans
+                .iter()
+                .filter(|span| span.end <= start)
+                .cloned()
+                .collect()
+        };
         self.ascii.replay(&next, &self.lexicon);
         self.literal_spans.clear();
         if let Some(spans) = kept_spans {
             self.literal_spans = spans;
+        } else {
+            self.literal_spans = preserved_prefix;
         }
         if insert_start > 0 && prefix_converted {
             self.literal_spans.push(LiteralSpan::new(0, insert_start));
