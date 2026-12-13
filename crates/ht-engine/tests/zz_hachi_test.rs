@@ -17,6 +17,14 @@ fn hachi_live_has_multiple_candidates() {
     for ch in "hachi".chars() {
         s.press(Key::char(ch, false));
     }
+    assert_eq!(
+        s.units()
+            .iter()
+            .map(|unit| (unit.surface.as_str(), unit.keys.as_str()))
+            .collect::<Vec<_>>(),
+        [("8", "8")],
+        "輸入被轉成數字字面，非日文讀音 unit"
+    );
     let surfaces: Vec<&str> = s
         .candidates()
         .iter()
