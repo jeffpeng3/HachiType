@@ -990,7 +990,7 @@ fn test_profile_locks_all_managed_entry_points() {
 }
 
 #[test]
-fn test_retired_keyboard_layout_is_rejected_and_style_conflict_still_applies() {
+fn test_retired_keyboard_layout_is_rejected() {
     let mut settings = Settings::default();
     settings
         .profile_action(ProfileAction::Copy, "0c", "custom", "linux")
@@ -1004,14 +1004,6 @@ fn test_retired_keyboard_layout_is_rejected_and_style_conflict_still_applies() {
         "已移除的鍵盤排列不得被接受"
     );
     assert_eq!(settings, before, "keyboard-layout");
-
-    let mut settings = Settings::default();
-    settings.set("toneless", "on", "linux").expect("設定");
-    let before = settings.clone();
-    assert!(settings
-        .set("style-punctuation", "microsoft", "linux")
-        .is_err());
-    assert_eq!(settings, before, "反向操作也要擋");
 }
 
 #[test]

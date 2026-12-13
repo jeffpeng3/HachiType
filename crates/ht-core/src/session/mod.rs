@@ -120,9 +120,6 @@ pub const DEFAULT_MAX_CANDIDATES: usize = 200;
 /// 不是這個常數。
 pub use crate::output::CANDIDATE_PAGE_SIZE as PAGE_SIZE;
 
-/// 聲調選填最多展開幾種組合；超過就維持原讀音。
-pub(crate) const TONELESS_COMBINATIONS: usize = 256;
-
 /// 模糊音最多展開幾種讀音組合。
 pub(super) const FUZZY_COMBINATIONS: usize = 16;
 
@@ -179,8 +176,6 @@ pub struct SessionConfig {
     pub ja_neural: NeuralConfig,
     /// 日文逐字変換設定；預設關閉，關閉時日文走一般変換流程。
     pub ja_live: live::Config,
-    /// 聲調選填：沒有聲調的音節展開成五個聲調再解碼。
-    pub toneless: bool,
     /// 打錯注音時擋聲調：沒有字的讀音按聲調時不收，留在暫存等使用者改。
     ///
     /// 對照上游 `ZhuyinErrorHint`。預設關閉，讓沒有詞典的情境仍能原樣留下
@@ -257,7 +252,6 @@ impl Default for SessionConfig {
             ja: None,
             ja_neural: NeuralConfig::default(),
             ja_live: live::Config::default(),
-            toneless: false,
             zhuyin_error_hint: false,
             ctrl_punct: false,
             fuzzy_pairs: DEFAULT_FUZZY_PAIRS.to_vec(),
@@ -2786,27 +2780,6 @@ mod tests {
         assert_eq!(s.candidates()[0].surface, "城市");
         s.press(Key::new(KeyCode::Enter, None, false));
         assert_eq!(s.commit(), "城市");
-    }
-
-    #[test]
-    fn test_toneless_readings_expand_to_cheapest_tones() {
-        // 讓「我」與「窩」成本不同，才有一條唯一的最便宜組合。
-        let mut lex = InMemoryLexicon::new();
-        lex.push(LexEntry::new("我", "ㄨㄛˇ", 0, 0));
-        lex.push(LexEntry::new("窩", "ㄨㄛ", 10, 0));
-        lex.push(LexEntry::new("想", "ㄒㄧㄤˇ", 0, 0));
-        let mut config = SessionConfig::new(Mode::Mixed);
-        config.zh_lexicon = Some(std::sync::Arc::new(lex));
-        config.toneless = true;
-        let mut s = Session::new(config);
-        for keys in ["ji", "vu;"] {
-            for ch in keys.chars() {
-                s.press(Key::char(ch, false));
-            }
-            s.press(Key::new(KeyCode::Space, None, false));
-        }
-        s.press(Key::new(KeyCode::Enter, None, false));
-        assert_eq!(s.commit(), "我想");
     }
 
     #[test]

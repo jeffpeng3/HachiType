@@ -74,8 +74,6 @@ pub enum ZhInputEvent {
     Consumed,
     /// 音節完成（打了聲調）。
     SyllableComplete(Syllable),
-    /// 使用者提交了整串讀音；內容是空白分隔的讀音鍵。
-    Commit(String),
     /// 使用者取消，狀態已清空。
     Cancel,
     /// 不是注音鍵，呼叫端自己處理。
@@ -254,7 +252,6 @@ impl ZhInput {
     pub fn press(&mut self, key: Key) -> ZhInputEvent {
         self.tone_blocked = false;
         let event = match key.code {
-            KeyCode::Enter => self.press_enter(),
             KeyCode::Escape => self.press_escape(),
             KeyCode::Backspace => self.press_backspace(),
             KeyCode::Space => self.press_space(),
@@ -307,15 +304,6 @@ impl ZhInput {
         }
     }
 
-    fn press_enter(&mut self) -> ZhInputEvent {
-        if !self.composer.empty() {
-            if let Some(syl) = self.composer.add(TONE1) {
-                self.syllables.push(syl);
-            }
-        }
-        self.commit()
-    }
-
     fn press_escape(&mut self) -> ZhInputEvent {
         if self.composer.empty() && self.syllables.is_empty() {
             return ZhInputEvent::Ignored;
@@ -332,15 +320,6 @@ impl ZhInput {
             return ZhInputEvent::Consumed;
         }
         ZhInputEvent::Cancel
-    }
-
-    fn commit(&mut self) -> ZhInputEvent {
-        if self.syllables.is_empty() {
-            return ZhInputEvent::Ignored;
-        }
-        let key = self.reading();
-        self.syllables.clear();
-        ZhInputEvent::Commit(key)
     }
 }
 
@@ -490,17 +469,6 @@ mod tests {
             input.press(Key::new(KeyCode::Space, None, false)),
             ZhInputEvent::Ignored
         );
-    }
-
-    #[test]
-    fn enter_flushes_pending_then_commits() {
-        let mut input = ZhInput::standard();
-        press_all(&mut input, "5j/4u");
-        assert_eq!(
-            input.press(Key::new(KeyCode::Enter, None, false)),
-            ZhInputEvent::Commit("ㄓㄨㄥˋ ㄧ".to_string())
-        );
-        assert_eq!(input.reading(), "");
     }
 
     #[test]

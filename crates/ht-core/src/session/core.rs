@@ -5,9 +5,7 @@
 use std::borrow::Cow;
 
 use super::*;
-use crate::engine::zh_candidates::{zh_decoder, zh_scorer};
 use crate::engine::LanguageEngine;
-use crate::lattice::Lattice;
 use crate::learn::writer::{self, HierarchyKind, LearnOp};
 use crate::score::BigramLm;
 
@@ -78,7 +76,7 @@ impl Session {
     /// 目前音節要交給詞格的讀音（實作在
     /// [`ZhEngine::zh_readings`](crate::engine::ZhEngine)，P4 起組裝在引擎）。
     pub(crate) fn zh_readings(&self, syllables: &[Syllable]) -> Vec<String> {
-        self.zh_engine.zh_readings(syllables, &self.config)
+        self.zh_engine.zh_readings(syllables)
     }
 
     /// 已完成的注音讀音轉成字面（實作在
@@ -807,15 +805,6 @@ impl Session {
                 self.zh_pending_caps.clear();
                 self.insert_syllable(self.zh_cell(), syllable, keys);
                 self.zh.reset();
-            }
-            crate::zh::input::ZhInputEvent::Commit(reading) => {
-                self.zh_pending_keys.clear();
-                self.zh_pending_caps.clear();
-                // 空白鍵在沒有未完成注音時提交；改用轉換後的結果。
-                if let Some(text) = self.convert_reading(&reading) {
-                    self.pending_commit = Some(text);
-                    self.zh.reset();
-                }
             }
             crate::zh::input::ZhInputEvent::Cancel => {
                 self.zh_pending_keys.clear();
@@ -4054,20 +4043,6 @@ impl Session {
                 Segment::new(start, at, mode, script)
             })
             .collect()
-    }
-
-    /// 把一整串讀音直接轉成最佳字面；給空白鍵提交與外部驅動使用。
-    pub(super) fn convert_reading(&self, reading: &str) -> Option<String> {
-        let syllables = crate::zh::syllable::parse_reading(reading);
-        if syllables.is_empty() {
-            return None;
-        }
-        let units: Vec<&str> = syllables.iter().map(|s| s.as_str()).collect();
-        let lattice = Lattice::build(&units, &self.lexicon, &self.ctx).ok()?;
-        let scorer = zh_scorer(&self.ctx, self.zh_lm.as_deref());
-        let decoder = zh_decoder(&self.lexicon, &self.ctx, scorer.as_ref());
-        let (segs, _) = decoder.best(&lattice, &Locks::new(), false);
-        Some(decoder.conversion(&lattice, &segs, Lang::Zh).surface)
     }
 }
 

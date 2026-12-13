@@ -248,36 +248,6 @@
       ]
     },
     {
-      "name": "toneless-word",
-      "note": "聲調選填：不打聲調，完整音節遇到接不上的聲母就自己收尾",
-      "options": {
-        "toneless": true
-      },
-      "actions": [
-        {
-          "bare": "ㄨㄛㄒㄧㄤ"
-        },
-        {
-          "key": "Enter"
-        }
-      ]
-    },
-    {
-      "name": "toneless-separator",
-      "note": "聲調選填：' 切開音節，ㄒㄧ｜ㄢ 是西安",
-      "options": {
-        "toneless": true
-      },
-      "actions": [
-        {
-          "bare": "ㄒㄧ'ㄢ"
-        },
-        {
-          "key": "Enter"
-        }
-      ]
-    },
-    {
       "name": "tone-refused-bell",
       "note": "打錯注音：沒有字的音節按聲調時不收，快照帶 Bell",
       "options": {

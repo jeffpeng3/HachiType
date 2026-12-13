@@ -36,7 +36,7 @@ use crate::session::units::{DisplayUnit, UnitOverride, UnitSnapshot};
 use crate::session::{
     CandidateAction, ChoiceCursor, EditWindow, RerankOptions, Session, SessionConfig, ZhWindowKey,
     ZhWindowState, DEFAULT_MAX_CANDIDATES, NEAR_COMBINATIONS, NEUTRAL_DELTA_LOG10,
-    TONE3_DELTA_LOG10, TONELESS_COMBINATIONS, ZH_WINDOW_CONTEXT, ZH_WINDOW_SYLLABLES,
+    TONE3_DELTA_LOG10, ZH_WINDOW_CONTEXT, ZH_WINDOW_SYLLABLES,
 };
 use crate::zh::han::is_han;
 use crate::zh::input::ZhInput;
@@ -54,7 +54,7 @@ use super::ZhEngine;
 /// `Session::rebuild_zh()` 從互相獨位的欄位建出，引擎不接觸 `Session` 整體。
 pub(crate) struct ZhAssembly<'a> {
     // ── 唯讀：設定與學習 ──
-    /// 設定（`toneless`、`learning`、`rerank`、`fuzzy_pairs`、`max_candidates`）。
+    /// 設定（`learning`、`rerank`、`fuzzy_pairs`、`max_candidates`）。
     pub config: &'a SessionConfig,
     /// 學習提示（候選排序）；`prepare` 已折進 rank 鍵，引擎不再讀 personal。
     pub hint: &'a LearningHint,
@@ -676,7 +676,7 @@ impl ZhEngine {
             self.sync_composition_zh(&display, a.composition, &[], &[]);
             return;
         }
-        let readings = self.zh_readings(&syllables, a.config);
+        let readings = self.zh_readings(&syllables);
         // 片段鎖定只涵蓋目前還在的音節；由 `Composition` 的 User 標記推導，
         // 過期的標記在推導時自然被丟掉。
         *a.locks = zh_locks_from(a.composition, a.syllables.len());
@@ -1289,9 +1289,7 @@ impl ZhEngine {
         if raw.is_empty() || raw == *a.base || a.candidates.iter().any(|item| item.surface == raw) {
             return;
         }
-        let reading = self
-            .zh_readings(&a.syllables[at..at + 1], a.config)
-            .join(" ");
+        let reading = self.zh_readings(&a.syllables[at..at + 1]).join(" ");
         let candidate = Candidate::new(raw, reading, 0, CandidateSource::Literal)
             // 原始輸入只送出游標所在的那一個音節。
             .with_span(1)
@@ -1392,7 +1390,7 @@ impl ZhEngine {
         if edit.start >= end {
             return Vec::new();
         }
-        let readings = self.zh_readings(&a.syllables[edit.start..end], a.config);
+        let readings = self.zh_readings(&a.syllables[edit.start..end]);
         let reading = readings.join(" ");
         // 鎖定的詞就是目前顯示值；沒鎖定時用這一段自己的最佳解。
         let current = match a.locks.get(&edit.start) {
@@ -1426,70 +1424,15 @@ impl ZhEngine {
         candidates
     }
 
-    /// 目前音節要交給詞格的讀音。
+    /// 目前音節要交給詞格的讀音：逐音節原樣，不做任何聲調展開。
     ///
-    /// 聲調選填開啟時，沒有聲調的音節展開成五個聲調，從組合中挑成本最低的
-    /// 一條；組合數超過上限（長句）時維持原樣，避免指數爆炸。
-    pub(crate) fn zh_readings(
-        &self,
-        syllables: &[Syllable],
-        config: &SessionConfig,
-    ) -> Vec<String> {
-        let exact: Vec<String> = syllables
+    /// 聲調嚴格：沒打聲調鍵的音節由 `ZhInput`  composer 留著、不是完整音節，
+    /// 不會進到這裡；完成的音節讀音原樣送給解碼器。
+    pub(crate) fn zh_readings(&self, syllables: &[Syllable]) -> Vec<String> {
+        syllables
             .iter()
             .map(|syllable| syllable.as_str().to_string())
-            .collect();
-        if !config.toneless {
-            return exact;
-        }
-        let rows: Vec<Vec<String>> = syllables
-            .iter()
-            .map(|syllable| {
-                if syllable.tone() != 1 {
-                    return vec![syllable.as_str().to_string()];
-                }
-                (1..=5)
-                    .map(|tone| syllable.with_tone(tone).as_str().to_string())
-                    .collect()
-            })
-            .collect();
-        let combinations: usize = rows.iter().map(Vec::len).product();
-        if combinations == 0 || combinations > TONELESS_COMBINATIONS {
-            return exact;
-        }
-        let Some(lexicon) = self.lexicon.as_ref() else {
-            return exact;
-        };
-        let mut best: Option<(i32, Vec<String>)> = None;
-        let mut index = vec![0usize; rows.len()];
-        loop {
-            let readings: Vec<String> = rows
-                .iter()
-                .zip(index.iter())
-                .map(|(row, &i)| row[i].clone())
-                .collect();
-            let units: Vec<&str> = readings.iter().map(String::as_str).collect();
-            if let Ok(lattice) = Lattice::build(&units, lexicon, &self.ctx) {
-                let scorer = zh_scorer(&self.ctx, self.zh_lm.as_deref());
-                let decoder = zh_decoder(lexicon, &self.ctx, scorer.as_ref());
-                let (_, cost) = decoder.best(&lattice, &Locks::new(), false);
-                if best.as_ref().is_none_or(|(best_cost, _)| cost < *best_cost) {
-                    best = Some((cost, readings));
-                }
-            }
-            let mut at = index.len();
-            loop {
-                if at == 0 {
-                    return best.map(|(_, readings)| readings).unwrap_or(exact);
-                }
-                at -= 1;
-                index[at] += 1;
-                if index[at] < rows[at].len() {
-                    break;
-                }
-                index[at] = 0;
-            }
-        }
+            .collect()
     }
 
     /// 依固定替身設定重排：偏好字串命中時扣掉換算後的成本。

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::profile_rules::{feature_label, lookup_rule, rule_value_label};
+use crate::profile_rules::lookup_rule;
 use crate::settings::{on_off, SetError, Settings, SettingsError};
 
 /// 由輸入習慣管理的設定鍵。
@@ -23,13 +23,12 @@ use crate::settings::{on_off, SetError, Settings, SettingsError};
 /// `candidate-layout`、`emoji-equals-first` 與 `space-selects` 這一輪也退休，
 /// 舊風格同樣只丟棄。引擎一律對中文使用者用混打模式；Caps Lock 只改字面大小寫，
 /// 不切換模式；英文 run 的 Tab 一律出拼字建議。
-pub(crate) const PROFILE_KEYS: [&str; 6] = [
+pub(crate) const PROFILE_KEYS: [&str; 5] = [
     "toggle-key",
     "esc-clear",
     "selection-keys",
     "emoji-shortcut",
     "ctrl-punctuation",
-    "toneless",
 ];
 
 /// 一個完整的設定快照。
@@ -201,7 +200,6 @@ fn builtin_profile(preset: &Preset) -> Profile {
         ("selection-keys", behavior.selection_keys.clone()),
         ("emoji-shortcut", behavior.emoji_shortcut.clone()),
         ("ctrl-punctuation", on_off(behavior.ctrl_punctuation)),
-        ("toneless", on_off(behavior.toneless)),
     ])
     .into_iter()
     .map(|(key, value)| (key.to_string(), value))
@@ -582,45 +580,7 @@ impl Settings {
     pub(crate) fn validate_profile_combination(&self, goos: &str) -> Result<(), SettingsError> {
         let profile = self.active_profile(goos);
         self.profile_availability(&profile).map_err(profile_error)?;
-        let rules = self.profile_rules(goos);
-        for conflict in style_conflicts() {
-            if (conflict.when)(&rules) && feature_on(self, conflict.feature) {
-                let value = lookup_rule(conflict.rule)
-                    .map(|spec| (spec.get)(&rules))
-                    .unwrap_or_default();
-                return Err(profile_error(format!(
-                    "「{}」與「{}：{}」不能同時使用；請先關閉其中一項",
-                    feature_label(conflict.feature),
-                    conflict.rule,
-                    rule_value_label(conflict.rule, &value)
-                ))
-                .into());
-            }
-        }
         Ok(())
-    }
-}
-
-/// 一條操作規則跟擴充功能真正衝突的組合。
-struct StyleConflict {
-    rule: &'static str,
-    feature: &'static str,
-    when: fn(&Rules) -> bool,
-}
-
-fn style_conflicts() -> Vec<StyleConflict> {
-    // mixed-input 已移除，不再有與鍵位規則的衝突組合。
-    vec![StyleConflict {
-        rule: "style-punctuation",
-        feature: "toneless",
-        when: |rules| rules.punctuation != "0c",
-    }]
-}
-
-fn feature_on(settings: &Settings, key: &str) -> bool {
-    match key {
-        "toneless" => settings.toneless,
-        _ => false,
     }
 }
 

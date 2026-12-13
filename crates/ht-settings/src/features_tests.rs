@@ -62,7 +62,6 @@ fn test_bool_settings_defaults_and_persist() {
         ("ctrl-punctuation", "on", "off"),
         ("cjk-latin-space", "off", "on"),
         ("zhuyin-error-hint", "on", "off"),
-        ("toneless", "off", "on"),
         // 0.1.0-rc.2 起預設開啟日文自動変換（延遲整句轉換）。
         ("ja-live-conversion", "on", "off"),
         ("ja-learning", "on", "off"),
@@ -187,24 +186,20 @@ fn test_all_symbols_halfwidth_persists_and_stays_compatible() {
 }
 
 #[test]
-fn test_all_symbols_halfwidth_fixes_ctrl_and_pauses_toneless() {
+fn test_all_symbols_halfwidth_fixes_ctrl_punctuation() {
     let mut settings = Settings::default();
     for (key, value) in [
         ("ctrl-punctuation", "off"),
-        ("toneless", "on"),
         ("shift-symbol-halfwidth", "all"),
     ] {
         settings.set(key, value, "linux").expect(key);
     }
     assert!(settings.effective_ctrl_punctuation());
-    assert!(!settings.effective_toneless());
     assert!(!settings.ctrl_punctuation);
-    assert!(settings.toneless);
     settings
         .set("shift-symbol-halfwidth", "on", "linux")
         .expect("設定");
     assert!(!settings.effective_ctrl_punctuation(), "換回來照設定檔");
-    assert!(settings.effective_toneless());
 }
 
 #[test]
@@ -1047,7 +1042,6 @@ fn test_retired_surface_keys_load_and_are_not_written_back() {
                         "selection-keys": "1234567890",
                         "emoji-shortcut": "equals",
                         "ctrl-punctuation": "on",
-                        "toneless": "off",
                         "space-selects": "on",
                         "advance-after-select": "on",
                         "candidate-cursor": "before",
