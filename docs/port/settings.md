@@ -50,7 +50,6 @@ TSF 在 `Ready` 取得 bindings，取得焦點時刷新，按鍵路徑最多每 
 | `document-context` | 個人學習是否使用文件上下文 | 注音／學習 |
 | `punctuation` | 送出前補全形逗號 | 注音／注音規則 |
 | `ctrl-punctuation` | Ctrl＋標點打全形 | 注音／注音規則 |
-| `toneless` | 已完成音節的一聲跨聲調比對（不替未打聲調的音節補聲調） | 注音／注音規則 |
 | `zhuyin-error-hint` | 打錯注音時提示 | 注音／注音規則 |
 | `cjk-latin-space` | 漢字與英文字母相連處補半形空格 | 注音／注音規則 |
 | `shift-symbol-halfwidth` | Shift＋符號打半形（`all` 仍只從 CLI 設定） | 注音／注音規則 |

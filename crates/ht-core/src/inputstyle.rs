@@ -168,9 +168,6 @@ pub struct Behavior {
     /// Ctrl 加標點是否輸入全形標點。
     #[serde(default)]
     pub ctrl_punctuation: bool,
-    /// 是否接受無聲調輸入。
-    #[serde(default)]
-    pub toneless: bool,
 }
 
 /// 一組具名的輸入風格。

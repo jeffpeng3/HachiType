@@ -322,8 +322,6 @@ pub struct Settings {
     pub cjk_latin_space: bool,
     /// 打錯注音時提示。
     pub zhuyin_error_hint: bool,
-    /// 已完成音節的一聲跨聲調比對；不替沒打聲調鍵的音節補聲調。
-    pub toneless: bool,
     /// 日英同形優先順序；引擎固定並列，欄位保留給舊檔相容。
     pub ja_ambiguous: String,
     /// 日文変換方式：`live`（預設，逐字変換）或 `sentence`（整句変換）。
@@ -371,7 +369,7 @@ impl Default for Settings {
 type BoolSetter = fn(&mut Settings, bool);
 type StringSetter = fn(&mut Settings, &str);
 
-const BOOL_FIELDS: [(&str, BoolSetter); 14] = [
+const BOOL_FIELDS: [(&str, BoolSetter); 13] = [
     ("punctuation", |s, v| s.punctuation = v),
     ("document_context", |s, v| s.document_context = v),
     ("left_shift", |s, v| s.left_shift = v),
@@ -387,7 +385,6 @@ const BOOL_FIELDS: [(&str, BoolSetter); 14] = [
     ("all_symbols_halfwidth", |s, v| s.all_symbols_halfwidth = v),
     ("cjk_latin_space", |s, v| s.cjk_latin_space = v),
     ("zhuyin_error_hint", |s, v| s.zhuyin_error_hint = v),
-    ("toneless", |s, v| s.toneless = v),
     ("ja_live_conversion", |s, v| {
         s.ja_live_conversion = v;
         s.ja_conversion = if v {
@@ -486,7 +483,6 @@ impl Settings {
             all_symbols_halfwidth: false,
             cjk_latin_space: false,
             zhuyin_error_hint: true,
-            toneless: false,
             ja_ambiguous: JA_AMBIGUOUS_BOTH.to_string(),
             ja_conversion: JA_CONVERSION_LIVE.to_string(),
             ja_live_conversion: true,
@@ -811,11 +807,6 @@ impl Settings {
         self.ctrl_punctuation || self.symbol_width() == "all"
     }
 
-    /// 引擎實際使用的「一聲跨聲調比對」。
-    pub fn effective_toneless(&self) -> bool {
-        self.toneless && self.symbol_width() != "all"
-    }
-
     /// 檔案是否來自較新版本：是的話存檔會拒絕。
     pub fn read_only(&self) -> bool {
         self.read_only
@@ -868,7 +859,7 @@ impl Settings {
 }
 
 /// 存檔時的固定欄位順序。
-const SAVE_ORDER: [&str; 23] = [
+const SAVE_ORDER: [&str; 22] = [
     "selection",
     "punctuation",
     "document_context",
@@ -885,7 +876,6 @@ const SAVE_ORDER: [&str; 23] = [
     "all_symbols_halfwidth",
     "cjk_latin_space",
     "zhuyin_error_hint",
-    "toneless",
     "ja_conversion",
     "ja_live_conversion",
     "ja_learning",
@@ -1002,7 +992,6 @@ impl Serialize for Settings {
             "zhuyin_error_hint",
             Value::Bool(self.zhuyin_error_hint),
         )?;
-        put_known(&mut map, &mut kept, "toneless", Value::Bool(self.toneless))?;
         put_known(
             &mut map,
             &mut kept,
@@ -1396,7 +1385,6 @@ pub(crate) fn specs() -> Vec<Spec> {
         spec("ctrl-punctuation", &["on", "off"], |s| {
             on_off(s.ctrl_punctuation)
         }),
-        spec("toneless", &["on", "off"], |s| on_off(s.toneless)),
         spec("shift-symbol-halfwidth", &["off", "on", "all"], |s| {
             s.symbol_width().to_string()
         }),
@@ -1640,10 +1628,6 @@ impl Settings {
             "zhuyin-error-hint" => {
                 self.zhuyin_error_hint = value == "on";
                 self.forget("zhuyin_error_hint");
-            }
-            "toneless" => {
-                self.toneless = value == "on";
-                self.forget("toneless");
             }
             "language" | "primary-language" => {
                 self.primary_language = value.to_string();

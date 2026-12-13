@@ -216,7 +216,7 @@ const STYLE_SHIFT_LETTER_CHOICES: &[Choice] = &[
 ];
 
 /// 注音分頁：學習、注音規則與輸出。
-pub const ZH: [Opt; 9] = [
+pub const ZH: [Opt; 8] = [
     Opt {
         key: "document-context",
         title: "學習",
@@ -235,13 +235,6 @@ pub const ZH: [Opt; 9] = [
         key: "ctrl-punctuation",
         title: "Ctrl＋標點打全形",
         help: "按住 Ctrl 再按 , . ; 等鍵時直接送出全形標點。",
-        kind: Kind::Switch,
-        group: "注音規則",
-    },
-    Opt {
-        key: "toneless",
-        title: "一聲跨聲調比對",
-        help: "已完成的一聲音節會跨聲調比對，選成本最便宜的字；未打聲調鍵的音節不選字。",
         kind: Kind::Switch,
         group: "注音規則",
     },

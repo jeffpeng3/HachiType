@@ -58,7 +58,7 @@ pub struct GoldenOptions {
     pub select_model: bool,
 }
 
-/// 注音 golden 的 45 個案例。
+/// 注音 golden 的 43 個案例。
 ///
 /// 直接從 `cases.json` 載入，逐題跑按鍵序列，最後比對 `expected/*.jsonl`
 /// 的所有 commit 串接結果。任何一題失敗都不影響其他題。
@@ -240,7 +240,7 @@ pub fn zh_golden(options: GoldenOptions, out: &mut dyn Write) -> Result<(), CliE
 
 /// golden 驗收門檻：案例數必須是 45，且每一題都要通過。
 fn golden_gate(passed: usize, n: usize) -> Option<String> {
-    const EXPECTED_CASES: usize = 45;
+    const EXPECTED_CASES: usize = 43;
     if n != EXPECTED_CASES {
         Some(format!("注音 golden 案例數應為 {EXPECTED_CASES}，實際 {n}"))
     } else if passed != n {
@@ -836,7 +836,6 @@ fn apply_options(
     paging: bool,
     converter: Option<&Arc<ht_core::zhconv::Converter>>,
 ) {
-    config.toneless = options.toneless;
     config.ctrl_punct = options.ctrl_punct;
     config.cjk_latin_space = options.cjk_latin_space;
     if options.simplified {
@@ -1406,7 +1405,7 @@ mod tests {
     }
 
     #[test]
-    fn zh_golden_runs_all_forty_five_cases() {
+    fn zh_golden_runs_all_cases() {
         let mut out = Vec::new();
         zh_golden(GoldenOptions::default(), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -1416,18 +1415,18 @@ mod tests {
             "要有 zh-golden 的統計列：\n{text}"
         );
         assert!(
-            text.lines().any(|line| line == "通過 45/45"),
-            "45 個案例都要通過：\n{text}"
+            text.lines().any(|line| line == "通過 43/43"),
+            "43 個案例都要通過：\n{text}"
         );
     }
 
     #[test]
     fn zh_golden_gate_requires_all_cases() {
-        assert!(golden_gate(45, 45).is_none());
-        let short = golden_gate(44, 45).expect("少一題要失敗");
-        assert!(short.contains("44/45"), "{short}");
-        let wrong_count = golden_gate(44, 44).expect("案例數不是 45 要失敗");
-        assert!(wrong_count.contains("45"), "{wrong_count}");
+        assert!(golden_gate(43, 43).is_none());
+        let short = golden_gate(42, 43).expect("少一題要失敗");
+        assert!(short.contains("42/43"), "{short}");
+        let wrong_count = golden_gate(42, 42).expect("案例數不是 43 要失敗");
+        assert!(wrong_count.contains("43"), "{wrong_count}");
     }
 
     #[test]

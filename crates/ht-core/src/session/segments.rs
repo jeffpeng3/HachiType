@@ -846,13 +846,6 @@ mod tests {
         Session::new(config)
     }
 
-    fn toneless_session() -> Session {
-        let mut config = SessionConfig::new(Mode::Mixed);
-        config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
-        config.toneless = true;
-        Session::new(config)
-    }
-
     fn type_syllable(session: &mut Session, reading: &str) {
         let keyboard = crate::zh::keyboard::Keyboard::standard();
         for syllable in crate::zh::syllable::parse_reading(reading) {
@@ -1187,15 +1180,14 @@ mod tests {
     /// 沒打聲調鍵的音節不選字。
     #[test]
     fn test_tone1_requires_explicit_space() {
-        // 西安：ㄒㄧ（一聲）＋ㄢ（一聲），各用空白補一聲；toneless 的一聲
-        // 跨聲調比對挑出 西（ㄒㄧ）安（ㄢ）。
-        let mut s = toneless_session();
+        // 西安：ㄒㄧ（一聲）＋ㄢ（一聲），各用空白補一聲，讀音原樣比對。
+        let mut s = session();
         type_keys(&mut s, "vu 0 ");
         s.press(Key::new(KeyCode::Enter, None, false));
         assert_eq!(s.commit(), "西安");
 
         // 沒有空白：ㄒㄧ 不是完整音節，不產生漢字候選（也不靠 `'` 補一聲）。
-        let mut s = toneless_session();
+        let mut s = session();
         type_keys(&mut s, "vu");
         s.press(Key::char('\'', false));
         let surfaces: Vec<&str> = s
@@ -1213,13 +1205,13 @@ mod tests {
     #[test]
     fn test_next_syllable_does_not_complete_previous() {
         // 你好：明確三聲（3），不靠隱式補一聲。
-        let mut s = toneless_session();
+        let mut s = session();
         type_keys(&mut s, "su3cl3");
         s.press(Key::new(KeyCode::Enter, None, false));
         assert_eq!(s.commit(), "你好");
 
         // su（ㄋㄧ）後接 cl：沒有聲調鍵，不產生完整音節，也不選出 你好。
-        let mut s = toneless_session();
+        let mut s = session();
         type_keys(&mut s, "sucl");
         let surfaces: Vec<&str> = s
             .candidates()
@@ -1439,20 +1431,6 @@ mod tests {
         let snap = type_syllable_snapshot(&mut s, "ㄘㄨㄛˋ");
         assert!(!s.tone_blocked());
         assert_eq!(snap.preedit, "ㄘㄨㄛˋ");
-    }
-
-    /// 收斂後的 `toneless`（已完成音節的一聲跨聲調比對）不再影響「打錯注音
-    /// 時提示」的聲調閘門：同一個沒有字的讀音照樣被擋。
-    #[test]
-    fn test_tone_gate_unaffected_by_toneless() {
-        let mut config = SessionConfig::new(Mode::Mixed);
-        config.zh_lexicon = Some(std::sync::Arc::new(lexicon()));
-        config.zhuyin_error_hint = true;
-        config.toneless = true;
-        let mut s = Session::new(config);
-        let snap = type_syllable_snapshot(&mut s, "ㄘㄨㄛˋ");
-        assert_eq!(snap.preedit, "ㄘㄨㄛ", "toneless 不再關掉擋聲調閘門");
-        assert!(s.tone_blocked());
     }
 
     fn type_syllable_snapshot(session: &mut Session, reading: &str) -> Snapshot {

@@ -78,7 +78,7 @@ impl Session {
     /// 目前音節要交給詞格的讀音（實作在
     /// [`ZhEngine::zh_readings`](crate::engine::ZhEngine)，P4 起組裝在引擎）。
     pub(crate) fn zh_readings(&self, syllables: &[Syllable]) -> Vec<String> {
-        self.zh_engine.zh_readings(syllables, &self.config)
+        self.zh_engine.zh_readings(syllables)
     }
 
     /// 已完成的注音讀音轉成字面（實作在

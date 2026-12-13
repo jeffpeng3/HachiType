@@ -425,7 +425,6 @@ mod tests {
             "all_symbols_halfwidth",
             "cjk_latin_space",
             "zhuyin_error_hint",
-            "toneless",
             "ja_conversion",
             "ja_live_conversion",
             "ja_learning",

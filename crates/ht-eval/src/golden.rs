@@ -44,9 +44,6 @@ pub struct GoldenCase {
 /// 每個案例的引擎選項。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GoldenOptions {
-    /// 不強制聲調。
-    #[serde(default)]
-    pub toneless: bool,
     /// 混合輸入。
     #[serde(default)]
     pub mixed_input: bool,
@@ -557,10 +554,10 @@ mod tests {
     }
 
     #[test]
-    fn real_golden_zh_has_45_cases() {
+    fn real_golden_zh_has_43_cases() {
         let dir = ht_testdata::require_golden!("golden/zh");
         let suite = load_golden_zh(&dir).unwrap();
-        assert_eq!(suite.cases().len(), 45);
+        assert_eq!(suite.cases().len(), 43);
         let long = suite
             .cases()
             .iter()

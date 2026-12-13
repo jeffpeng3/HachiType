@@ -152,8 +152,6 @@ pub struct EffectiveSettings {
     pub punctuation: bool,
     /// 補上的標點；`punctuation` 關閉時為 `None`。
     pub punct_mark: Option<char>,
-    /// 已完成音節的一聲跨聲調比對；不替沒打聲調鍵的音節補聲調。
-    pub toneless: bool,
     /// 打錯注音時提示。
     pub zhuyin_error_hint: bool,
     /// Ctrl＋標點打全形。
@@ -210,7 +208,6 @@ pub fn effective(settings: &Settings, overrides: &Overrides, goos: &str) -> Effe
         document_context: settings.document_context,
         punctuation: settings.punctuation,
         punct_mark,
-        toneless: settings.effective_toneless(),
         zhuyin_error_hint: settings.zhuyin_error_hint,
         ctrl_punctuation: settings.effective_ctrl_punctuation(),
         cjk_latin_space: settings.cjk_latin_space,
@@ -246,7 +243,6 @@ pub fn session_config(mut base: SessionConfig, effective: &EffectiveSettings) ->
     base.cjk_latin_space = effective.cjk_latin_space;
     base.document_context = effective.document_context;
     base.ctrl_punct = effective.ctrl_punctuation;
-    base.toneless = effective.toneless;
     base.zhuyin_error_hint = effective.zhuyin_error_hint;
     base.punct_mark = effective.punct_mark;
     base.fuzzy_pairs = effective.fuzzy_pairs.clone();
@@ -350,7 +346,6 @@ mod tests {
                 "shift_symbol_halfwidth": true,
                 "cjk_latin_space": true,
                 "zhuyin_error_hint": false,
-                "toneless": true,
                 "ja_live_conversion": true,
                 "ja_learning": false,
                 "fuzzy": {"z-zh": "off", "c-ch": "off", "s-sh": "off", "en-eng": "off"}
@@ -383,7 +378,6 @@ mod tests {
         assert!(!config.document_context);
         assert!(config.cjk_latin_space);
         assert!(!config.zhuyin_error_hint);
-        assert!(config.toneless);
         assert!(!config.learning);
         assert_eq!(
             config.fuzzy_pairs,

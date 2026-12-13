@@ -55,7 +55,7 @@ impl Session {
         self.lexicon = personal.augment_lexicon(&base_lexicon);
         self.zh_engine.set_lexicon(Arc::clone(&self.lexicon));
         self.fuzzy_cache.borrow_mut().take();
-        // 聲調閘門的快取（toneless／錯誤提示／模糊音）跟著新設定重建。
+        // 聲調閘門的快取（錯誤提示／模糊音）跟著新設定重建。
         self.install_tone_gate();
 
         let live_enabled = self.config.ja_live.enabled;
@@ -109,7 +109,6 @@ mod tests {
         assert_eq!(session.preedit(), "ㄇㄚ");
 
         let config = SessionConfig {
-            toneless: true,
             punct_mark: Some('，'),
             ..SessionConfig::default()
         };
