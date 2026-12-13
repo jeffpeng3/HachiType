@@ -21,7 +21,8 @@ use crate::settings::{on_off, SetError, Settings, SettingsError};
 /// 契約移除：舊檔的 `input_profile.values` 若還有它們，讀取時直接丟棄，不進
 /// 快照也不寫回。`advance-after-select`、`candidate-cursor`、
 /// `candidate-layout`、`emoji-equals-first` 與 `space-selects` 這一輪也退休，
-/// 舊風格同樣只丟棄。引擎一律對中文使用者用混打模式；Caps Lock 只改字面大小寫，
+/// 舊風格同樣只丟棄。`toneless` 已隨旗標移除（`653538e`）從 `PROFILE_KEYS`
+/// 退休，舊快照的 `values.toneless` 走同一條丟棄路徑，不得鎖成唯讀。引擎一律對中文使用者用混打模式；Caps Lock 只改字面大小寫，
 /// 不切換模式；英文 run 的 Tab 一律出拼字建議。
 pub(crate) const PROFILE_KEYS: [&str; 5] = [
     "toggle-key",
@@ -133,7 +134,7 @@ fn inputstyle_default_rules() -> Rules {
 }
 
 /// 舊風格快照裡已退休的 `values` 鍵；讀取與存檔都丟棄。
-const RETIRED_PROFILE_VALUES: [&str; 8] = [
+const RETIRED_PROFILE_VALUES: [&str; 9] = [
     "mixed-input",
     "caps-lock-english",
     "english-autocomplete",
@@ -142,6 +143,9 @@ const RETIRED_PROFILE_VALUES: [&str; 8] = [
     "candidate-layout",
     "emoji-equals-first",
     "space-selects",
+    // `653538e` 從 `PROFILE_KEYS` 移除；舊快照的 `toneless` 只能被忽略，
+    // 不能因為不認得就鎖成唯讀。
+    "toneless",
 ];
 
 /// 舊風格 `rules` 裡已退休的欄位；存檔不寫回，讀取時補回預設。

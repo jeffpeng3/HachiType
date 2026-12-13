@@ -726,4 +726,20 @@ mod tests {
         assert!(view.read_only());
         assert!(!view.editable());
     }
+
+    /// 2026-12-13 Windows 實機 fixture（sanitized，compact）：`schema` 等於
+    /// 本版，但 top-level 與風格快照的 `values` 都還有已退休的 `toneless`。
+    /// 不得顯示「設定檔來自較新版本，本版只讀不寫」，必須可寫入。
+    #[test]
+    fn test_current_schema_with_retired_toneless_is_editable() {
+        let fixture = format!(
+            r#"{{"schema":{},"toneless":false,"input_profile":{{"active":"0c","items":[{{"id":"0c","name":"靈犀注音","builtin":true,"source":"0c","version":1,"values":{{"toggle-key":"both","esc-clear":"on","selection-keys":"1234567890","emoji-shortcut":"equals","ctrl-punctuation":"on","toneless":"off"}},"rules":{{"version":1,"punctuation":"0c","shift_space":"disabled","shift_letter":"inline"}}}}]}}}}"#,
+            ht_settings::SCHEMA_VERSION
+        );
+        let dir = TempDir::new("toneless-fixture");
+        fs::write(dir.0.join("settings.json"), fixture).expect("寫入fixture");
+        let view = view(&dir);
+        assert!(!view.read_only(), "schema 等於本版，不得判成唯讀");
+        assert!(view.editable(), "schema 等於本版，editable() 必為 true");
+    }
 }
