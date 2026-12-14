@@ -140,7 +140,7 @@ const IDENTITY_CURRENT: Identity = Identity {
     description: PROFILE_DESCRIPTION,
 };
 
-/// 註冊文字服務的 profile 與六個分類。
+/// 註冊文字服務的 profile 與七個分類。
 ///
 /// CLSID 的 `InprocServer32` 由安裝器寫好才呼叫這裡。`bEnabledByDefault` 傳
 /// `false`：不要讓 msctf 進入 quasi-installed（Loaded 但未 Installed for current
@@ -150,7 +150,7 @@ pub fn machine_register() -> Result<(), Error> {
     machine_register_impl(&IDENTITY_CURRENT)
 }
 
-/// 依指定身分註冊 profile 與六個分類。
+/// 依指定身分註冊 profile 與七個分類。
 fn machine_register_impl(identity: &Identity) -> Result<(), Error> {
     log::step("machine-register：開始");
     log::step(&format!(
@@ -285,7 +285,7 @@ fn log_hr<T>(label: &str, result: &windows::core::Result<T>) {
     }
 }
 
-/// 移除 TSF 的 profile 與六個分類。
+/// 移除 TSF 的 profile 與七個分類。
 ///
 /// 不刪 `HKCR\CLSID`：安裝器的 `[Registry]` 會把兩個檢視的 CLSID 機碼一起移除，
 /// 這裡若先刪就會跟安裝器搶，也會讓反安裝找不到目標。
@@ -296,7 +296,7 @@ pub fn machine_unregister() -> Result<(), Error> {
     machine_unregister_impl(&IDENTITY_CURRENT)
 }
 
-/// 依指定身分移除 profile 與六個分類。
+/// 依指定身分移除 profile 與七個分類。
 fn machine_unregister_impl(identity: &Identity) -> Result<(), Error> {
     log::step("machine-unregister：開始");
     log::step(&format!(
@@ -767,9 +767,9 @@ mod tests {
         );
     }
 
-    /// 六個分類都要有，而且互不相同；少一個就少一項 Windows 功能。
+    /// 七個分類都要有，而且互不相同；少一個就少一項 Windows 功能。
     #[test]
-    fn categories_are_six_distinct_guids() {
+    fn categories_are_seven_distinct_guids() {
         assert_eq!(CATEGORIES.len(), 7);
         for (index, (label, category)) in CATEGORIES.iter().enumerate() {
             assert!(!label.is_empty());
@@ -790,6 +790,7 @@ mod tests {
                 GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
                 GUID_TFCAT_TIPCAP_COMLESS,
                 GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+                GUID_TFCAT_TIPCAP_SECUREMODE,
             ]
         );
     }
