@@ -119,6 +119,9 @@ const MAX_SKIPS: usize = 1024;
 /// 日文學習與注音學習共用 [`Store`]，兩邊的語言資料都受這個上限約束。
 pub const MAX_LANGUAGE_TABLE: usize = 1024;
 
+/// 個人資料檔大小上限（SEC-13）：超過視為損壞／異常，不讀也不寫。
+pub const MAX_PERSONAL_BYTES: usize = 32 * 1024 * 1024;
+
 /// 分語言學習的反悔步數。
 ///
 /// [`Store::note_language_weighted`] 只留這麼多筆反悔紀錄，超過就丟最舊的；
@@ -411,6 +414,10 @@ pub struct Store {
     /// 自訂詞；前身放在 `Vocab` 而非 Store，不寫進個人資料。
     #[serde(skip)]
     pub vocab: BTreeMap<String, Vec<String>>,
+    /// 本版不認識的頂層欄位（SEC-13）：原樣保留，寫回時不遺失，
+    /// 避免舊版引擎把新版欄位靜默吃掉。
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Store {
@@ -453,6 +460,7 @@ impl Default for Store {
             skips: BTreeMap::new(),
             rollback: None,
             vocab: BTreeMap::new(),
+            unknown: BTreeMap::new(),
         }
     }
 }
@@ -519,6 +527,14 @@ pub enum PersonalError {
     /// JSON 解析或序列化失敗。
     #[error("解析個人資料失敗：{0}")]
     Json(#[from] serde_json::Error),
+    /// 檔案或序列化結果超過大小上限。
+    #[error("個人資料大小 {size} 超過上限 {limit}")]
+    TooLarge {
+        /// 實際大小（bytes）。
+        size: usize,
+        /// 上限（bytes）。
+        limit: usize,
+    },
 }
 
 impl Store {
@@ -544,7 +560,21 @@ impl Store {
 
     /// 讀取個人資料並清理不合法欄位。
     pub fn load(path: &Path) -> Result<Self, PersonalError> {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() > MAX_PERSONAL_BYTES as u64 {
+                return Err(PersonalError::TooLarge {
+                    size: usize::try_from(meta.len()).unwrap_or(usize::MAX),
+                    limit: MAX_PERSONAL_BYTES,
+                });
+            }
+        }
         let raw = std::fs::read(path)?;
+        if raw.len() > MAX_PERSONAL_BYTES {
+            return Err(PersonalError::TooLarge {
+                size: raw.len(),
+                limit: MAX_PERSONAL_BYTES,
+            });
+        }
         let store: Self = serde_json::from_slice(&raw)?;
         if store.format > STORE_FORMAT {
             return Err(PersonalError::NewerFormat {
@@ -564,6 +594,12 @@ impl Store {
         let mut store = self.clone();
         store.format = STORE_FORMAT;
         let raw = serde_json::to_vec_pretty(&store)?;
+        if raw.len() > MAX_PERSONAL_BYTES {
+            return Err(PersonalError::TooLarge {
+                size: raw.len(),
+                limit: MAX_PERSONAL_BYTES,
+            });
+        }
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent)?;
         let name = path
@@ -572,14 +608,28 @@ impl Store {
             .unwrap_or("personal.json");
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let temp = path.with_file_name(format!(".{name}-{}-{seq}.tmp", std::process::id()));
-        {
+        // SEC-13：unix 上暫存檔以 0600 建立（rename 後權限跟著走）；任何
+        // 失敗都清掉暫存檔，不在個人資料目錄留半成品。
+        let write = (|| -> Result<(), PersonalError> {
             use std::io::Write;
-            let mut file = std::fs::File::create(&temp)?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&temp)?;
             file.write_all(&raw)?;
             file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temp, path)?;
+            Ok(())
+        })();
+        if write.is_err() {
+            let _ = std::fs::remove_file(&temp);
         }
-        std::fs::rename(&temp, path)?;
-        Ok(())
+        write
     }
 
     /// 時間前進；排序計數每小時至多整批衰減一次。
@@ -717,6 +767,9 @@ impl Store {
 
     /// 加入自訂詞讀音。
     pub(crate) fn add_vocab(&mut self, text: &str, reading: &str) {
+        if crate::learn_guard::is_sensitive(text) {
+            return;
+        }
         self.vocab
             .entry(text.to_string())
             .or_default()
@@ -885,6 +938,9 @@ impl Store {
     /// 手選是明確訊號，會一併清掉這個詞的跳過計數。`note_manual` 是注音
     /// hierarchy 的入口，語言固定是 `Zh`。
     pub(crate) fn note_manual(&mut self, word: &str, reading: &str, syllables: usize) {
+        if crate::learn_guard::is_sensitive(word) {
+            return;
+        }
         self.clear_forgotten(LanguageId::Zh, word);
         self.skips.remove(word);
         if syllables == 1 {
@@ -900,7 +956,7 @@ impl Store {
     /// 記下一次被動提交。
     pub(crate) fn note_passive(&mut self, word: &str, reading: &str) {
         let _ = reading;
-        if self.forgotten(LanguageId::Zh, word) {
+        if crate::learn_guard::is_sensitive(word) || self.forgotten(LanguageId::Zh, word) {
             return;
         }
         self.observe("", word, self.passive_weight());
@@ -911,7 +967,10 @@ impl Store {
     /// 讀音短於 [`MIN_TRIGGER_LEN`] 時走這條：`evidence_by_word` 有紀錄，
     /// 但 `uni`／`bi`／`ctx` 不動，因此 [`Store::rank_key`] 的折抵維持 0。
     pub(crate) fn note_passive_evidence(&mut self, word: &str, weight: f64) {
-        if self.forgotten(LanguageId::Zh, word) || weight <= 0.0 {
+        if crate::learn_guard::is_sensitive(word)
+            || self.forgotten(LanguageId::Zh, word)
+            || weight <= 0.0
+        {
             return;
         }
         let entry = self
@@ -934,7 +993,10 @@ impl Store {
 
     /// 以指定次數加入被動證據。
     pub(crate) fn note_seed(&mut self, word: &str, units: f64) {
-        if self.forgotten(LanguageId::Zh, word) || units <= 0.0 {
+        if crate::learn_guard::is_sensitive(word)
+            || self.forgotten(LanguageId::Zh, word)
+            || units <= 0.0
+        {
             return;
         }
         self.observe("", word, units);
@@ -994,11 +1056,57 @@ impl Store {
             .any(|words| words.iter().any(|item| item == word))
     }
 
+    /// SEC-6：forget 真刪除——所有以詞面為鍵或含詞面的索引都清掉，
+    /// 只留 tombstone。含詞面的複合鍵（`左\t詞`、`詞\t讀音`）一併移除；
+    /// 左文含該詞的 context 鍵也移除（左文身分本身是學習痕跡）。
     fn remove_word(&mut self, word: &str) {
         self.phrases.remove(word);
         self.phrase_order.retain(|item| item != word);
-        self.uni.remove(word);
+        self.phrase_seen.retain(|phrase, _| !phrase.contains(word));
+        if let Some(count) = self.uni.remove(word) {
+            self.total = (self.total - count).max(0.0);
+        }
         self.uses.remove(word);
+        self.skips.remove(word);
+        self.vocab.remove(word);
+        self.evidence_by_word.remove(word);
+        self.evidence_by_context.retain(|key, _| {
+            let (_left, w) = cut_pair(key);
+            w != word
+        });
+        self.bi.retain(|key, _| {
+            let (_left, w) = cut_pair(key);
+            w != word
+        });
+        self.ctx.remove(word);
+        self.readings.retain(|key| cut_pair(key).0 != word);
+        self.rejects.retain(|key, _| cut_pair(key).0 != word);
+        self.confirmed.retain(|key, _| cut_pair(key).0 != word);
+        self.zhuyin_keys.retain(|key, _| {
+            let (left, symbol) = cut_pair(key);
+            format!("{left}{symbol}") != word && left != word
+        });
+        self.corrections
+            .retain(|key, correction| !key.contains(word) && correction.word != word);
+        self.pronouns.remove(word);
+        self.english.remove(&word.to_lowercase());
+        self.english_pairs
+            .retain(|key, value| key != &word.to_lowercase() && value.text != word);
+        self.emoji_recent.retain(|item| item != word);
+        self.emoji_stats.remove(word);
+        self.symbol_recent.retain(|item| item != word);
+        self.symbol_stats.remove(word);
+        for ns in self.languages.values_mut() {
+            ns.surfaces.remove(word);
+            ns.readings.retain(|key, _| cut_pair(key).1 != word);
+            // contexts 是左文尾端聚合（所有候選共用），既有設計不隨
+            // forget 刪除，見 learn::hint 的釘住測試。
+            ns.selections = ns.surfaces.values().map(|entry| entry.count).sum();
+        }
+        self.languages.retain(|_, ns| {
+            !ns.surfaces.is_empty() || ns.selections > 0 || !ns.contexts.is_empty()
+        });
+        self.language_notes.retain(|note| note.surface != word);
         // 手選釘選也要一起清掉；`rank_key` 的 pinned 包含 `is_picked`，
         // 只移除 uni／phrases 會讓「忘記」過的詞繼續排在第一群。
         self.picked.retain(|_, words| {
@@ -1092,7 +1200,13 @@ impl Store {
         weight: u32,
         at: i64,
     ) {
-        if id == LanguageId::Und || surface.is_empty() || weight == 0 {
+        // SEC-7：分語言寫入統一走 tombstone＋learn_guard，與 zh 入口一致。
+        if id == LanguageId::Und
+            || surface.is_empty()
+            || weight == 0
+            || crate::learn_guard::is_sensitive(surface)
+            || self.forgotten(id, surface)
+        {
             return;
         }
         let at = if at > 0 { at } else { self.time };
@@ -1172,7 +1286,12 @@ impl Store {
         weight: u32,
         at: i64,
     ) {
-        if id == LanguageId::Und || surface.is_empty() || weight == 0 {
+        if id == LanguageId::Und
+            || surface.is_empty()
+            || weight == 0
+            || crate::learn_guard::is_sensitive(surface)
+            || self.forgotten(id, surface)
+        {
             return;
         }
         let at = if at > 0 { at } else { self.time };
@@ -1291,8 +1410,9 @@ impl Store {
             stats.contexts += trim_language_table(&mut ns.contexts, limit);
             ns.selections = ns.surfaces.values().map(|entry| entry.count).sum();
         }
-        self.languages
-            .retain(|_, ns| !ns.surfaces.is_empty() || ns.selections > 0);
+        self.languages.retain(|_, ns| {
+            !ns.surfaces.is_empty() || ns.selections > 0 || !ns.contexts.is_empty()
+        });
         if stats.total() > 0 {
             self.touch();
         }
@@ -1547,7 +1667,8 @@ pub struct Model {
     /// 這個行程最後一次清理的 UTC 日。
     pub(crate) pruned_day: i64,
     /// 多樣性索引。
-    pub(crate) diversity: diversity::DiversityIndex,
+    /// `RefCell`：`&self` 查詢要能把建好的索引存回（PERF-4①）。
+    pub(crate) diversity: std::cell::RefCell<diversity::DiversityIndex>,
     /// 更正索引。
     pub(crate) correction_index: corrections::CorrectionIndex,
     /// 讀音習慣索引。
@@ -1571,7 +1692,7 @@ impl Model {
             english_base: None,
             store_id: 1,
             pruned_day: 0,
-            diversity: diversity::DiversityIndex::default(),
+            diversity: std::cell::RefCell::new(diversity::DiversityIndex::default()),
             correction_index: corrections::CorrectionIndex::default(),
             habit: preference::HabitIndex::default(),
             english_index: english::EnglishIndex::default(),
@@ -1594,7 +1715,7 @@ impl Model {
     pub fn reset_store(&mut self) {
         self.store = Store::new();
         self.store_id += 1;
-        self.diversity = diversity::DiversityIndex::default();
+        *self.diversity.borrow_mut() = diversity::DiversityIndex::default();
         self.correction_index = corrections::CorrectionIndex::default();
         self.habit = preference::HabitIndex::default();
         self.english_index = english::EnglishIndex::default();
@@ -2328,5 +2449,43 @@ mod tests {
             before,
             "Model 寫入不遞增 revision；Session 不讀 Model 才安全"
         );
+    }
+
+    #[test]
+    fn save_load_preserves_unknown_fields_and_permissions() {
+        let dir = std::env::temp_dir().join(format!(
+            "ht-personal-test-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("personal.json");
+        std::fs::write(
+            &path,
+            r#"{"format":1,"future_field":{"x":1},"uni":{"甲":1.0}}"#.as_bytes(),
+        )
+        .unwrap();
+        let store = Store::load(&path).expect("讀取");
+        assert!(store.unknown.contains_key("future_field"));
+        store.save(&path).expect("寫回");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("future_field"), "unknown fields 要保留：{raw}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "personal.json 權限要是 0600");
+        }
+        // 失敗不留 tmp：把目標改成目錄讓 rename 失敗。
+        let blocked = dir.join("blocked.json");
+        std::fs::create_dir_all(&blocked).unwrap();
+        assert!(store.save(&blocked).is_err());
+        let tmps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(tmps.is_empty(), "失敗後不得留 tmp：{tmps:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

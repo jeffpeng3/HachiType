@@ -137,7 +137,7 @@ impl Model {
         self.store
             .phrase_order
             .retain(|phrase| self.store.phrases.contains_key(phrase));
-        self.diversity = super::diversity::DiversityIndex::default();
+        *self.diversity.borrow_mut() = super::diversity::DiversityIndex::default();
         self.gen += 1;
         true
     }
@@ -254,6 +254,41 @@ impl Model {
             .phrase_order
             .retain(|phrase| self.store.phrases.contains_key(phrase));
         self.store.phrase_seen.retain(|phrase, _| !has(phrase));
+        // SEC-6：其餘索引一併真刪除（分語言命名空間、跳過、拒絕、自訂詞、
+        // 英文修正、表情／符號統計、ctx 左文鍵），派生索引整份重建。
+        for word in words {
+            self.store.skips.remove(word);
+            self.store.vocab.remove(word);
+            self.store.ctx.remove(word);
+            self.store.pronouns.remove(word);
+            self.store.emoji_stats.remove(word);
+            self.store.symbol_stats.remove(word);
+        }
+        self.store.emoji_recent.retain(|item| !set.contains(item));
+        self.store.symbol_recent.retain(|item| !set.contains(item));
+        self.store.rejects.retain(|key, _| !has(cut_pair(key).0));
+        self.store
+            .english_pairs
+            .retain(|key, value| !set.contains(key) && !has(&value.text));
+        for ns in self.store.languages.values_mut() {
+            for word in words {
+                ns.surfaces.remove(word);
+            }
+            ns.readings.retain(|key, _| !has(cut_pair(key).1));
+            // contexts 聚合保留（同 Store::remove_word）。
+            ns.selections = ns.surfaces.values().map(|entry| entry.count).sum();
+        }
+        self.store.languages.retain(|_, ns| {
+            !ns.surfaces.is_empty() || ns.selections > 0 || !ns.contexts.is_empty()
+        });
+        self.store
+            .language_notes
+            .retain(|note| !set.contains(&note.surface));
+        *self.diversity.borrow_mut() = super::diversity::DiversityIndex::default();
+        self.correction_index = super::corrections::CorrectionIndex::default();
+        self.habit = super::preference::HabitIndex::default();
+        self.english_index = super::english::EnglishIndex::default();
+        // Model 路徑不 bump store revision（見 personal mod 的釘住測試）。
     }
 
     /// 恢復學習：移除 legacy 與所有語言的 tombstone。
@@ -501,6 +536,55 @@ mod tests {
         assert!(m.restore(&mut undo));
         assert!(m.store.uni.contains_key("井"));
         assert!(!m.store.tombstones.contains("井"));
+    }
+
+    #[test]
+    fn forget_deletes_every_index_and_keeps_tombstone() {
+        use crate::personal::LanguageId;
+        let mut m = Model::new(Box::new(NoLexicon), Box::new(NoLm));
+        m.store.uni.insert("祕密詞".into(), 2.0);
+        m.store.total = 2.0;
+        m.store.bi.insert("左\t祕密詞".into(), 1.0);
+        m.store.ctx.insert("祕密詞".into(), 1.0);
+        m.store
+            .evidence_by_word
+            .insert("祕密詞".into(), crate::personal::UsageEvidence::default());
+        m.store.readings.insert("祕密詞\tㄇㄧˋ".into());
+        m.store.skips.insert("祕密詞".into(), 1);
+        m.store.phrases.insert("祕密詞".into(), "ㄇㄧˋ".into());
+        m.store
+            .languages
+            .entry(LanguageId::Zh.as_str().into())
+            .or_default()
+            .surfaces
+            .insert(
+                "祕密詞".into(),
+                crate::personal::LanguageEvidence {
+                    count: 3,
+                    updated: 0,
+                },
+            );
+        assert!(m.store.forget_in(LanguageId::Zh, "祕密詞"));
+        assert!(
+            m.store.forgotten(LanguageId::Zh, "祕密詞"),
+            "tombstone 要留"
+        );
+        assert!(!m.store.uni.contains_key("祕密詞"));
+        assert!(m.store.bi.is_empty() && m.store.ctx.is_empty());
+        assert!(m.store.evidence_by_word.is_empty());
+        assert!(m.store.readings.is_empty() && m.store.skips.is_empty());
+        assert!(m.store.phrases.is_empty());
+        assert_eq!(m.store.language_surface_count(LanguageId::Zh, "祕密詞"), 0);
+        // 分語言寫入不得繞過 tombstone／learn_guard。
+        let mut store = crate::personal::Store::new();
+        assert!(store.forget_in(LanguageId::Ja, "井"));
+        store.note_language_weighted(LanguageId::Ja, "い", "井", "", 2, 0);
+        assert_eq!(store.language_surface_count(LanguageId::Ja, "井"), 0);
+        store.note_language_weighted(LanguageId::Ja, "x", "0912 345 678", "", 2, 0);
+        assert_eq!(
+            store.language_surface_count(LanguageId::Ja, "0912 345 678"),
+            0
+        );
     }
 
     #[test]

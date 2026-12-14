@@ -12,9 +12,10 @@ use std::collections::HashMap;
 
 /// 未知詞邊使用的詞性標籤。
 ///
-/// 詞性 `u16` 的實際編碼由詞典資料決定；保留最大值代表「沒有詞性」，
-/// 連接成本表查不到時會回傳保底值。
-pub const UNKNOWN_POS: u16 = u16::MAX;
+/// ST-6 量測結論：原本與 BOS 同為 `u16::MAX`，未知邊之後的邊被誤判成
+/// 句首、連接成本歸零，排序因此偏袒「未知＋任意詞」路徑。改保留
+/// `MAX - 1` 與 BOS 分開；連接成本表查不到時回傳保底值（照常計費）。
+pub const UNKNOWN_POS: u16 = u16::MAX - 1;
 
 /// 一筆詞條：（詞面, 讀音）與成本。
 ///
@@ -432,6 +433,8 @@ mod tests {
 
     #[test]
     fn unknown_pos_is_reserved_max() {
-        assert_eq!(UNKNOWN_POS, u16::MAX);
+        // ST-6：UNKNOWN 與 BOS sentinel 必須不同，否則未知邊後連接成本歸零。
+        assert_eq!(UNKNOWN_POS, u16::MAX - 1);
+        assert_ne!(UNKNOWN_POS, crate::score::BOS_POS);
     }
 }

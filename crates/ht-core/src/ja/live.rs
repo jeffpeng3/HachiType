@@ -694,6 +694,12 @@ impl Controller {
         }
     }
 
+    /// 丟掉前綴快取（PERF-5）：快取鍵只有讀音，學習資料／詞典換了
+    /// 之後舊文節仍會被沿用；呼叫端在學習快照更新時呼叫這裡失效。
+    pub fn invalidate_prefix_cache(&mut self) {
+        self.cache = PrefixCache::default();
+    }
+
     /// ライブ変換是否開啟。
     pub fn enabled(&self) -> bool {
         self.cfg.enabled

@@ -158,11 +158,7 @@ impl Model {
                 keep_bi.push((key.clone(), count));
             }
         }
-        keep_bi.sort_by(|a, b| {
-            a.1.partial_cmp(&b.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        keep_bi.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         if policy.max_pairs > 0 && store.bi.len().saturating_sub(drop_bi.len()) > policy.max_pairs {
             let over = store.bi.len() - drop_bi.len() - policy.max_pairs;
             for (key, _) in keep_bi.iter().take(over) {
@@ -204,11 +200,7 @@ impl Model {
                 keep_uni.push((word.clone(), count));
             }
         }
-        keep_uni.sort_by(|a, b| {
-            a.1.partial_cmp(&b.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        keep_uni.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         if policy.max_word > 0 && store.uni.len().saturating_sub(drop_uni.len()) > policy.max_word {
             let over = store.uni.len() - drop_uni.len() - policy.max_word;
             for (word, _) in keep_uni.iter().take(over) {
@@ -278,11 +270,7 @@ impl Model {
             };
             keep_seen.push((phrase, evidence.at(now).short + evidence.at(now).long));
         }
-        keep_seen.sort_by(|a, b| {
-            a.1.partial_cmp(&b.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        keep_seen.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         if policy.max_word > 0 && keep_seen.len() > policy.max_word {
             let over = keep_seen.len() - policy.max_word;
             for (phrase, _) in keep_seen.into_iter().take(over) {
@@ -322,11 +310,7 @@ fn prune_evidence(
             keep.push((key, strength));
         }
     }
-    keep.sort_by(|a, b| {
-        a.1.partial_cmp(&b.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    keep.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
     if limit > 0 && evidence.len() > limit {
         let over = evidence.len() - limit;
         for (key, _) in keep.into_iter().take(over) {

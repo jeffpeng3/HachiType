@@ -162,11 +162,7 @@ impl Store {
                 )
             })
             .collect();
-        entries.sort_by(|a, b| {
-            a.1.partial_cmp(&b.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        entries.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let drop = entries.len() - MAX_ENGLISH_OBSERVATIONS;
         for (key, _) in entries.into_iter().take(drop) {
             self.english.remove(&key);
@@ -215,11 +211,7 @@ impl Store {
             .iter()
             .map(|(key, value)| (key.clone(), value.weight()))
             .collect();
-        entries.sort_by(|a, b| {
-            a.1.partial_cmp(&b.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.cmp(&b.0))
-        });
+        entries.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let drop = entries.len() - MAX_ENGLISH_PAIRS;
         for (key, _) in entries.into_iter().take(drop) {
             self.english_pairs.remove(&key);
@@ -318,8 +310,7 @@ impl Store {
             .collect();
         out.sort_by(|a, b| {
             b.weight
-                .partial_cmp(&a.weight)
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.weight)
                 .then_with(|| a.text.cmp(&b.text))
         });
         let mut seen = BTreeSet::new();
@@ -536,14 +527,13 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 /// 排序、去重並截斷英文候選。
 pub fn english_rank(mut candidates: Vec<EnglishCandidate>, limit: usize) -> Vec<EnglishCandidate> {
+    // PERF-6：NaN／inf 權重（損壞的學習資料）直接丟棄，不讓它靠
+    // partial_cmp 的 Equal 假裝與正常候選同分混進補全清單。
+    candidates.retain(|candidate| candidate.weight.is_finite());
     candidates.sort_by(|a, b| {
         a.distance
             .cmp(&b.distance)
-            .then_with(|| {
-                b.weight
-                    .partial_cmp(&a.weight)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+            .then_with(|| b.weight.total_cmp(&a.weight))
             .then_with(|| a.text.cmp(&b.text))
     });
     let mut seen = BTreeSet::new();
@@ -576,6 +566,38 @@ mod tests {
             explicit: true,
             suspicious: false,
         }
+    }
+
+    #[test]
+    fn english_rank_drops_nan_and_inf_weights() {
+        // PERF-6：NaN／inf 權重不進補全清單，正常候選順序不變。
+        let ranked = english_rank(
+            vec![
+                EnglishCandidate {
+                    text: "nan".into(),
+                    distance: 0,
+                    weight: f64::NAN,
+                },
+                EnglishCandidate {
+                    text: "good".into(),
+                    distance: 0,
+                    weight: 2.0,
+                },
+                EnglishCandidate {
+                    text: "inf".into(),
+                    distance: 0,
+                    weight: f64::INFINITY,
+                },
+                EnglishCandidate {
+                    text: "okay".into(),
+                    distance: 0,
+                    weight: 1.0,
+                },
+            ],
+            10,
+        );
+        let texts: Vec<&str> = ranked.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["good", "okay"]);
     }
 
     #[test]
