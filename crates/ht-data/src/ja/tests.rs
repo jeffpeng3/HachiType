@@ -1222,7 +1222,7 @@ fn sample_manifest(pack: &Pack) -> Manifest {
         lexicon: "synthetic".to_owned(),
         target: "synthetic-pack".to_owned(),
         pack_format: super::PackFormat {
-            name: "0c-jadic".to_owned(),
+            name: "ht-jadic".to_owned(),
             version: pack.format_version() as i64,
             entry_size: Some(pack.entry_size() as i64),
             context_count: (pack.context_count() != 0).then(|| pack.context_count() as i64),
@@ -1260,6 +1260,34 @@ fn test_manifest_verify() {
     manifest.verify(&pack).expect("katakana 應接受");
 }
 
+/// manifest 識別字自 2026-12-14 起用 `ht-` 前綴；舊 `0c-` 值只走錯誤路徑。
+#[test]
+fn test_manifest_identifiers_use_ht_prefix() {
+    assert_eq!(super::MANIFEST_SCHEMA, "ht-lexicon-manifest/1");
+    let pack = open_bytes("manifest_prefix", &sample_pack()).expect("解析 sample pack");
+    sample_manifest(&pack).verify(&pack).expect("新的識別字應配對");
+
+    let mut old_schema = sample_manifest(&pack);
+    old_schema.schema = "0c-lexicon-manifest/1".to_owned();
+    assert!(
+        matches!(
+            old_schema.verify(&pack).expect_err("舊 schema 應拒絕"),
+            PackError::ManifestSchema { .. }
+        ),
+        "舊 schema 不該被接受"
+    );
+
+    let mut old_name = sample_manifest(&pack);
+    old_name.pack_format.name = "0c-jadic".to_owned();
+    assert!(
+        matches!(
+            old_name.verify(&pack).expect_err("舊格式名應拒絕"),
+            PackError::ManifestFormatName { .. }
+        ),
+        "舊 pack_format.name 不該被接受"
+    );
+}
+
 #[test]
 fn test_manifest_verify_rejects_mismatch() {
     let pack = open_bytes("manifest_bad", &sample_pack()).expect("解析 sample pack");
@@ -1269,12 +1297,12 @@ fn test_manifest_verify_rejects_mismatch() {
     let cases: Vec<(&str, Edit, Check)> = vec![
         (
             "schema",
-            |m| m.schema = "0c-lexicon-manifest/2".into(),
+            |m| m.schema = "ht-lexicon-manifest/2".into(),
             |e| matches!(e, PackError::ManifestSchema { .. }),
         ),
         (
             "format_name",
-            |m| m.pack_format.name = "0c-jadic-next".into(),
+            |m| m.pack_format.name = "ht-jadic-next".into(),
             |e| matches!(e, PackError::ManifestFormatName { .. }),
         ),
         (
@@ -1475,10 +1503,10 @@ fn test_load_manifest_records_file_hash() {
     let path = temp_file(
         "manifest_load",
         br#"{
-          "schema": "0c-lexicon-manifest/1",
+          "schema": "ht-lexicon-manifest/1",
           "lexicon": "synthetic",
           "target": "synthetic-pack",
-          "pack_format": {"name": "0c-jadic", "version": 1},
+          "pack_format": {"name": "ht-jadic", "version": 1},
           "reading_script": "hiragana",
           "counts": {"entries": 5, "surfaces": 4, "pos": 2, "conj_types": 2, "conj_forms": 2},
           "outputs": {"pack": {"path": "x", "bytes": 1, "sha256": "aa", "payload_sha256": "bb"}}

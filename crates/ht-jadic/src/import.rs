@@ -21,7 +21,7 @@ pub const MANIFEST_FILE: &str = "ja-lexicon-mozc-v2.manifest.json";
 /// 由實際輸入決定，見 [`ImportOptions::commit`]）。
 pub const EXPECTED_CONTEXT_COUNT: u32 = 2672;
 /// manifest schema。
-pub const MANIFEST_SCHEMA: &str = "0c-lexicon-manifest/1";
+pub const MANIFEST_SCHEMA: &str = "ht-lexicon-manifest/1";
 
 /// 匯入選項。
 #[derive(Debug, Clone)]
@@ -435,7 +435,7 @@ fn build_manifest(
         license_policy: "per-input-license-file",
         reading_script: "hiragana",
         pack_format: PackFormat {
-            name: "0c-jadic",
+            name: "ht-jadic",
             version: pack::FORMAT_VERSION,
             entry_size: pack::ENTRY_SIZE,
             context_count: table.context_count,
