@@ -66,13 +66,14 @@ pub fn destroy_on_owner(hwnd: HWND, class: PCWSTR, instance: HINSTANCE, label: &
                 "視窗：{label} 無法建立完成事件，改在目前執行緒銷毀 hwnd={:#x}",
                 hwnd.0 as usize
             );
-            destroy_now(hwnd, class, instance);
-            return;
+            return destroy_now(hwnd, class, instance);
         };
         let request = Box::into_raw(Box::new(DestroyRequest {
             class,
             instance,
             done: event,
+            // 處理端銷毀後才寫入；事件 signaled 前等待端不會讀。
+            destroyed: false,
         }));
         let posted = PostMessageW(
             Some(hwnd),

@@ -298,7 +298,9 @@ mod tests {
     //! 由本模組的 `Candidates` 取代：補全提示、提示訊息、加詞標示沒有候選文字，等價於
     //! `show: true` 且 `candidates` 空白，仍要檢查「無候選不畫視窗」（#159）。
     use super::*;
-    use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl};
+    use windows::Win32::UI::TextServices::{
+        IEnumTfUIElements, ITfCandidateListUIElement_Impl, ITfUIElement, ITfUIElementMgr_Impl,
+    };
     use windows_core::Ref;
 
     /// 模擬宿主的 UI 元件管理員：BeginUIElement 回傳指定的 pbShow，並記下呼叫次數。
@@ -400,6 +402,8 @@ mod tests {
         ComObject::new(CandidateList {
             items: RefCell::new(vec!["我".into(), "窩".into()]),
             selection: Cell::new(1),
+            page_index: RefCell::new(vec![0]),
+            current_page: Cell::new(0),
             document: RefCell::new(None),
             flags: Cell::new(ALL_FLAGS),
             shown: Cell::new(true),
@@ -408,7 +412,10 @@ mod tests {
 
     #[test]
     fn candidate_list_reports_current_page_to_host() {
-        let element: ITfCandidateListUIElement = list().into_interface();
+        // 分頁設定走 impl 方法（指標＋頁數）；介面的 `SetPageIndex(&[u32])`
+        // 由 windows crate 帶出頁數，測不到「頁數與內容不一致」的驗證。
+        let candidate_list = list();
+        let element: ITfCandidateListUIElement = candidate_list.clone().into_interface();
         unsafe {
             assert_eq!(element.GetCount().unwrap(), 2);
             assert_eq!(element.GetSelection().unwrap(), 1);
@@ -428,17 +435,16 @@ mod tests {
             assert_eq!(index, [0]);
             assert_eq!(element.GetCurrentPage().unwrap(), 0);
             // SetPageIndex：合法分頁存下並可讀回；不合法不改狀態。
-            element.SetPageIndex(&[0, 1], 2).unwrap();
+            let set =
+                |pages: &[u32]| candidate_list.SetPageIndex(pages.as_ptr(), pages.len() as u32);
+            set(&[0, 1]).unwrap();
             let mut pages = 0;
             let mut index = [9u32; 2];
             element.GetPageIndex(&mut index, &mut pages).unwrap();
             assert_eq!((pages, index), (2, [0, 1]));
-            assert!(element.SetPageIndex(&[1], 1).is_err(), "第一頁必須從 0");
-            assert!(element.SetPageIndex(&[0, 0], 2).is_err(), "必須嚴格遞增");
-            assert!(
-                element.SetPageIndex(&[0, 5], 2).is_err(),
-                "起點超出候選範圍"
-            );
+            assert!(set(&[1]).is_err(), "第一頁必須從 0");
+            assert!(set(&[0, 0]).is_err(), "必須嚴格遞增");
+            assert!(set(&[0, 5]).is_err(), "起點超出候選範圍");
             let mut index = [9u32; 2];
             element.GetPageIndex(&mut index, &mut pages).unwrap();
             assert_eq!(index, [0, 1], "失敗的 SetPageIndex 不改狀態");
