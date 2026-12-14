@@ -197,6 +197,8 @@ fn normalize_store(store: &mut ProfileStore) {
         profile
             .values
             .retain(|key, _| !RETIRED_PROFILE_VALUES.contains(&key.as_str()));
+        // 舊規則值 `0c` 先映射到 `hachitype`，退休欄位再補回預設。
+        profile.rules.migrate_legacy_values();
         restore_retired_rules(&mut profile.rules);
     }
 }
@@ -540,6 +542,9 @@ impl Settings {
             profile
                 .values
                 .retain(|key, _| !RETIRED_PROFILE_VALUES.contains(&key.as_str()));
+            // 舊規則值 `0c`（含未退休的 punctuation）映射到 `hachitype`，
+            // 不得因改名被判無效而鎖成唯讀。
+            profile.rules.migrate_legacy_values();
             restore_retired_rules(&mut profile.rules);
         }
         if store.active.is_empty() || store.items.is_empty() || store.items.len() > 64 {
@@ -805,6 +810,39 @@ mod tests {
             .expect("要有內建風格");
         assert_eq!(builtin.id, "hachitype");
         assert_eq!(builtin.name, "HachiType");
+    }
+
+    /// 舊版 store 的 rules 五個欄位都是舊值 `0c`：映射到 `hachitype`，
+    /// 不得鎖成唯讀，存檔也不再寫回舊值。
+    #[test]
+    fn old_store_legacy_rule_values_migrate_and_stay_writable() {
+        let mut settings = fresh_settings("linux");
+        let mut raw = serde_json::to_value(settings.profile_store()).expect("序列化風格");
+        for item in raw["items"].as_array_mut().expect("items 陣列") {
+            for field in [
+                "candidate_navigation",
+                "shift_delete",
+                "up",
+                "punctuation",
+                "tab",
+            ] {
+                item["rules"][field] = serde_json::json!("0c");
+            }
+        }
+        settings.load_profiles(raw);
+        assert!(!settings.read_only(), "舊規則值不得鎖成唯讀");
+        assert!(!settings.profile_invalid, "舊規則值不得標成 invalid");
+        let rules = settings.profile_rules("linux");
+        assert_eq!(rules.candidate_navigation, "hachitype");
+        assert_eq!(rules.shift_delete, "hachitype");
+        assert_eq!(rules.up, "hachitype");
+        assert_eq!(rules.punctuation, "hachitype");
+        assert_eq!(rules.tab, "hachitype");
+        let saved = serde_json::to_string(&settings.profile_store()).expect("序列化風格");
+        assert!(
+            !saved.contains("\"punctuation\":\"0c\""),
+            "舊 punctuation 值不能寫回：{saved}"
+        );
     }
 
     /// 舊版 store 的 rules 一定有 `candidate_enter`；欄位已移除，但讀取時要

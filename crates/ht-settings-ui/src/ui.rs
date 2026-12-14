@@ -35,6 +35,9 @@ struct KeyCapture {
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
+        // 記住視窗尺寸，下次開啟沿用（寫在設定檔同目錄的狀態檔）。
+        let bounds = _window.bounds();
+        self.note_window_size(f32::from(bounds.size.width), f32::from(bounds.size.height));
 
         // 錄製欄位只在目前分頁會 render。若上一幀之後就沒再看到它，代表
         // 使用者切走了，直接取消錄製，避免掛著看不到的錄製狀態。
@@ -168,40 +171,19 @@ fn header(view: &SettingsView, cx: &App) -> impl IntoElement {
         .border_b_1()
         .border_color(cx.theme().border)
         .child(
-            h_flex()
-                .items_center()
-                .justify_between()
+            v_flex()
+                .gap_1()
                 .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            Label::new("HachiType 設定")
-                                .id("title")
-                                .text_lg()
-                                .font_semibold(),
-                        )
-                        .child(
-                            Label::new(format!("設定檔：{}", view.settings_path.display()))
-                                .id("settings-path")
-                                .text_sm()
-                                .text_color(muted),
-                        ),
+                    Label::new("HachiType 設定")
+                        .id("title")
+                        .text_lg()
+                        .font_semibold(),
                 )
                 .child(
-                    v_flex()
-                        .items_end()
-                        .gap_1()
-                        .child(
-                            Button::new("restart-engine")
-                                .label("重新啟動引擎")
-                                .disabled(true),
-                        )
-                        .child(
-                            Label::new("要等安裝器提供服務控制")
-                                .id("restart-hint")
-                                .text_sm()
-                                .text_color(muted),
-                        ),
+                    Label::new(format!("設定檔：{}", view.settings_path.display()))
+                        .id("settings-path")
+                        .text_sm()
+                        .text_color(muted),
                 ),
         )
         .child(banner)
@@ -325,12 +307,7 @@ fn data_page(this: &Entity<SettingsView>, view: &SettingsView) -> SettingPage {
                     data.zh_manifest.is_none(),
                 )),
         )
-        .group(SettingGroup::new().title("模型").item(model_item(
-            "Jinen tokenizer",
-            "Jinen 的 tokenizer；可從 HT_JINEN_TOKENIZER 或資料 manifest 覆寫。",
-            &data.jinen_tokenizer,
-            "需下載",
-        )))
+        .group(role_group(data))
 }
 
 fn option_item(this: &Entity<SettingsView>, view: &SettingsView, opt: &Opt) -> SettingItem {
@@ -589,20 +566,40 @@ fn info_item(
     .description(description.into())
 }
 
-/// 顯示模型檔狀態：有檔案就寫「已安裝」，缺檔才用警告色顯示 `missing`。
-///
-/// 這裡只列仍在使用或隨 MSI 散布的角色；已移除的角色不在模型清單，
-/// 不會被誤報成「缺少」。
-fn model_item(
-    title: &'static str,
-    description: &'static str,
-    path: &Option<std::path::PathBuf>,
-    missing: &'static str,
-) -> SettingItem {
-    match path {
-        Some(_) => info_item(title, description, "已安裝".to_string(), false),
-        None => info_item(title, description, missing.to_string(), true),
+/// 資料角色群組：catalog 的全部角色逐一列出，缺檔用警告色標示。
+fn role_group(data: &crate::data::DataStatus) -> SettingGroup {
+    let mut group = SettingGroup::new().title("資料角色");
+    for role in &data.roles {
+        let shipped = if role.shipped {
+            "隨安裝包散布"
+        } else {
+            "需另外下載"
+        };
+        let mut description = format!(
+            "{}（{shipped}）；候選路徑：{}",
+            role.role.as_str(),
+            role.candidates.join("、")
+        );
+        if role.role == ht_data::manifest::DataRole::JaTokenizer {
+            description.push_str("；可從 HT_JINEN_TOKENIZER 或資料 manifest 覆寫");
+            if let Some(path) = &data.jinen_tokenizer {
+                description.push_str(&format!("；目前解析到 {}", path.display()));
+            }
+        }
+        let value = if role.complete() {
+            format!(
+                "已安裝（{}/{}）",
+                role.present.len().min(role.candidates.len()),
+                role.candidates.len()
+            )
+        } else if role.present.is_empty() {
+            format!("缺少（0/{}）", role.candidates.len())
+        } else {
+            format!("不完整（{}/{}）", role.present.len(), role.candidates.len())
+        };
+        group = group.item(info_item(role.label, description, value, !role.complete()));
     }
+    group
 }
 
 fn rescan_item(this: &Entity<SettingsView>) -> SettingItem {

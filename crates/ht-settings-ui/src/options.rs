@@ -183,7 +183,7 @@ const STYLE_SHIFT_SPACE_CHOICES: &[Choice] = &[
 
 const STYLE_PUNCTUATION_CHOICES: &[Choice] = &[
     Choice {
-        value: "0c",
+        value: "hachitype",
         label: "HachiType",
     },
     Choice {

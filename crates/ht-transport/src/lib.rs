@@ -26,6 +26,7 @@
 //! 引擎 pipe 名稱的解析規則放在 [`pipe_name`] 模組，`ht-tsf`、`ht-engine` 與這個
 //! crate 共用同一份實作。名稱帶使用者 SID 尾段，避免同機多使用者共用一條 pipe。
 
+pub mod auth;
 mod pipe_name;
 mod transport;
 mod worker;
@@ -34,10 +35,16 @@ use std::io::{self, Read, Write};
 use std::marker::PhantomData;
 use std::time::Duration;
 
+pub use auth::{
+    admin_token_matches, authorize, current_identity, current_session_id, is_admin_token_format,
+    verify_server, DenyReason, OpClass, PeerIdentity, INTEGRITY_LOW, INTEGRITY_MEDIUM,
+};
+#[cfg(windows)]
+pub use auth::{pipe_client_identity, pipe_server_identity};
 pub use pipe_name::{
-    choose_pipe_name, current_user_sid, full_pipe_path, name_from_sid, resolve_pipe_name,
-    resolve_pipe_name_from, PipeNameInputs, RegistryOverride, ResolvedPipeName, BASE_PIPE_NAME,
-    PIPE_ENV,
+    choose_pipe_name, choose_pipe_name_session, current_user_sid, full_pipe_path, name_from_sid,
+    name_from_sid_session, resolve_pipe_name, resolve_pipe_name_from, valid_pipe_override,
+    PipeNameInputs, RegistryOverride, ResolvedPipeName, BASE_PIPE_NAME, PIPE_ENV,
 };
 pub use transport::{ns_name, socket_name, LocalSocket};
 

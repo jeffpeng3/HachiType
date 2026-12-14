@@ -406,6 +406,19 @@ pub enum Request {
 }
 
 impl Request {
+    /// ST-11：請求不變量（literal 長度上限、hello 版本）。
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Literal { text, .. } if text.len() > MAX_LITERAL_BYTES => {
+                Err(format!("literal 超過 {MAX_LITERAL_BYTES} bytes"))
+            }
+            Self::Hello { protocol, .. } if *protocol != PROTOCOL_VERSION => {
+                Err(format!("protocol {protocol} != {PROTOCOL_VERSION}"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// 未完成握手時，這個請求是否仍要處理。
     ///
     /// 只有握手本身、存活檢查、健康檢查與未知 op 可以在握手前進來；未知 op
@@ -562,9 +575,26 @@ pub struct RequestEnvelope {
     /// 請求 id：外殼配發、單調遞增的正整數；引擎原樣回傳。舊訊框為 0。
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub id: u64,
+    /// 破壞性 op 的管理權杖（SEC-2）：監督者產生、只給引擎子行程與
+    /// `--stop`。一般輸入請求不帶；缺省時不寫進 JSON，線格式不變。
+    /// 引擎只在 `shutdown`／`reset_personal`／`drain`／`apply_settings`
+    /// 時核對，且仍要求同使用者、同 session。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_token: Option<String>,
     /// 請求本體。
     #[serde(flatten)]
     pub request: Request,
+}
+
+impl RequestEnvelope {
+    /// 不帶權杖的 envelope。
+    pub fn new(id: u64, request: Request) -> Self {
+        Self {
+            id,
+            admin_token: None,
+            request,
+        }
+    }
 }
 
 /// 回應訊框：請求 `id` ＋回應本體。
@@ -689,7 +719,8 @@ impl Response {
                 .collect(),
             details,
             segments,
-            highlighted,
+            // ST-11：highlighted 夾在候選範圍內才上線。
+            highlighted: highlighted.min(candidate_count.saturating_sub(1)),
             cursor_rune,
             suggestion,
             label,
@@ -719,6 +750,78 @@ impl Response {
         Self::Committed {
             text,
             post_state: Some(Box::new(post_state)),
+        }
+    }
+
+    /// ST-11：反序列化後的不變量驗證。`details` 空（舊引擎）或與
+    /// `candidates` 等長；`highlighted` 在範圍內；游標與 segments 不超出
+    /// preedit；menu tab 在分頁範圍內。違反回傳原因，不猜、不修正。
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::State {
+                preedit,
+                cursor,
+                candidates,
+                details,
+                segments,
+                highlighted,
+                cursor_rune,
+                menu,
+                rows,
+                columns,
+                ..
+            } => {
+                if !details.is_empty() && details.len() != candidates.len() {
+                    return Err(format!(
+                        "details 長度 {} 與 candidates {} 不等",
+                        details.len(),
+                        candidates.len()
+                    ));
+                }
+                if candidates.is_empty() {
+                    if *highlighted != 0 {
+                        return Err("無候選時 highlighted 必須為 0".into());
+                    }
+                } else if *highlighted >= candidates.len() {
+                    return Err(format!(
+                        "highlighted {highlighted} 超出候選數 {}",
+                        candidates.len()
+                    ));
+                }
+                let runes = preedit.chars().count();
+                if *cursor_rune > runes || *cursor > runes {
+                    return Err("cursor 超出 preedit".into());
+                }
+                let mut prev_end = 0usize;
+                for segment in segments {
+                    if segment.start > segment.end
+                        || segment.end > runes
+                        || segment.start < prev_end
+                    {
+                        return Err("segments 範圍不合法或重疊".into());
+                    }
+                    prev_end = segment.end;
+                }
+                if let Some(menu) = menu {
+                    if !menu.tabs.is_empty() && menu.tab >= menu.tabs.len() {
+                        return Err("menu tab 超出分頁範圍".into());
+                    }
+                }
+                if *rows > 100 || *columns > 100 {
+                    return Err("rows/columns 超出合理範圍".into());
+                }
+                Ok(())
+            }
+            Self::Committed { post_state, .. } => match post_state {
+                Some(state) => {
+                    if !matches!(**state, Self::State { .. }) {
+                        return Err("post_state 必須是 State".into());
+                    }
+                    state.validate()
+                }
+                None => Ok(()),
+            },
+            _ => Ok(()),
         }
     }
 
@@ -1579,6 +1682,7 @@ mod tests {
     fn request_envelope_carries_id_beside_op() {
         let envelope = RequestEnvelope {
             id: 7,
+            admin_token: None,
             request: Request::Key {
                 key: Key::char('ㄇ', false),
             },
@@ -1607,6 +1711,30 @@ mod tests {
             serde_json::from_str(r#"{"id":3,"op":"teleport"}"#).unwrap();
         assert_eq!(envelope.id, 3);
         assert_eq!(envelope.request, Request::Unknown);
+    }
+
+    #[test]
+    fn request_envelope_carries_admin_token_only_when_present() {
+        let token = "ab".repeat(32);
+        let envelope = RequestEnvelope {
+            id: 0,
+            admin_token: Some(token.clone()),
+            request: Request::Shutdown,
+        };
+        let text = serde_json::to_string(&envelope).unwrap();
+        assert!(
+            text.contains(&format!(r#""admin_token":"{token}""#)),
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_str::<RequestEnvelope>(&text).unwrap(),
+            envelope
+        );
+        let bare = RequestEnvelope::new(0, Request::Shutdown);
+        assert_eq!(
+            serde_json::to_string(&bare).unwrap(),
+            r#"{"op":"shutdown"}"#
+        );
     }
 
     #[test]
@@ -1662,5 +1790,33 @@ mod tests {
         let envelope: ResponseEnvelope = serde_json::from_str(wire).unwrap();
         assert_eq!(envelope.id, 5);
         assert_eq!(envelope.response, bare);
+    }
+
+    #[test]
+    fn validate_rejects_broken_invariants() {
+        let ok: Response = serde_json::from_str(
+            r#"{"op":"state","preedit":"我","cursor":1,"candidates":["我"],"highlighted":0,"cursor_rune":1}"#,
+        )
+        .unwrap();
+        assert!(ok.validate().is_ok());
+        for raw in [
+            // details 與 candidates 不等長
+            r#"{"op":"state","preedit":"我","cursor":1,"candidates":["我","窩"],"details":[{"reading":"ㄨㄛˇ","source":"lexicon","cost":0}]}"#,
+            // highlighted 越界
+            r#"{"op":"state","preedit":"我","cursor":1,"candidates":["我"],"highlighted":5}"#,
+            // cursor 超出 preedit
+            r#"{"op":"state","preedit":"我","cursor":9,"candidates":[],"cursor_rune":9}"#,
+            // segments 重疊
+            r#"{"op":"state","preedit":"我們","cursor":2,"candidates":[],"segments":[{"start":0,"end":2,"mode":"zhuyin","script":"han"},{"start":1,"end":2,"mode":"zhuyin","script":"han"}]}"#,
+        ] {
+            let response: Response = serde_json::from_str(raw).unwrap();
+            assert!(response.validate().is_err(), "{raw} 應被拒");
+        }
+        assert!(Request::Literal {
+            text: "x".repeat(MAX_LITERAL_BYTES + 1),
+            session: 0,
+        }
+        .validate()
+        .is_err());
     }
 }

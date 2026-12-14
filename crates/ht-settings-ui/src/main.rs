@@ -4,7 +4,9 @@
 //! 設定檔位置與平台預設值都由 `ht-settings` 決定，這個 crate 只負責畫面。
 
 // 開始功能表的捷徑直接啟動這支程式；windows subsystem 讓 Windows 不要配置
-// console 視窗。命令列模式的 --help 輸出跟著看不到，可接受。
+// console 視窗。--help 與參數錯誤改走 `show_cli_text`：先試著接回父行程的
+// console，失敗（從捷徑啟動、沒有 console）就用 MessageBox 顯示，確保
+// 使用者看得到說明與錯誤，不會靜默結束。
 #![windows_subsystem = "windows"]
 
 mod data;
@@ -28,20 +30,20 @@ fn main() -> ExitCode {
     let options = match parse_args(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
-            println!("{}", usage());
+            show_cli_text(usage(), false);
             return ExitCode::SUCCESS;
         }
         Err(message) => {
-            eprintln!("ht-settings-ui：{message}");
-            eprintln!("{}", usage());
+            show_cli_text(&format!("ht-settings-ui：{message}\n\n{}", usage()), true);
             return ExitCode::from(2);
         }
     };
+    let window_size = state::load_window_size(&options.settings_path);
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
         gpui_kit::component::set_locale("zh-TW");
         let view = state::SettingsView::load(&options);
-        gpui_kit::open_window(window_options(), cx, move |window, cx| {
+        gpui_kit::open_window(window_options(window_size), cx, move |window, cx| {
             follow_system_theme(window, cx);
             cx.new(|_| view)
         })
@@ -61,17 +63,97 @@ fn follow_system_theme(window: &mut Window, cx: &mut App) {
         .detach();
 }
 
-fn window_options() -> WindowOptions {
+fn window_options(window_size: (f32, f32)) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: point(px(120.), px(120.)),
-            size: size(px(1080.), px(720.)),
+            size: size(px(window_size.0), px(window_size.1)),
         })),
         titlebar: Some(TitlebarOptions {
             title: Some("HachiType 設定".into()),
             ..Default::default()
         }),
         ..Default::default()
+    }
+}
+
+/// 顯示 --help 或參數錯誤。非 Windows 直接印到終端；Windows 因
+/// windows subsystem 沒有 console，先接父行程 console 寫 CONOUT$，
+/// 接不到就用 MessageBox，兩條路都確保文字可見。
+#[cfg(not(windows))]
+fn show_cli_text(text: &str, is_error: bool) {
+    if is_error {
+        eprintln!("{text}");
+    } else {
+        println!("{text}");
+    }
+}
+
+#[cfg(windows)]
+fn show_cli_text(text: &str, is_error: bool) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_GENERIC_WRITE, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, WriteConsoleW, ATTACH_PARENT_PROCESS,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    };
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let message = wide(&format!("{text}\r\n"));
+    // SAFETY: 參數都是有效的 NUL 結尾 UTF-16 字串或常數；handle 用完即關。
+    let wrote = unsafe {
+        if AttachConsole(ATTACH_PARENT_PROCESS) != 0 {
+            let conout = wide("CONOUT$");
+            let handle = CreateFileW(
+                conout.as_ptr(),
+                FILE_GENERIC_WRITE,
+                FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            if handle != INVALID_HANDLE_VALUE {
+                let mut written = 0u32;
+                let ok = WriteConsoleW(
+                    handle,
+                    message.as_ptr().cast(),
+                    (message.len() - 1) as u32,
+                    &mut written,
+                    std::ptr::null(),
+                );
+                CloseHandle(handle);
+                ok != 0
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if !wrote {
+        let caption = wide("HachiType 設定");
+        let icon = if is_error {
+            MB_ICONERROR
+        } else {
+            MB_ICONINFORMATION
+        };
+        // SAFETY: message／caption 是 NUL 結尾 UTF-16；hwnd 為 null 合法。
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                caption.as_ptr(),
+                MB_OK | icon,
+            );
+        }
     }
 }
 

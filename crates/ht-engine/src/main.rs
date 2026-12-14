@@ -14,7 +14,7 @@
 //! Windows 正式啟動與 autostart 都要用 `--supervise`，且**不帶** `--socket`：
 //! 直接伺服模式沒給 `--socket` 會走 stdio，完全不開 pipe；監督模式的
 //! `run_supervisor()` → `default_supervisor_socket()` 才會呼叫
-//! `ht_transport::resolve_pipe_name()`，從 SID 尾段推出 `hachitype-<rid>`，與
+//! `ht_transport::resolve_pipe_name()`，從完整 SID＋session 推出 `hachitype-<SID>-s<session>`，與
 //! `ht-tsf` 一致。顯式 `--socket` 會跳過 SID 推導；要手動指定，必須同時把
 //! `HT_IME_PIPE` 或 `HKCU\Software\hachitype\EnginePipe` 設成同一個值，讓兩端一致。
 //!
@@ -424,12 +424,26 @@ impl Options {
 /// 已發行的預設實例名。非預設值才會改鎖名與 log 檔名。
 const DEFAULT_INSTANCE: &str = "main";
 
-/// 監督者的鎖名；預設實例保持已發行值，其他實例加後綴。
+/// 監督者的鎖名：實例名＋session（ST-15／ST-17）。
+///
+/// pipe 名稱已含 session，每個 session 需要自己的監督者與引擎；鎖名
+/// 若仍是帳號範圍，第二個 session 的監督者會被第一個擋下、TIP 連到
+/// 沒有引擎的 pipe。取不到 session（非 Windows）時不加後綴。
+/// 舊版（無 session 後綴）的監督者由 `supervise::run` 的 legacy
+/// 接手路徑停止，升級不會留下孤兒。
 fn supervisor_lock_name(instance: &str) -> String {
-    if instance == DEFAULT_INSTANCE {
+    supervisor_lock_name_for(instance, ht_transport::current_session_id())
+}
+
+fn supervisor_lock_name_for(instance: &str, session_id: Option<u32>) -> String {
+    let base = if instance == DEFAULT_INSTANCE {
         SUPERVISOR_MUTEX_NAME.to_string()
     } else {
         format!("{SUPERVISOR_MUTEX_NAME}-{instance}")
+    };
+    match session_id {
+        Some(session) => format!("{base}-s{session}"),
+        None => base,
     }
 }
 
@@ -1196,8 +1210,16 @@ mod tests {
             "supervisor-custom-instance.log"
         );
         assert_eq!(
-            supervisor_lock_name(&options.instance),
+            supervisor_lock_name_for(&options.instance, None),
             format!("{SUPERVISOR_MUTEX_NAME}-custom-instance")
+        );
+        assert_eq!(
+            supervisor_lock_name_for(&options.instance, Some(2)),
+            format!("{SUPERVISOR_MUTEX_NAME}-custom-instance-s2")
+        );
+        assert_eq!(
+            supervisor_lock_name_for(DEFAULT_INSTANCE, Some(1)),
+            format!("{SUPERVISOR_MUTEX_NAME}-s1")
         );
     }
 

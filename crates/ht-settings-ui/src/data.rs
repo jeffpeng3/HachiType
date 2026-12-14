@@ -5,10 +5,10 @@
 //! tokenizer 的探測順序與 `ht-engine::resolve_ja_neural` 一致：環境變數、
 //! 資料 manifest、GGUF 同目錄、隨附候選。
 //!
-//! 已移除的角色不在此探測：`ja-punct` 與舊的
-//! `models/ja-tokenizer/public_core_ja.model` 已不再載入、不隨 MSI 散布。
-//! 把它們當成「缺少」會誤導使用者，因此 UI 完全不列出。Jinen 的 tokenizer
-//! 走 `tokenizer.json`，隨 MSI 散布。
+//! 資料頁列出 [`CATALOG`] 的全部角色（目前 7 個），逐角色顯示候選路徑與
+//! 是否存在。已移除的角色不在 catalog 裡（`ja-punct` 與舊的
+//! `models/ja-tokenizer/public_core_ja.model` 已不再載入、不隨 MSI 散布），
+//! 因此不會被誤報成「缺少」。Jinen 的 tokenizer 走 `tokenizer.json`。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,18 +31,101 @@ pub struct DataStatus {
     pub zh_manifest: Option<String>,
     /// Jinen 的 tokenizer；與 GGUF 分開隨 MSI 散布，可被環境變數或 manifest 覆寫。
     pub jinen_tokenizer: Option<PathBuf>,
+    /// catalog 全部角色的狀態，依 catalog 首次出現的順序。
+    pub roles: Vec<RoleStatus>,
+}
+
+/// 一個資料角色在資料根目錄下的狀態。
+pub struct RoleStatus {
+    /// 角色。
+    pub role: DataRole,
+    /// 顯示名稱。
+    pub label: &'static str,
+    /// catalog 列出的候選相對路徑（權威順序）。
+    pub candidates: Vec<&'static str>,
+    /// 實際存在的檔案（絕對路徑）。
+    pub present: Vec<PathBuf>,
+    /// 是否隨安裝包散布（catalog 任一檔案 shipped 即為 true）。
+    pub shipped: bool,
+}
+
+impl RoleStatus {
+    /// 全部候選檔都存在。
+    pub fn complete(&self) -> bool {
+        self.present.len() >= self.candidates.len()
+    }
+}
+
+/// 角色的顯示名稱。
+fn role_label(role: DataRole) -> &'static str {
+    match role {
+        DataRole::JaLexicon => "日文詞典 pack",
+        DataRole::ZhLexicon => "注音詞典",
+        DataRole::ZhLm => "注音語言模型",
+        DataRole::English => "英文詞表",
+        DataRole::JaNeural => "Jinen 神經模型",
+        DataRole::JaTokenizer => "Jinen tokenizer",
+        DataRole::ZhSelect => "注音選字模型",
+    }
+}
+
+/// 依 catalog 推導全部角色的狀態；`ja_tokenizer` 另外認環境變數／manifest
+/// 解析出的實際路徑（與引擎一致），不只看 catalog 候選。
+fn role_statuses(root: &Path, jinen_tokenizer: &Option<PathBuf>) -> Vec<RoleStatus> {
+    let mut roles: Vec<RoleStatus> = Vec::new();
+    for spec in CATALOG {
+        let index = match roles.iter().position(|status| status.role == spec.role) {
+            Some(index) => index,
+            None => {
+                roles.push(RoleStatus {
+                    role: spec.role,
+                    label: role_label(spec.role),
+                    candidates: Vec::new(),
+                    present: Vec::new(),
+                    shipped: false,
+                });
+                roles.len() - 1
+            }
+        };
+        let status = &mut roles[index];
+        status.shipped = status.shipped || spec.shipped;
+        for candidate in spec.candidates {
+            if !status.candidates.contains(candidate) {
+                status.candidates.push(candidate);
+            }
+            if let Some(path) = existing(root, candidate) {
+                if !status.present.contains(&path) {
+                    status.present.push(path);
+                }
+            }
+        }
+    }
+    if let Some(tokenizer) = jinen_tokenizer {
+        if let Some(status) = roles
+            .iter_mut()
+            .find(|status| status.role == DataRole::JaTokenizer)
+        {
+            if !status.present.contains(tokenizer) {
+                status.present.push(tokenizer.clone());
+            }
+        }
+    }
+    roles
 }
 
 impl DataStatus {
     /// 檢查資料根目錄；缺少的檔案只在欄位留 `None`。
     pub fn probe(root: &Path, settings_path: &Path, settings_state: FileState) -> Self {
+        let jinen_tokenizer = jinen_tokenizer(root, gguf_path(root));
+        let roles = role_statuses(root, &jinen_tokenizer);
         Self {
             root: root.to_path_buf(),
             settings_path: settings_path.to_path_buf(),
             settings_state,
             model_manifest: model_manifest(root),
             zh_manifest: zh_manifest(root),
-            jinen_tokenizer: jinen_tokenizer(root, gguf_path(root)),
+            jinen_tokenizer,
+            roles,
         }
     }
 }
@@ -179,6 +262,38 @@ mod tests {
         assert!(status.jinen_tokenizer.is_none());
         assert!(status.model_manifest.is_none());
         assert_eq!(status.settings_state, FileState::Missing);
+    }
+
+    #[test]
+    fn test_probe_lists_all_catalog_roles() {
+        let dir = TempDir::new("roles");
+        let status = DataStatus::probe(&dir.0, &dir.0.join("settings.json"), FileState::Missing);
+        let ids: Vec<&str> = status.roles.iter().map(|role| role.role.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "ja_lexicon",
+                "zh_lexicon",
+                "zh_lm",
+                "english",
+                "ja_neural",
+                "ja_tokenizer",
+                "zh_select"
+            ],
+            "資料頁必須列全部 7 個角色"
+        );
+        for role in &status.roles {
+            assert!(!role.candidates.is_empty(), "{} 要有候選路徑", role.label);
+            assert!(role.present.is_empty(), "空目錄不該有檔案：{}", role.label);
+            assert!(!role.complete(), "空目錄不該完整：{}", role.label);
+        }
+        // 放一個角色的檔案，該角色就完整、其他仍缺少。
+        fs::create_dir_all(dir.0.join("packs")).expect("建立 packs 目錄");
+        fs::write(dir.0.join("packs/ja-lexicon-mozc-v2.pack"), b"pack").expect("寫入 pack");
+        let status = DataStatus::probe(&dir.0, &dir.0.join("settings.json"), FileState::Ok);
+        let ja = &status.roles[0];
+        assert!(ja.complete(), "日文 pack 存在時角色應完整");
+        assert_eq!(ja.present.len(), 1);
     }
 
     #[test]

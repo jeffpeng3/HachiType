@@ -1,4 +1,4 @@
-//! Mozc OSS 詞典匯入與 0CJADIC pack v2 產生器。
+//! Mozc OSS 詞典匯入與 HTJADIC pack v2 產生器。
 //!
 //! 輸入是 Mozc `dictionary_oss` 目錄的十份 `dictionaryNN.txt`、`id.def`
 //! 與 `connection_single_column.txt`；輸出是

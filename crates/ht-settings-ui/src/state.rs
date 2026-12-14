@@ -79,6 +79,51 @@ pub struct SettingsView {
     pub recording_seen_seq: u64,
     /// 資料根目錄的檢查結果。
     pub data: DataStatus,
+    /// 上次寫入狀態檔的視窗尺寸（整數像素）；避免每次 render 都寫檔。
+    pub last_window_size: Option<(u32, u32)>,
+}
+
+/// 視窗尺寸狀態檔：放在設定檔同目錄，不進 settings.json 本體。
+pub fn window_state_path(settings_path: &Path) -> PathBuf {
+    settings_path
+        .parent()
+        .map(|dir| dir.join("settings-ui-window.json"))
+        .unwrap_or_else(|| PathBuf::from("settings-ui-window.json"))
+}
+
+/// 預設視窗尺寸。
+pub const DEFAULT_WINDOW_SIZE: (f32, f32) = (1080., 720.);
+
+/// 把尺寸夾在合理範圍，避免狀態檔寫壞時開出看不見的視窗。
+pub fn clamp_window_size(width: f32, height: f32) -> (f32, f32) {
+    (width.clamp(640., 3840.), height.clamp(480., 2160.))
+}
+
+/// 解析狀態檔內容（`{"width":1080,"height":720}`）；壞內容回預設。
+pub fn parse_window_size(text: &str) -> (f32, f32) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return DEFAULT_WINDOW_SIZE;
+    };
+    let width = value.get("width").and_then(serde_json::Value::as_f64);
+    let height = value.get("height").and_then(serde_json::Value::as_f64);
+    match (width, height) {
+        (Some(width), Some(height)) => clamp_window_size(width as f32, height as f32),
+        _ => DEFAULT_WINDOW_SIZE,
+    }
+}
+
+/// 讀上次的視窗尺寸；檔案缺席或損壞時回預設。
+pub fn load_window_size(settings_path: &Path) -> (f32, f32) {
+    std::fs::read_to_string(window_state_path(settings_path))
+        .map(|text| parse_window_size(&text))
+        .unwrap_or(DEFAULT_WINDOW_SIZE)
+}
+
+/// 寫入視窗尺寸；失敗只忽略（尺寸記憶不該擋設定程式）。
+pub fn save_window_size(settings_path: &Path, width: f32, height: f32) {
+    let (width, height) = clamp_window_size(width, height);
+    let text = format!("{{\"width\":{width:.0},\"height\":{height:.0}}}\n");
+    let _ = std::fs::write(window_state_path(settings_path), text);
 }
 
 /// 由執行平台決定 `goos`。
@@ -159,7 +204,19 @@ impl SettingsView {
             render_seq: 0,
             recording_seen_seq: 0,
             data,
+            last_window_size: None,
         }
+    }
+
+    /// 記錄目前視窗尺寸；整數像素沒變就不寫檔。
+    pub fn note_window_size(&mut self, width: f32, height: f32) {
+        let (width, height) = clamp_window_size(width, height);
+        let size = (width.round() as u32, height.round() as u32);
+        if self.last_window_size == Some(size) {
+            return;
+        }
+        self.last_window_size = Some(size);
+        save_window_size(&self.settings_path, width, height);
     }
 
     /// 現在能不能寫入設定檔。
@@ -328,6 +385,23 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn window_size_parse_clamp_and_round_trip() {
+        assert_eq!(
+            parse_window_size(r#"{"width":1280,"height":800}"#),
+            (1280., 800.)
+        );
+        assert_eq!(parse_window_size("不是 JSON"), DEFAULT_WINDOW_SIZE);
+        assert_eq!(parse_window_size("{}"), DEFAULT_WINDOW_SIZE);
+        assert_eq!(clamp_window_size(10., 99999.), (640., 2160.));
+        let dir = TempDir::new("window");
+        let settings = dir.0.join("settings.json");
+        assert_eq!(load_window_size(&settings), DEFAULT_WINDOW_SIZE);
+        save_window_size(&settings, 1280., 800.);
+        assert_eq!(load_window_size(&settings), (1280., 800.));
+        assert!(window_state_path(&settings).ends_with("settings-ui-window.json"));
+    }
 
     struct TempDir(PathBuf);
 

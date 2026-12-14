@@ -71,7 +71,9 @@ fn test_bool_settings_defaults_and_persist() {
     let mut settings = Settings::default();
     for (key, default, other) in cases {
         assert_eq!(settings.value(key).as_deref(), Some(default), "{key} 預設");
-        settings.set(key, other, "linux").expect(key);
+        settings
+            .set(key, other, "linux")
+            .unwrap_or_else(|err| panic!("設定 {key}={other} 應成功：{err}"));
     }
     let path = dir.join("settings.json");
     save(&path, &settings).expect("存檔");
@@ -99,7 +101,9 @@ fn test_choice_settings_defaults_and_persist() {
     let mut settings = Settings::default();
     for (key, default, other) in cases {
         assert_eq!(settings.value(key).as_deref(), Some(default), "{key} 預設");
-        settings.set(key, other, "linux").expect(key);
+        settings
+            .set(key, other, "linux")
+            .unwrap_or_else(|err| panic!("設定 {key}={other} 應成功：{err}"));
     }
     let path = dir.join("settings.json");
     save(&path, &settings).expect("存檔");
@@ -148,8 +152,9 @@ fn test_all_symbols_halfwidth_persists_and_stays_compatible() {
         assert!(error.is_none(), "{error:?}");
         settings
             .set("shift-symbol-halfwidth", value, "linux")
-            .expect(value);
-        save(&path, &settings).expect(value);
+            .unwrap_or_else(|err| panic!("設定 shift-symbol-halfwidth={value} 應成功：{err}"));
+        save(&path, &settings)
+            .unwrap_or_else(|err| panic!("shift-symbol-halfwidth={value} 存檔應成功：{err}"));
         let (back, error) = load(&path, "linux");
         assert!(error.is_none(), "{value}: {error:?}");
         assert_eq!(
@@ -192,7 +197,9 @@ fn test_all_symbols_halfwidth_fixes_ctrl_punctuation() {
         ("ctrl-punctuation", "off"),
         ("shift-symbol-halfwidth", "all"),
     ] {
-        settings.set(key, value, "linux").expect(key);
+        settings
+            .set(key, value, "linux")
+            .unwrap_or_else(|err| panic!("設定 {key}={value} 應成功：{err}"));
     }
     assert!(settings.effective_ctrl_punctuation());
     assert!(!settings.ctrl_punctuation);
@@ -208,7 +215,7 @@ fn test_symbol_width_not_locked_by_profiles() {
         let mut settings = crate::profiles::fresh_settings("linux");
         settings
             .profile_action(ProfileAction::Select, id, "", "linux")
-            .expect(id);
+            .unwrap_or_else(|err| panic!("選用風格 {id} 應成功：{err}"));
         settings
             .set("shift-symbol-halfwidth", "all", "linux")
             .unwrap_or_else(|err| panic!("{id} 應可選所有符號鍵打半形：{err}"));
@@ -253,8 +260,10 @@ fn test_left_shift_defaults_follow_platform_and_persists() {
     for value in ["on", "off", "on"] {
         let (mut settings, error) = load(&path, "linux");
         assert!(error.is_none(), "{error:?}");
-        settings.set("left-shift", value, "linux").expect(value);
-        save(&path, &settings).expect(value);
+        settings
+            .set("left-shift", value, "linux")
+            .unwrap_or_else(|err| panic!("設定 left-shift={value} 應成功：{err}"));
+        save(&path, &settings).unwrap_or_else(|err| panic!("left-shift={value} 存檔應成功：{err}"));
         let (back, error) = load(&path, "linux");
         assert!(error.is_none(), "{value}: {error:?}");
         assert_eq!(back.left_shift, value == "on", "{value}");
@@ -509,7 +518,9 @@ fn test_ja_settings_round_trip() {
         ("ja-live-conversion", "on"),
         ("ja-learning", "off"),
     ] {
-        settings.set(key, value, "linux").expect(key);
+        settings
+            .set(key, value, "linux")
+            .unwrap_or_else(|err| panic!("設定 {key}={value} 應成功：{err}"));
     }
     assert!(settings.japanese());
     assert!(settings.ja_live_conversion);

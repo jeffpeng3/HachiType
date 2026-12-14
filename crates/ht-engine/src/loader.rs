@@ -52,6 +52,73 @@ pub const JA_NEURAL_MAX_NEW_TOKENS: usize = ht_ja::candle::jinen::DEFAULT_MAX_NE
 /// 關閉引擎預設神經轉換的環境變數；值為 `off` 時完全不載入模型。
 pub const JA_NEURAL_ENV: &str = "HT_JINEN";
 
+/// 明確跳過資料完整性驗證的逃生口（dev 用）：值為 `1`／`true` 時，
+/// 缺根 manifest、env override 無法對 manifest 驗 hash、JA pack 缺
+/// sibling manifest 都只警告不擋。出貨環境不該設定；每次放行都記 warn。
+pub const ALLOW_UNVERIFIED_ENV: &str = "HT_ALLOW_UNVERIFIED_DATA";
+
+/// 是否設定了 [`ALLOW_UNVERIFIED_ENV`] 逃生口。
+pub fn allow_unverified_data() -> bool {
+    std::env::var(ALLOW_UNVERIFIED_ENV)
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// env override 的檔案必須對根 manifest 同 role 的記錄驗 SHA-256；
+/// manifest 缺席／沒有該 role／hash 不符都拒絕（逃生口除外，只警告）。
+fn verify_env_override(
+    root: &Path,
+    role: DataRole,
+    path: &Path,
+    env_name: &str,
+) -> Result<(), LoadError> {
+    if allow_unverified_data() {
+        log::warn!(
+            "{env_name} 指向 {}，因 {ALLOW_UNVERIFIED_ENV} 跳過 manifest hash 驗證",
+            path.display()
+        );
+        return Ok(());
+    }
+    let manifest = DataManifest::load(root.join(MANIFEST_FILE)).map_err(|err| {
+        LoadError::new(format!(
+            "{env_name} 指向 {}，但根 manifest 無法讀取（{err}）；無法驗證就拒絕，dev 可設 {ALLOW_UNVERIFIED_ENV}=1",
+            path.display()
+        ))
+    })?;
+    // 同 role 可能有多筆（manifest.json 等中繼檔）；挑檔名相同的一筆，
+    // 沒有同名就用第一筆 shipped 記錄當期望 hash。
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    let entry = manifest
+        .files
+        .iter()
+        .filter(|f| f.role == role && f.shipped)
+        .find(|f| {
+            Path::new(&f.path)
+                .file_name()
+                .map(|n| n.to_string_lossy() == file_name.as_deref().unwrap_or(""))
+                .unwrap_or(false)
+        })
+        .or_else(|| manifest.files.iter().find(|f| f.role == role && f.shipped))
+        .ok_or_else(|| {
+            LoadError::new(format!(
+                "{env_name} 指向 {}，但根 manifest 沒有 {} 的 shipped 記錄；dev 可設 {ALLOW_UNVERIFIED_ENV}=1",
+                path.display(),
+                role.as_str()
+            ))
+        })?;
+    let (_, actual) =
+        ht_data::manifest::sha256_file(path).map_err(|err| LoadError::read(path, err))?;
+    if actual != entry.sha256 {
+        return Err(LoadError::new(format!(
+            "{env_name} 指向的 {} SHA-256 與 manifest {} 記錄不符（預期 {}，實際 {actual}）；dev 可設 {ALLOW_UNVERIFIED_ENV}=1",
+            path.display(),
+            entry.path,
+            entry.sha256
+        )));
+    }
+    Ok(())
+}
+
 /// Jinen 推論的執行緒數。
 ///
 /// 這個值不只調 rayon 的 global pool：candle 的量化矩陣乘法（aarch64 的
@@ -101,8 +168,40 @@ pub fn load_zh_resources_with_lm(
     data_dir: &Path,
     lm_path: &Path,
 ) -> Result<ZhResources, LoadError> {
-    let lm = ZhLm::open(lm_path).map_err(|err| LoadError::read(lm_path, err))?;
+    let lm = open_lm_verified(lm_path)?;
     load_zh_tsv_resources(data_dir, Some(lm))
+}
+
+/// LM 一律走 `open_verified`：同目錄 `manifest.json` 必須有 `lm.bin`
+/// 的 size／SHA-256 記錄。manifest 缺席或沒有記錄就拒絕（逃生口除外）。
+fn open_lm_verified(lm_path: &Path) -> Result<ZhLm, LoadError> {
+    let dir = lm_path.parent().unwrap_or_else(|| Path::new("."));
+    let manifest_path = dir.join(MANIFEST_FILE);
+    if !manifest_path.is_file() {
+        if allow_unverified_data() {
+            log::warn!(
+                "LM {} 旁邊沒有 manifest，因 {ALLOW_UNVERIFIED_ENV} 跳過 hash 驗證",
+                lm_path.display()
+            );
+            return ZhLm::open(lm_path).map_err(|err| LoadError::read(lm_path, err));
+        }
+        return Err(LoadError::new(format!(
+            "LM {} 旁邊缺少 {}，無法驗證就拒絕載入；dev 可設 {ALLOW_UNVERIFIED_ENV}=1",
+            lm_path.display(),
+            manifest_path.display()
+        )));
+    }
+    let manifest = ht_data::zh::Manifest::load(dir).map_err(|err| LoadError::read(dir, err))?;
+    let info = manifest.file("lm.bin").ok_or_else(|| {
+        LoadError::new(format!(
+            "{} 缺少 lm.bin 的記錄，無法驗證 {}",
+            manifest_path.display(),
+            lm_path.display()
+        ))
+    })?;
+    let lm = ht_data::zh::Lm::open_verified(lm_path, info)
+        .map_err(|err| LoadError::read(lm_path, err))?;
+    Ok(ZhLm::from_lm(lm))
 }
 
 fn load_zh_tsv_resources(data_dir: &Path, bigram: Option<ZhLm>) -> Result<ZhResources, LoadError> {
@@ -173,11 +272,11 @@ pub fn load_zh_bin_resources_with_lm(
     lm_path: Option<&Path>,
 ) -> Result<ZhResources, LoadError> {
     let lm = match lm_path {
-        Some(path) => Some(ZhLm::open(path).map_err(|err| LoadError::read(path, err))?),
+        Some(path) => Some(open_lm_verified(path)?),
         None => {
             let path = data_dir.join("lm.bin");
             if path.is_file() {
-                Some(ZhLm::open(&path).map_err(|err| LoadError::read(&path, err))?)
+                Some(open_lm_verified(&path)?)
             } else {
                 None
             }
@@ -437,9 +536,42 @@ pub fn load_ja_decoder_with_pack(root: &Path, pack: Option<&Path>) -> Result<JaD
     }
 }
 
+/// JA pack 啟動驗證：sibling `<stem>.manifest.json` 必須存在且與 pack
+/// 的 counts／bytes／整檔與 payload SHA-256 配對。缺 manifest 就拒絕
+/// （逃生口除外，只警告）——出貨 catalog 已收錄這份 manifest。
+fn verify_ja_pack_manifest(pack: &Path, lex: &JaLexicon) -> Result<(), LoadError> {
+    let stem = pack
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let manifest_path = pack.with_file_name(format!("{stem}.manifest.json"));
+    if !manifest_path.is_file() {
+        if allow_unverified_data() {
+            log::warn!(
+                "JA pack {} 旁邊沒有 {}，因 {ALLOW_UNVERIFIED_ENV} 跳過 manifest 驗證",
+                pack.display(),
+                manifest_path.display()
+            );
+            return Ok(());
+        }
+        return Err(LoadError::new(format!(
+            "JA pack {} 旁邊缺少 {}，無法驗證就拒絕載入；dev 可設 {ALLOW_UNVERIFIED_ENV}=1",
+            pack.display(),
+            manifest_path.display()
+        )));
+    }
+    let manifest = ht_data::ja::Manifest::load(&manifest_path)
+        .map_err(|err| LoadError::read(&manifest_path, err))?;
+    manifest
+        .verify(lex.pack())
+        .map_err(|err| LoadError::read(&manifest_path, err))?;
+    Ok(())
+}
+
 /// 開啟 pack，並依 pack 能力接上 context 矩陣或詞性成本。
 fn open_pack_decoder(pack: &Path, connection: &Path) -> Result<JaDecoder, LoadError> {
     let lex = JaLexicon::open(pack).map_err(|err| LoadError::read(pack, err))?;
+    verify_ja_pack_manifest(pack, &lex)?;
     let context = lex.connection_cost();
     let has_matrix = context.has_matrix();
     let decoder =
@@ -478,7 +610,11 @@ pub fn load_curated_decoder(words: &Path, connection: &Path) -> Result<JaDecoder
 /// 找不到時回傳帶所有候選路徑的錯誤，呼叫端據此降級成統計轉換。
 pub fn resolve_ja_neural(root: &Path) -> Result<(PathBuf, PathBuf), LoadError> {
     let gguf = if let Some(value) = std::env::var_os(JA_NEURAL_GGUF_ENV) {
-        PathBuf::from(value)
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            verify_env_override(root, DataRole::JaNeural, &path, JA_NEURAL_GGUF_ENV)?;
+        }
+        path
     } else {
         manifest_file(root, DataRole::JaNeural)
             .filter(|path| path.is_file())
@@ -492,6 +628,14 @@ pub fn resolve_ja_neural(root: &Path) -> Result<(PathBuf, PathBuf), LoadError> {
     }
     if let Some(value) = std::env::var_os(JA_NEURAL_TOKENIZER_ENV) {
         let tokenizer = PathBuf::from(value);
+        if tokenizer.is_file() {
+            verify_env_override(
+                root,
+                DataRole::JaTokenizer,
+                &tokenizer,
+                JA_NEURAL_TOKENIZER_ENV,
+            )?;
+        }
         if !tokenizer.is_file() {
             return Err(LoadError(format!(
                 "找不到 Jinen tokenizer：{}",
@@ -678,7 +822,7 @@ impl EngineData {
 
     /// 在開始接受連線前把第一次輸入會用到的路徑先跑一遍。
     ///
-    /// 冷啟動的第一鍵慢在三件事：第一次解碼、第一次 zh-select 推論、mmap
+    /// 冷啟動的第一鍵慢在三件事：第一次解碼、第一次 zh-select 推論、資料影像
     /// 分頁。這裡依序量測並預熱：
     ///
     /// 1. 暫時移除 select 模型，用 `ㄨㄛˇ ㄞˋ ㄋㄧˇ ㄨㄛˇ` 跑一次完整注音解碼。
@@ -774,7 +918,7 @@ pub struct PrewarmStats {
     pub decode: Duration,
     /// 第一次 select 模型推論。
     pub select: Duration,
-    /// 走訪詞典與 `lm.bin` mmap 分頁。
+    /// 走訪詞典與 `lm.bin` 記憶體影像分頁。
     pub lexicon: Duration,
     /// 接上 select 後跑一次完整路徑（解碼＋nbest＋重排）。
     pub pipeline: Duration,
@@ -824,17 +968,39 @@ pub enum EngineDataError {
     ManifestFiles(String),
 }
 
-/// 啟動時的 manifest 檢查：只讀 manifest、比對存在與大小。
+/// 啟動時的 manifest 檢查：讀 manifest、逐檔比對存在、大小與 SHA-256
+/// （[`VerifyLevel::Startup`] 現在也算 hash，同大小替換要擋）。
 ///
-/// 沒有 `manifest.json` 只警告；manifest 格式錯誤、隨附檔缺少或大小不符
-/// 則拒絕啟動。下載項（`shipped: false`）與 Jinen tokenizer（`ja_tokenizer`）
-/// 缺席只警告：相關功能自然降級，不擋啟動。
+/// 出貨版面（已有隨附檔）卻沒有 `manifest.json` 一律拒絕啟動，dev 可設
+/// [`ALLOW_UNVERIFIED_ENV`]=1 跳過並警告；空目錄（還沒有任何隨附檔）
+/// 維持警告，讓後面的缺詞典錯誤指出真正缺的檔。manifest 格式錯誤、
+/// 隨附檔缺少或大小／hash 不符則拒絕啟動。下載項（`shipped: false`）
+/// 與 Jinen tokenizer（`ja_tokenizer`）缺席只警告：相關功能自然降級。
 fn check_data_manifest(root: &Path) -> Result<(), EngineDataError> {
     let path = root.join(MANIFEST_FILE);
     if !path.is_file() {
+        let shipped_layout = [
+            "build-zh/lexicon.bin",
+            "packs/ja-lexicon-mozc-v2.pack",
+            "build-zh-bigram/lm.bin",
+        ]
+        .iter()
+        .any(|rel| root.join(rel).is_file());
+        if shipped_layout && !allow_unverified_data() {
+            return Err(EngineDataError::ManifestFiles(format!(
+                "資料目錄 {} 有出貨檔案但缺少 {}，拒絕啟動；可用 ht-cli data manifest 產生，dev 可設 {ALLOW_UNVERIFIED_ENV}=1 跳過",
+                root.display(),
+                path.display()
+            )));
+        }
         log::warn!(
-            "找不到資料 manifest {}，跳過完整性檢查；可用 ht-cli data manifest 產生",
-            path.display()
+            "找不到資料 manifest {}，跳過完整性檢查{}；可用 ht-cli data manifest 產生",
+            path.display(),
+            if shipped_layout {
+                "（因 HT_ALLOW_UNVERIFIED_DATA 放行）"
+            } else {
+                ""
+            }
         );
         return Ok(());
     }
@@ -902,8 +1068,8 @@ pub fn load_engine_data(root: &Path) -> Result<EngineData, EngineDataError> {
     if !root.is_dir() {
         return Err(EngineDataError::MissingRoot(root.to_path_buf()));
     }
-    // 只驗路徑存在與大小；SHA-256 留給 `ht-cli data verify`，避免每次啟動
-    // 重算上百 MB。沒有 manifest 時只警告，讓舊資料根目錄仍可啟動。
+    // 逐檔驗存在、大小與 SHA-256（同大小替換也要擋）；出貨版面缺
+    // manifest 拒絕啟動，dev 逃生口見 ALLOW_UNVERIFIED_ENV。
     check_data_manifest(root)?;
     let zh_dir = root.join(ZH_DIR);
     let lexicon_bin = zh_dir.join("lexicon.bin");
@@ -931,10 +1097,33 @@ pub fn load_engine_data(root: &Path) -> Result<EngineData, EngineDataError> {
     let models = ja_models_dir(root);
     let decoder = load_ja_decoder_with_pack(root, Some(&pack))?;
     if models.is_dir() {
-        // 選字模型在啟動時安裝；缺檔或 ONNX 不可用只警告一次，維持統計排序。
-        match install_select_model(&models) {
-            Ok(()) => log::info!("已安裝 zh-select 模型：{}", models.display()),
-            Err(err) => log::warn!("zh-select 不可用，維持統計排序：{err}"),
+        // HT_MODELS／HT_JA_MODELS／HT_ZH_SELECT_WEIGHTS 指向出貨目錄外時，
+        // 先對根 manifest 驗 zh-select GGUF 的 hash；不符就停用選字模型
+        // （降級統計排序），不靜默載入未驗證權重。逃生口除外。
+        let models_overridden = models != root.join("models");
+        let weights_env = std::env::var_os("HT_ZH_SELECT_WEIGHTS")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let override_check = if models_overridden {
+            verify_env_override(
+                root,
+                DataRole::ZhSelect,
+                &models.join("zh-select/model.q8_0.gguf"),
+                "HT_MODELS/HT_JA_MODELS",
+            )
+        } else if let Some(weights) = &weights_env {
+            verify_env_override(root, DataRole::ZhSelect, weights, "HT_ZH_SELECT_WEIGHTS")
+        } else {
+            Ok(())
+        };
+        if let Err(err) = override_check {
+            log::warn!("zh-select env override 未通過 manifest 驗證，停用：{err}");
+        } else {
+            // 選字模型在啟動時安裝；缺檔或 ONNX 不可用只警告一次，維持統計排序。
+            match install_select_model(&models) {
+                Ok(()) => log::info!("已安裝 zh-select 模型：{}", models.display()),
+                Err(err) => log::warn!("zh-select 不可用，維持統計排序：{err}"),
+            }
         }
     } else {
         log::warn!("找不到模型目錄 {}，zh-select 停用", models.display());
@@ -1204,7 +1393,8 @@ mod tests {
             .map(|(role, path)| ht_data::manifest::DataFile {
                 path: (*path).to_string(),
                 bytes: 1,
-                sha256: "0".repeat(64),
+                sha256: "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+                    .to_string(), // sha256("x")，Startup 現在也驗 hash
                 role: *role,
                 license: vec!["L-21".to_string()],
                 shipped: true,

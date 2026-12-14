@@ -1,4 +1,5 @@
-//! Headless GPUI 驗證：快捷鍵欄位的 accessibility 值與說明文字。
+//! Headless GPUI 驗證：快捷鍵欄位、頁首、一般設定項與資料頁角色列的
+//! accessibility 值與說明文字。
 
 use std::fs;
 use std::path::PathBuf;
@@ -51,10 +52,19 @@ fn open_view(
     cx: &mut TestAppContext,
     view: SettingsView,
 ) -> (AnyWindowHandle, Entity<SettingsView>) {
+    open_view_sized(cx, view, 1080., 720.)
+}
+
+fn open_view_sized(
+    cx: &mut TestAppContext,
+    view: SettingsView,
+    width: f32,
+    height: f32,
+) -> (AnyWindowHandle, Entity<SettingsView>) {
     let (handle, content) = cx.update(|cx| {
         let bounds = Bounds {
             origin: point(px(0.), px(0.)),
-            size: size(px(1080.), px(720.)),
+            size: size(px(width), px(height)),
         };
         let (window, content) = gpui_kit::open_window(
             WindowOptions {
@@ -481,4 +491,93 @@ fn invalid_chord_error_is_next_to_field_and_reset_restores_default(cx: &mut Test
 
     let value = cx.update(|cx| view.read(cx).value("keybind-symbol-menu"));
     assert_eq!(value, "ctrl+alt+;");
+}
+
+#[gpui_kit::test]
+fn header_shows_title_path_and_no_restart_button(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("header");
+    let (handle, _) = open_settings(cx, &dir);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("title").value(), Some("HachiType 設定"));
+        let path = window
+            .find("settings-path")
+            .value()
+            .unwrap_or_default()
+            .to_string();
+        assert!(path.starts_with("設定檔："), "{path}");
+        assert!(path.contains("settings.json"), "{path}");
+        // disabled 的「重新啟動引擎」按鈕已移除，不該再出現在 a11y 樹。
+        assert!(window.try_find("restart-engine").is_none());
+        assert!(window.try_find("restart-hint").is_none());
+    })
+    .expect("更新視窗");
+}
+
+#[gpui_kit::test]
+fn general_switch_and_dropdown_are_labelled(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("general");
+    let (handle, _) = open_settings(cx, &dir);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // 注音頁（預設開啟）的開關與下拉要有可辨識的 label。
+        assert_eq!(
+            window.find_by_label("學習").label(),
+            Some("學習"),
+            "注音頁要有「學習」開關"
+        );
+        assert_eq!(
+            window.find_by_label("輸出字形").label(),
+            Some("輸出字形"),
+            "注音頁要有「輸出字形」下拉"
+        );
+        show_input_page(window, cx);
+        assert_eq!(
+            window.find_by_label("主要語言").label(),
+            Some("主要語言"),
+            "輸入頁要有「主要語言」下拉"
+        );
+        assert_eq!(
+            window.find_by_label("Emoji 選單").label(),
+            Some("Emoji 選單"),
+            "輸入頁要有「Emoji 選單」開關"
+        );
+    })
+    .expect("更新視窗");
+}
+
+#[gpui_kit::test]
+fn data_page_lists_all_roles(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("data-roles");
+    let view = SettingsView::load(&LaunchOptions {
+        data_root: dir.0.clone(),
+        settings_path: dir.settings(),
+    });
+    // 資料頁列全部 7 個角色，視窗開高一點讓整頁都在 a11y 樹裡。
+    let (handle, _) = open_view_sized(cx, view, 1080., 1800.);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("settings-sidebar").click("0-4", cx);
+        window.render_frame(cx);
+        for label in [
+            "日文詞典 pack",
+            "注音詞典",
+            "注音語言模型",
+            "英文詞表",
+            "Jinen 神經模型",
+            "Jinen tokenizer",
+            "注音選字模型",
+        ] {
+            let value = window.find(label).value().unwrap_or_default().to_string();
+            assert!(
+                value.contains("缺少") || value.contains("已安裝") || value.contains("不完整"),
+                "{label} 應顯示存在狀態，實際 {value:?}"
+            );
+        }
+        assert_eq!(window.find("rescan-data").label(), Some("重新檢查"));
+    })
+    .expect("更新視窗");
 }

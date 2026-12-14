@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# 無外部依賴：只剩 panic_hook（PERF-3 刪 InputHost/Clock/Scheduler 後，
+# serde/serde_json/thiserror 一併移除）。
 [dependencies]
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
