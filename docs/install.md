@@ -309,7 +309,7 @@ copyright，符合 MIT 的散布條件。
 | `HKLM\SOFTWARE\Classes\CLSID\{2F6B41D8-9E07-4C3A-B5F1-8D2C6A9E0473}\PipePrefix` | 安裝器（`hachitype.iss` 的 `[Registry]`） | `hachitype`，啟動器用來推導引擎 pipe |
 | `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}` | `ITfInputProcessorProfileMgr::RegisterProfile` | TIP 註冊；兩個架構共用 |
 | `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\LanguageProfile\0x0404\{C4E8D217-...}` | `RegisterProfile` | 顯示名稱「HachiType」 |
-| `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\Category` | `ITfCategoryMgr::RegisterCategory` | 六個分類；含 `{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`（IMMERSIVESUPPORT），MSIX／Store 宿主才載入 TIP |
+| `HKLM\SOFTWARE\Microsoft\CTF\TIP\{2F6B41D8-...}\Category` | `ITfCategoryMgr::RegisterCategory` | 七個分類；含 `{13A016DF-560B-46CD-947A-4C3AF1E0E35D}`（IMMERSIVESUPPORT，MSIX／Store 宿主才載入 TIP）與 `{49D2F9CE-...}`（SECUREMODE，secure desktop／登入畫面） |
 | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\hachitype-engine` | 安裝器（`hachitype.iss` 的 `[Registry]`） | `REG_EXPAND_SZ`，每位使用者登入時各啟動一個引擎 |
 | `HKCU\Software\Microsoft\CTF`、`HKCU\Control Panel\International\User Profile`、`HKCU\Keyboard Layout` | `InstallLayoutOrTip` | 目前使用者的語言與輸入法清單 |
 

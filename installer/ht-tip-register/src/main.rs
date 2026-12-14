@@ -43,7 +43,7 @@ mod platform;
 fn usage() -> &'static str {
     "用法：ht-tip-register <子命令> [參數]\n\
      \n\
-     \x20 machine-register                  註冊 TSF profile 與六個分類（CLSID 由安裝器寫）\n\
+     \x20 machine-register                  註冊 TSF profile 與七個分類（CLSID 由安裝器寫）\n\
      \x20 machine-unregister                反向移除 profile 與分類（CLSID 機碼由安裝器移除）\n\
      \x20 user-install                      把 HachiType 加進目前使用者的語言清單\n\
      \x20 user-uninstall <0|1>              刪除使用者資料；1 表示保留（語言清單不動）\n\
