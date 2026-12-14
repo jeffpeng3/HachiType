@@ -4,6 +4,15 @@
 `[workspace.package] version`；release workflow 會抓 `## <version>` 段落放進
 GitHub Release。較舊的版本留在 git 歷史，`git log -- docs/CHANGELOG.md` 可回溯。
 
+## 0.4.11 - 2026-12-15
+
+### 修正（0.4.10 的 CI 回歸；0.4.10 未發佈，功能與 0.4.11 相同）
+
+- 傳統文字框（沒有 InputScope 屬性的 Edit／RichEdit，例如記事本）的第一鍵被隱私政策誤擋，開頭少一個字（打 `ji3` 只剩 `i3`）；改用視窗原生樣式判定欄位，密碼欄與無法判定者仍封鎖
+- Windows 的 TSF service 測試在 fail-closed 隱私政策下失敗（測試替身沒回報 InputScope）；只改測試替身，政策未改
+- `candidate_golden` 在 CI（沒有本機讀音快取）少了 20 題；沒有讀音檔時改用 fixture 記錄的按鍵與 `sets/daily.txt` 目標句，有讀音檔時行為不變
+- `ht-settings` 一個 POSIX 專屬測試在 Windows 失敗；狀態斷言照平台分岔，共同斷言不變
+
 ## 0.4.10 - 2026-12-15
 
 ### 不相容變更
