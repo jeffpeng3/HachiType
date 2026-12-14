@@ -161,8 +161,8 @@ expected 是前身快照，13 個案例已於 EVAL-2 依現行刻意行為重 bl
 ```text
 <資料根>/
   ht-testdata/      凍結題庫：ja、fuzzy、eval（golden 已進 repo）
-  build-zh/         注音詞典 lexicon.bin（8,791,416 bytes）與 lm.bin
-  build-zh-bigram/  加上新酷音 bigram 的版本（lm.bin 32,879,418 bytes）
+  build-zh/         注音詞典 lexicon.bin（21,789,146 bytes）與 lm.bin
+  build-zh-bigram/  加上新酷音 bigram 的版本（lm.bin 60,423,865 bytes）
   packs/            日文 pack v2 與 manifest
   mozc-3.35.6354/   Mozc OSS dictionary_oss
   opencc/           OpenCC 1.4.2 的 tw2s 字典
