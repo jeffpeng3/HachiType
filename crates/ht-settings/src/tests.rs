@@ -1177,6 +1177,8 @@ fn test_linux_settings_standard_dir_file_states() {
         let mut expected = FileState::Ok;
         match kind {
             "unreadable" => {
+                // 目錄不是檔案：兩平台都讀不到（Unix `EISDIR`、Windows
+                // `ACCESS_DENIED`），所以這條不需要平台分岔。
                 fs::create_dir_all(&path).expect("建立目錄");
                 expected = FileState::Unreadable;
             }
@@ -1199,17 +1201,40 @@ fn test_linux_settings_standard_dir_file_states() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 資料根目錄的位置被一般檔案佔住：讀不到設定檔，存檔也建不了目錄。
+///
+/// 路徑中間是檔案時兩平台的錯誤分類不同：Unix 是 `ENOTDIR`（判成
+/// [`FileState::Unreadable`]），Windows 回報 `ERROR_PATH_NOT_FOUND`（判成
+/// [`FileState::Missing`]）。要鎖的行為兩平台相同：存檔失敗、佔位檔原樣、
+/// 不留 `settings.json`。
 #[test]
 fn test_linux_settings_write_failure_creates_nothing() {
     let dir = tmpdir("linux-write-failure");
     let share = dir.join(".local/share");
     let root = share.join("hachitype");
     fs::create_dir_all(&share).expect("建立目錄");
-    // 資料根目錄的位置被檔案佔住：讀不到設定檔，存檔也建不了目錄。
     write_settings(&root, "blocks mkdir");
     let path = root.join("settings.json");
     let report = read(&path, "linux");
-    assert_eq!(report.state, FileState::Unreadable);
+    assert_eq!(report.path, path);
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            report.state,
+            FileState::Unreadable,
+            "路徑中間是檔案（ENOTDIR）算讀不到"
+        );
+        assert!(report.error.is_some(), "讀不到時要回報錯誤");
+    }
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            report.state,
+            FileState::Missing,
+            "Windows 對同樣的路徑回報找不到"
+        );
+        assert!(report.error.is_none(), "當成缺檔時不報錯");
+    }
     assert!(
         save(&path, &Settings::default()).is_err(),
         "目的被擋住時要失敗"
