@@ -654,10 +654,12 @@ fn unreal_text_store_without_inputscope_composes_privately() {
     );
     assert_eq!(field(Some(&ctx), 1, false), Field::Open);
     let ctx = host(unreal, unreal, Scope::NoProperty, TS_SS_NOHIDDENTEXT, 0);
+    // 沒有 scope 屬性不是不確定：原生／MSAA 判定是自訂欄位，直接以私人方式
+    // 組字，不吃掉第一鍵（吃鍵會讓 `ji3` 只剩 `i3`）。
     assert_eq!(
         field(Some(&ctx), 1, false),
-        Field::Blocked,
-        "無 scope 屬性是不確定，第一鍵擋下"
+        Field::Private,
+        "無 scope 屬性的自訂欄位以私人方式組字，不擋第一鍵"
     );
     assert_eq!(field(Some(&ctx), 1, false), Field::Private);
     unsafe {
@@ -728,6 +730,75 @@ fn missing_inputscope_on_a_native_edit_checks_the_password_style() {
     }
     unsafe {
         let _ = DestroyWindow(edit);
+    }
+}
+
+/// 傳統文字框（記事本類的 `Edit`、CUAS 橋接欄位）沒有 InputScope 屬性：
+/// 那是舊程式，不是不確定，第一鍵必須照常進引擎。
+///
+/// 修正前這裡回 `Blocked`：`ji3` 的第一鍵 `j` 直接進到文件，組字只剩 `i3`
+/// （`ㄛˇ`），install-smoke 檢查 13 的候選窗探針就是這樣看到 EDIT 裡的字面 `j`。
+#[test]
+fn missing_inputscope_property_on_a_plain_edit_is_not_blocked() {
+    let _serial = crate::host_test_lock::serial();
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WS_CHILD};
+    invalidate();
+    init();
+    let edit = window(w!("Edit"), 0);
+    // 一般 EDIT：照常組字，第一鍵不被擋。
+    let ctx = host(edit, edit, Scope::NoProperty, TS_SS_NOHIDDENTEXT, 0);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Open,
+        "沒有 InputScope 屬性的 EDIT 要照常組字，第一鍵不擋"
+    );
+    // 連續兩鍵都是 Open：第一鍵沒有被當成「不確定第一鍵」吃掉。
+    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    assert!(hotkey_allowed(Some(&ctx), 1, false));
+    // 同一個視窗改成密碼樣式：屬性仍然沒有，但原生樣式擋下，每一鍵都擋。
+    unsafe {
+        let style = GetWindowLongW(edit, GWL_STYLE);
+        SetWindowLongW(edit, GWL_STYLE, style | ES_PASSWORD);
+    }
+    let ctx = host(edit, edit, Scope::NoProperty, TS_SS_NOHIDDENTEXT, 0);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "密碼樣式的 EDIT 沒有 InputScope 也要擋"
+    );
+    assert!(!hotkey_allowed(Some(&ctx), 1, false));
+    unsafe {
+        let _ = DestroyWindow(edit);
+    }
+
+    // install-smoke 探針的形狀：EDIT 是自訂 host 的子視窗，context 的 view
+    // 可能是 host 而不是 EDIT；`focused_window` 用 `IsChild` 認得這種情況。
+    let parent = window(w!("UnrealWindow"), 0);
+    let child = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("Edit"),
+            w!(""),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
+            0,
+            0,
+            120,
+            24,
+            Some(parent),
+            None::<HMENU>,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let ctx = host(parent, child, Scope::NoProperty, TS_SS_NOHIDDENTEXT, 0);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Open,
+        "view 是 host、焦點在子 EDIT：一樣照常組字"
+    );
+    unsafe {
+        let _ = DestroyWindow(parent);
     }
 }
 
