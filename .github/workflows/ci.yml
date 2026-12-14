@@ -1337,13 +1337,13 @@ jobs:
       # 編譯已在 x64／x86 job 完成；這裡不裝 Rust toolchain、不碰 rust-cache，
       # 只收兩邊上傳的 target/installer-input。
       - name: 下載 x64 建置產物
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-build-x64-${{ needs.check-tag.outputs.version }}
           path: target/installer-input/x64
 
       - name: 下載 x86 建置產物
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-build-x86-${{ needs.check-tag.outputs.version }}
           path: target/installer-input/x86
@@ -1657,7 +1657,7 @@ jobs:
           persist-credentials: false
 
       - name: 下載未簽章的 Windows artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-setup-${{ needs.check-tag.outputs.version }}
           path: dist/windows
@@ -1774,7 +1774,7 @@ jobs:
           persist-credentials: false
 
       - name: 下載 Windows artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-signed-${{ needs.check-tag.outputs.version }}
           path: dist/windows
@@ -2496,13 +2496,13 @@ jobs:
           persist-credentials: false
 
       - name: 下載 Windows artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-signed-${{ needs.check-tag.outputs.version }}
           path: dist/windows
 
       - name: 下載 Linux artifact
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-tar-${{ needs.check-tag.outputs.version }}
           path: dist/linux
