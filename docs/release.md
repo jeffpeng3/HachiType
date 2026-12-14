@@ -46,6 +46,7 @@ tag 到達 runner 有 race，只靠 `git tag --points-at HEAD` 會漏掉（run 4
 - Release 標題、artifact 名稱、setup.exe 檔名都用完整版本：
   - `hachitype-<version>-x64-setup.exe`
   - `hachitype-<version>-linux-x86_64.tar.gz`
+  - `sbom-<version>.spdx.json`
 - 手動觸發不會建立 Release；要發佈仍要在 main commit 上打 annotated tag，並用
   `--follow-tags` 一起 push。
 - pre-release 版本的 GitHub Release 會標成 pre-release，不會蓋掉 Latest 版。
@@ -255,16 +256,22 @@ base64 -w0 hachitype.pfx > hachitype.pfx.b64
 # 或 macOS：openssl base64 -A -in hachitype.pfx -out hachitype.pfx.b64
 ```
 
-有 `SIGNING_PFX_BASE64` 時，workflow 會把 PFX 寫到 runner 暫存目錄，找 Windows
-SDK 的 x64 `signtool.exe` 加進 PATH，然後設定 `HT_SIGN_CERT`／`HT_SIGN_PASSWORD`
-給 `installer/build.ps1`。`build.ps1` 會簽 payload 內的 `ht-tsf.dll`、
-`ht-engine.exe`、`ht-settings-ui.exe` 等執行檔，最後再簽 setup.exe。時間戳預設用
-`http://timestamp.digicert.com`。
+有 `SIGNING_PFX_BASE64` 時，CI-2 之後由 `sign-windows` job 簽章（`build-windows`
+本身不再拿 secret）：PFX 寫到 runner 暫存目錄 → `Import-PfxCertificate` 匯入
+`CurrentUser\My` → Windows SDK 的 x64 `signtool.exe` 用 thumbprint 簽
+`setup.exe`（時間戳預設 `http://timestamp.digicert.com`）→ `signtool verify`
+→ `finally` 用 `Remove-Item` 刪掉 PFX，並從憑證庫移除憑證。
+
+payload 內的 exe／dll 不再逐檔簽章：`build-windows` 沒有 secret，
+`build.ps1 -Stage Package` 只組 payload 與跑 ISCC。這是 CI-2 最小權限的取捨，
+記錄在 [`ci.md`](ci.md) 的 CI-2 段落。
+需要「解開安裝包後每個檔都有簽章」時，本機仍可直接帶 `-Certificate` 跑
+`installer/build.ps1`（行為不變）。
 
 要關閉簽章，刪掉 `SIGNING_PFX_BASE64` secret。沒有 secret 時允許發未簽章
 版，但 Release 說明會標「未簽章」（`scripts/release-notes.sh` 產生）。若
 secret 存在但找不到 `signtool.exe`、簽章失敗或 `signtool verify` 失敗，
-`build-windows` 直接紅，`publish` 也會由 `scripts/signing-policy.sh` 拒絕；
+`sign-windows` 直接紅，`publish` 也會由 `scripts/signing-policy.sh` 拒絕；
 這是刻意的，避免把「以為簽了」的檔案發出去。
 
 驗證簽章（Windows）：
@@ -278,16 +285,20 @@ signtool verify /pa /v hachitype-<version>-x64-setup.exe
 | Job | 產出 |
 |---|---|
 | `check-tag` | `fetch-tags: true` + `git fetch --tags --force origin`，用 `github.sha` 比對 `v*` 標籤（最多三次，間隔 3 秒）；輸出 `has_tag`／`version`／`iso_version` |
-| `linux-lint` | fmt → clippy → `cargo check --release --workspace --features dev` → Windows target 型別檢查 → 授權清單 → 品牌掃描；不需要資料包，與測試平行 |
-| `linux`（測試 1/2、2/2） | 下載資料包 → 全量 nextest（`--features dev --partition slice:N/2`）→ 掃 `NEXTEST_LOG` 驗真實資料測試 → 注音 golden／Doctest／partition 覆蓋驗證（只在 1/2）→ 清理快取（只在 1/2）；見 [`ci.md`](ci.md) |
+| `linux-lint` | fmt（含 installer 獨立 workspace）→ clippy → `cargo check --release --workspace --features dev` → Windows target 型別檢查 → 授權清單 → 品牌掃描 → SBOM 產生檢查 → 三支腳本案例測試；不需要資料包，與測試平行 |
+| `security-audit` | `cargo audit`（RustSec advisory DB）；只讀 `Cargo.lock` |
+| `linux`（測試 1/2、2/2） | 下載資料包 → 全量 nextest（`--features dev --partition slice:N/2`）→ 掃 `NEXTEST_LOG` 驗真實資料測試 → 注音 golden／Doctest／partition 覆蓋驗證（只在 1/2）；舊快取由 `cache-prune` 清理；見 [`ci.md`](ci.md) |
 | `windows-msvc-1`／`windows-msvc-2`（測試） | 兩個平行 job，各跑 `cargo nextest run --workspace --no-fail-fast --partition slice:1/2`／`slice:2/2`；建置與資料包步驟相同，1/2 另外跑 Doctest 與 partition 覆蓋驗證，2/2 只還原快取（見〈Windows 測試拆分〉） |
-| `test-windows`（測試） | 所有 push／PR；`cargo test --workspace --exclude ht-settings-ui` → Windows 專屬 crate 的 clippy → i686 型別檢查 → `installer/ht-tip-register` 測試 |
+| `test-windows`（測試） | 所有 push／PR；`cargo test --workspace --exclude ht-settings-ui` → Windows 專屬 crate 的 clippy → i686 型別檢查 → `installer/ht-tip-register` 的 fmt／clippy／test |
 | `build-windows-x64` | `needs: check-tag`，與測試同時起步；`installer/build.ps1 -Stage X64` 只編譯五支 exe、x64 `ht_tsf.dll` 與 `ht-tip-register`，產物放 `target/installer-input/x64`（含 `sha256sums.txt`）後上傳；不碰資料包 |
 | `build-windows-x86` | `needs: check-tag`，與 x64 平行；`-Stage X86` 只編譯 i686 `ht_tsf.dll`，上傳 `target/installer-input/x86` |
-| `build-windows`（打包） | `needs: [check-tag, build-windows-x64, build-windows-x86]`；下載兩邊 artifact → 資料包並驗 SHA → `verify-bundle.py` → Inno Setup 6 → `installer/build.ps1 -Stage Package -IsoVersion <x.y.z>`（驗 `sha256sums.txt`、腳本補 rc 序號）→ setup.exe、checksum、`data-manifest.json`，輸出 `signed`；每次 push main 與 `workflow_dispatch` 都跑 |
-| `install-smoke` | `needs: [check-tag, build-windows]`，條件同打包 job；下載 setup.exe → 靜默安裝 → 跑 `post-install-doctor.ps1` → 斷言 TSF profile 機碼與語言清單 → `unins000.exe` 反安裝 → 斷言清乾淨 |
-| `build-linux` | `needs: check-tag`，與測試同時起步；GPUI 系統依賴 → `cargo build --release -p ht-engine -p ht-cli -p ht-settings-ui` → tar.gz 與 checksum → 清理快取 |
-| `publish` | `needs: [check-tag, linux, linux-lint, windows-msvc-1, windows-msvc-2, test-windows, build-windows, build-linux, install-smoke]`；全部成功才下載兩個 artifact、建立或更新 GitHub Release，不查 CI run |
+| `build-windows`（打包） | `needs: [check-tag, build-windows-x64, build-windows-x86]`；下載兩邊 artifact → 資料包並驗 SHA → `verify-bundle.py` → Inno Setup 6 → `installer/build.ps1 -Stage Package -IsoVersion <x.y.z>`（驗 `sha256sums.txt`、腳本補 rc 序號）→ 未簽章 setup.exe、checksum、`data-manifest.json`；每次 push main 與 `workflow_dispatch` 都跑 |
+| `sign-windows` | `needs: [check-tag, build-windows]`；有 `SIGNING_PFX_BASE64` 才簽 `setup.exe` 並 `signtool verify`，`finally` 刪 PFX；輸出 `windows-signed-<version>` 與 `signed`／`signing_requested` |
+| `install-smoke` | `needs: [check-tag, build-windows, sign-windows]`，條件同打包 job；下載 `windows-signed-<version>` → 靜默安裝 → 跑 `post-install-doctor.ps1` → 斷言 TSF profile 機碼與語言清單 → `unins000.exe` 反安裝 → 斷言清乾淨 |
+| `build-linux` | `needs: check-tag`，與測試同時起步；GPUI 系統依賴 → `cargo build --release -p ht-engine -p ht-cli -p ht-settings-ui` → tar.gz 與 checksum → `smoke-linux-tarball.sh` |
+| `linux-tarball-smoke`（PR） | `needs: check-tag`、只在 `pull_request`；建三支出貨 bin → `pack-release.sh` → `smoke-linux-tarball.sh`，不上傳 artifact |
+| `cache-prune` | main push 收尾清理舊快取（`needs: [linux, build-linux]`、`always()`）；唯一有 `actions: write` 的 job |
+| `publish` | `needs: [check-tag, linux, linux-lint, security-audit, windows-msvc-1, windows-msvc-2, test-windows, build-windows, sign-windows, build-linux, install-smoke]`；全部成功才下載 artifact、跑簽章政策、產生 SBOM、建立或更新 GitHub Release（不 `--clobber`） |
 
 Windows 建置必須指定 target（`--target x86_64-pc-windows-msvc`），否則 `build.ps1`
 的 payload 路徑會不符。執行檔與兩支 TSF DLL 都用 `--release`，產物在
@@ -554,8 +565,9 @@ bump 版本會改 `Cargo.lock`，精確 key 末段的 hash 跟著變。
 | 檔案 | 內容 |
 |---|---|
 | `hachitype-<version>-x64-setup.exe` | per-machine Inno 安裝程式：七個程式、資料 manifest 與 15 個 shipped 資料檔、`LICENSE`／`NOTICE`／兩份第三方聲明與 17 份授權全文；AppId 固定，升級靠它 |
-| `hachitype-<version>-x64-setup.exe.sha256` | setup.exe 的 SHA-256 |
+| `hachitype-<version>-x64-setup.exe.sha256` | setup.exe 的 SHA-256（有簽章時是簽章後的檔案） |
 | `data-manifest.json` | 安裝包內資料 manifest 的副本，publish 用它填 Release 的資料版本 |
+| `sbom-<version>.spdx.json` | `scripts/gen-sbom.py` 從 `Cargo.lock` 產生的 SPDX 2.3 SBOM（CI-7） |
 
 setup.exe 的完整建置、簽章與安裝／升級／反安裝只能在 Windows runner 做；本機
 Linux 沒有 ISCC，能做的只有 `.iss`、payload 與 manifest 的靜態一致性檢查：
@@ -594,7 +606,7 @@ v0.4.2 發版後用 `gh run rerun --job` 重跑 `build-windows`，同一個 comm
 |---|---|---|
 | `ht-tsf.dll`／`ht-engine.exe` 等 PE | MSVC `link.exe` 把連結當下時間寫進 PE 的 `TimeDateStamp`；PDB 的 CodeView 記錄（RSDS 的 GUID）也每次不同 | `/Brepro`（時間戳改成內容雜湊）＋`/DEBUG:NONE`（不產生 PDB、不留 GUID） |
 | `hachitype-<v>-linux-x86_64.tar.gz` | `tar -czf` 把 staging 目錄的當下 mtime、建置機的 uid/gid 寫進標頭，gzip 又寫入自己的時間戳；項目順序依檔案系統 | `scripts/pack-release.sh`：`--sort=name`、`--mtime=@SOURCE_DATE_EPOCH`、owner/group 0、`gzip -n` |
-| `hachitype-<v>-x64-setup.exe` | 取決於 payload 與 Inno 本身 | payload 已可重現；Inno 自己的輸出入 CI 每次跑兩次 ISCC 比對（見下） |
+| `hachitype-<v>-x64-setup.exe` | 取決於 payload 與 Inno 本身 | payload 已可重現；Inno 不可重現，CI 不重跑 ISCC，只寫 payload 逐檔 SHA-256 與 x64／x86 artifact 清單交叉核對（見下） |
 
 ### 已驗證的結果（本機 Linux＋cargo xwin）
 
@@ -646,10 +658,10 @@ directory 的 `TimeDateStamp`、RSDS GUID 的低位），只加 `/Brepro` 時反
   驗可重現性一律用 `scripts/check-repro.sh`——它設 `MBX_DISABLE=1`，與 CI 的
   plain cargo 對齊，也照 CI 的同一條 `-p … --bin …` 指令建置（cargo 的 feature
   聯集會隨選到的 package 改變，單獨 `-p ht-engine` 建出來的位元組就不一樣）。
-- **簽章過的 setup.exe 不可能重現。** `SIGNING_PFX_BASE64` 有設時
-  `build.ps1` 會用 signtool 加 Authenticode 簽章，RFC3161 時間戳記每次都不
-  一樣；這是簽章的本質，不是建置問題。要驗 setup.exe 本身的重現性請用
-  `-SkipSign`。
+- **簽章過的 setup.exe 不可能重現。** CI-2 之後 `build-windows` 一律不簽章
+  （`installer/build.ps1` 沒有 `HT_SIGN_CERT`），`windows-setup-<version>`
+  artifact 是可重現的；`sign-windows` 才用 signtool 加 Authenticode 簽章，
+  RFC3161 時間戳記每次都不一樣。本機要驗「簽章後的重現性」時用 `-SkipSign`。
 - **`SOURCE_DATE_EPOCH`**：`scripts/pack-release.sh` 與 `scripts/data-bundle.sh`
   都吃，預設 `0`（1970-01-01 UTC）。CI 沒另外設定，所以 tar 內所有檔案時間
   都是 0；要改成 tag 的 commit 時間就在呼叫前 `export SOURCE_DATE_EPOCH=$(git
@@ -663,9 +675,10 @@ scripts/check-repro.sh xwin          # x64 ht_tsf.dll／ht-engine.exe 建兩次�
 ```
 
 兩支都會在兩次建置之間 `touch` 自家 crate 的 `.rs` 逼重編，最後印出 PASS 或
-兩邊的 SHA-256。`build-windows` 另外在 `setup.exe` 產出後再跑一次 ISCC 比對：
-相同就印「可重現」，不同就用 `::warning::` 記下兩邊 SHA 與大小（先不擋發版；
-確認 Inno 穩定後再改成失敗），已簽章時跳過。
+兩邊的 SHA-256。`build-windows` 不重跑 ISCC（Inno 本身不可重現，見
+[`ci.md`](ci.md)），改成寫 payload 逐檔 SHA-256 清單，再與 x64／x86 artifact 的
+`sha256sums.txt` 交叉核對；不一致才擋發版。CI-2 之後 `build-windows` 一律未簽章，
+不需要再為簽章差異跳過這項檢查。
 
 ## Release 說明
 
@@ -699,9 +712,10 @@ scripts/release-notes.sh --check <資料根>
 `english/words.bin`、`models/zh-select/` 的 model／vocab／manifest 與 jinen 模型。
 缺少時逐行印出 `::error::`、預期路徑，並以 exit 1 結束。
 
-Release 已存在時會更新標題與說明，並用 `--clobber` 覆蓋 assets，方便重跑失敗
-的發佈。Release 標題就是 `<version>`，tag 是 `v<version>`。版本含 `-` 時一律
-建立成 pre-release，避免 RC 蓋掉 Latest 正式版。
+Release 已存在時只更新標題與說明，**不再用 `--clobber` 覆蓋 assets**（CI-7）：
+只上傳還不在 Release 上的 asset，已存在的列出並略過，同名 asset 直接上傳會
+失敗——要不要替換是人的決定。Release 標題就是 `<version>`，tag 是
+`v<version>`。版本含 `-` 時一律建立成 pre-release，避免 RC 蓋掉 Latest 正式版。
 
 ## 發版步驟
 

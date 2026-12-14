@@ -45,7 +45,8 @@ GitHub Actions 的 `dtolnay/rust-toolchain` **不會**讀這個檔案（它的 `
 輸入是必填），所以 workflow 要把同一版再寫一次：
 
 ```yaml
-      - uses: dtolnay/rust-toolchain@master
+      # CI-2 之後 action 本身 pin 在 commit SHA（註解保留 master 與 toolchain）。
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy

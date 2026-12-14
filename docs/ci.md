@@ -8,25 +8,127 @@ run `48832513483`（attempt 1）與 0.4.1 的 `48649325411`；量測方法與逐
 ## 版面
 
 push main 時除 `check-tag` 之外全部同時起步；`build-windows-x64`／`build-windows-x86`
-平行編譯，`build-windows` 收兩邊 artifact 做 Inno 打包，`install-smoke` 等打包
-job，`publish` 再等全部（含 `linux-lint`）。
+平行編譯，`build-windows` 收兩邊 artifact 做 Inno 打包，`sign-windows` 再簽章
+（CI-2），`install-smoke` 等簽章後的 artifact，`publish` 再等全部（含 `linux-lint`）。
 
 | Job | 做什麼 | 需要資料包 | `rust-cache` key |
 |---|---|---|---|
 | `check-tag` | 找 `v*` 標籤、比對 `Cargo.toml` 版本、輸出 `version`／`iso_version` | 否 | — |
-| `linux-lint` | fmt、clippy、`cargo check --release --features dev`、Windows target 型別檢查、授權清單、品牌掃描 | 否 | `ci-linux-lint` |
-| `linux (core) 1/2`／`2/2` | 解開資料包 → 全量 nextest（`--features dev --partition slice:N/2`）→ 掃 log 驗真實資料測試 → golden／doctest／partition 覆蓋驗證（只在 1/2）→ 清理舊快取（只在 1/2） | 是 | `ci-linux`（只 1/2 存檔） |
+| `linux-lint` | fmt（含 `installer/ht-tip-register`）、clippy、`cargo check --release --features dev`、Windows target 型別檢查、授權清單、品牌掃描、SBOM 產生檢查、`test-plan-test.sh`／`test-cache-prune.sh`／`test-verify-bundle.sh` | 否 | `ci-linux-lint` |
+| `security-audit` | `cargo audit`（RustSec advisory DB，只讀 `Cargo.lock`） | 否 | — |
+| `linux (core) 1/2`／`2/2` | 解開資料包 → 全量 nextest（`--features dev --partition slice:N/2`）→ 掃 log 驗真實資料測試 → golden／doctest／partition 覆蓋驗證（只在 1/2） | 是 | `ci-linux`（只 1/2 存檔） |
+| `linux-tarball-smoke`（PR） | PR 上建三支出貨 bin → `pack-release.sh` → `smoke-linux-tarball.sh`（CI-4） | 否 | `release-linux`（只還原） |
 | `windows-msvc-1`／`2` | 同 `linux` 的 nextest 切半（Windows target），1/2 另跑 Doctest 與覆蓋驗證 | 是 | `ci-windows` |
-| `test-windows` | 沒有資料包時仍編得過、跑得動：`cargo test --workspace`、Windows 專屬 clippy、i686 型別檢查、installer 獨立 workspace | 否 | `test-windows` |
+| `test-windows` | 沒有資料包時仍編得過、跑得動：`cargo test --workspace`、Windows 專屬 clippy、i686 型別檢查、installer 獨立 workspace（fmt／clippy／test） | 否 | `test-windows` |
 | `build-windows-x64` | 只編譯 x64 五支 exe、x64 `ht_tsf.dll` 與 `ht-tip-register`，上傳 `target/installer-input/x64` | 否 | `release-windows-x64` |
 | `build-windows-x86` | 只編譯 i686 `ht_tsf.dll`，上傳 `target/installer-input/x86` | 否 | `release-windows-x86` |
-| `build-windows`（打包） | 下載兩邊 artifact → 組 payload、簽章、Inno → `windows-setup-<version>` | 是 | — |
-| `build-linux` | 出貨 tar.gz | 否 | `release-linux` |
-| `install-smoke` | 安裝、doctor、反安裝；`needs: [check-tag, build-windows]` | — | — |
-| `publish` | `needs: [check-tag, linux, linux-lint, windows-msvc-1, windows-msvc-2, test-windows, build-windows, build-linux, install-smoke]`；先跑 `scripts/signing-policy.sh`（CI-1：沒有 secret 可發未簽章版、有 secret 但沒簽成則拒絕） | — | — |
+| `build-windows`（打包） | 下載兩邊 artifact → 組 payload、Inno（不簽章）→ `windows-setup-<version>` | 是 | — |
+| `sign-windows` | 吃 `windows-setup-<version>`，有 secret 才寫 PFX、簽章、`signtool verify`，`finally` 刪 PFX；輸出 `windows-signed-<version>` 與 `signed`／`signing_requested` | 否 | — |
+| `build-linux` | 出貨 tar.gz → `smoke-linux-tarball.sh`（CI-6） | 否 | `release-linux` |
+| `install-smoke` | 安裝 `windows-signed-<version>`、doctor、反安裝；`needs: [check-tag, build-windows, sign-windows]` | — | — |
+| `cache-prune` | main push 收尾清理舊快取；`needs: [linux, build-linux]`、`if: always()` | — | — |
+| `publish` | `needs: [check-tag, linux, linux-lint, security-audit, windows-msvc-1, windows-msvc-2, test-windows, build-windows, sign-windows, build-linux, install-smoke]`；先跑 `scripts/signing-policy.sh`（CI-1：沒有 secret 可發未簽章版、有 secret 但沒簽成則拒絕）；產生 SBOM、上傳 assets（CI-7，不再 `--clobber`） | — | — |
 
 `linux` 是矩陣 job（`matrix.slice: [1, 2]`），`needs: linux` 的 `test-compat` 會等
 兩個 slice 都完成。`test-compat` 只在 `schedule`／`workflow_dispatch` 跑。
+
+另外 `.github/workflows/codeql.yml` 每週與 PR 掃 workflow（actions 語言）；
+`.github/workflows/cache-prune.yml` 是每日排程的清理備援。
+
+## CI hardening（CI-2／3／4／6／7／8、EVAL-6）
+
+### CI-3：所有 cargo 呼叫都帶 `--locked`
+
+workflow 內的 `cargo build`／`check`／`clippy`／`nextest`／`test`／`run` 全部加
+`--locked`（`ci.yml` 17 處、`release.yml` 1 處），避免 runner 上的 cargo 自行更新
+`Cargo.lock` 而掩蓋 lockfile 與 `Cargo.toml` 不一致。`cargo fmt` 不吃 `--locked`，
+維持原樣。走腳本的呼叫也已經帶：`scripts/check.sh`（`clippy --locked`）、
+`scripts/verify-data-bundle-tests.sh`（`nextest run --locked`）、
+`scripts/test-verify-bundle.sh`（`cargo run --locked`）、`installer/build.ps1`
+（三組 cargo 參數都含 `--locked`）。
+
+### CI-2：action 全部 pin 到 commit SHA、簽章獨立成 job
+
+`.github/workflows/*.yml` 的 62 個 `uses:`（ci.yml 52、release.yml 9、
+cache-prune.yml 1）全部改成 `@<40 位 SHA>` 並在行尾註解原本的 tag。SHA 用
+`git ls-remote` 解：annotated tag 取 `^{}`（`Swatinem/rust-cache` v2 →
+`d1527c8f…`、`github/codeql-action` v3 → `bd1677e6…`），lightweight tag 直接用
+（`actions/checkout` v5 → `fbc6f399…`）。`dtolnay/rust-toolchain` 沒有可對應的
+版本化 ref，pin 在 `master` 當下的 commit `d915a31d…`，`toolchain: 1.100.0`
+不變。
+
+簽章從 `build-windows` 拆到 `sign-windows`（吃 artifact、輸出 `signed`）；PFX
+只在這一個 job 的單一 step 內存在，`finally` 用 `Remove-Item` 刪掉，並從
+`CurrentUser\My` 移除憑證。取捨：`build.ps1 -Stage Package` 不再收到
+`HT_SIGN_CERT`，**payload 內的 exe／dll 不再逐檔簽章**，Authenticode 只覆蓋
+`setup.exe`。要回復「解開安裝包後每個檔都有簽章」就必須把 PFX 放回
+`build-windows`，與最小權限衝突；目前接受範圍縮小，並在 `sign-windows` job
+註解與這裡記錄。
+
+### CI-6／CI-4：Linux tarball smoke（tag 與 PR 各一處）
+
+`build-linux` 在 `pack-release.sh` 之後、上傳 artifact 之前跑
+`scripts/smoke-linux-tarball.sh`（必要檔案、`ldd` 無 `not found`、
+`--version`），壞的 tarball 不會傳給 `publish`。
+
+PR 過去不驗出貨產物，新增 `linux-tarball-smoke`：`if: pull_request`，建同三支出貨
+bin → `pack-release.sh` → `smoke-linux-tarball.sh`，不上傳 artifact，快取只還原
+`release-linux`。
+
+**BLOCKED（installer 在 PR）**：在 PR 編譯 Inno 安裝器（ISCC，未簽章）需要
+Windows runner（約 10 分鐘 build＋1 分鐘 ISCC），與 `install-smoke` 的驗證面
+重疊，且無法在 Linux 驗；先只加 Linux tarball smoke。要做時的形式是
+`installer/build.ps1 -Stage All -SkipSign`（不帶 `HT_SIGN_CERT`，不需要 secret），
+放在 Windows runner 的 PR job。
+
+### CI-7：SBOM 與禁止 clobber
+
+- `publish` 產生 `dist/sbom-<version>.spdx.json`（`scripts/gen-sbom.py`，讀
+  `Cargo.lock`，SPDX 2.3，授權欄位 `NOASSERTION`），與 exe／tar.gz 一起上傳。
+  `linux-lint` 另跑一次腳本本體檢查，避免發版當天才壞。
+- `gh release upload … --clobber` 已移除。Release 已存在時只更新說明；asset
+  只上傳還不在 release 上的，存在的列出並略過——同名 asset 直接上傳會失敗，
+  這是刻意的，手動替換才算覆蓋。
+- **BLOCKED（執行期 attestation）**：`actions/attest-build-provenance` 需要
+  `id-token: write`／`attestations: write` 權限，且目前只支援 public repo 上的
+  建置；repo variables 與 visibility 未確認，加了會讓 publish 在沒啟用的 repo
+  上紅。替代方案：確認 repo 是 public 後在 `publish` 加
+  `actions/attest-build-provenance@v2`（依同樣規則 pin SHA）的 step 與上述權限。
+  SBOM 已涵蓋套件清單與 checksum。
+
+### CI-8：衛生
+
+- `security-audit` job（`cargo audit`）。上線前先修掉 4 個 vulnerability：
+  `serde_json` 1.0.154 → 1.0.157、`url` 2.5.8 → 2.5.9、連帶
+  `form_urlencoded` 1.2.2 → 1.2.3（lockfile 與
+  `legal/RUST-THIRD-PARTY-NOTICES.md` 一起更新；`cargo audit` 現在 0 個
+  vulnerability、13 個 unmaintained／yanked warning，exit 0）。
+- `.github/workflows/codeql.yml`（每週＋PR，actions 語言）。**BLOCKED**：Rust 的
+  CodeQL 仍是 public preview，需要 build-mode 與另一輪編譯，成本不划算。
+- `linux`／`linux-lint`／`build-linux` 的 `actions: write` 改 `read`；刪快取的
+  步驟集中到 `cache-prune` job（唯一有 `actions: write` 的 job）。
+- 所有 `actions/checkout` 加 `persist-credentials: false`（17 處，含
+  `release.yml`／`cache-prune.yml`）。
+- `ht-tip-register` 補 fmt（linux-lint 與 test-windows）與 clippy
+  （test-windows）；`installer/ht-tip-register/src/platform.rs` 一併套 rustfmt。
+- `scripts/test-plan-test.sh`、`test-cache-prune.sh`、`test-verify-bundle.sh`
+  接進 `linux-lint`。三支本機都通過（`test-verify-bundle` 6/6 情境）。
+
+### EVAL-6：release profile 延遲測試 job（BLOCKED）
+
+沒有把「release profile 跑延遲／預算測試」接進 CI，原因與替代方案：
+
+- 成本：`--release` 會重建整個 workspace（4 核 runner 約 10～15 分鐘），延遲
+  測試還要下載並解開約 1 GB 資料包；加上既有的 nextest 已是 21 分鐘，等於讓
+  關鍵路徑翻倍。
+- 目前的延遲斷言多數已改成量 CPU time（`ht_testdata::cpu`，見
+  `docs/port/testing.md`），debug 與 release 的差距主要在 IO 與預熱，release
+  專屬的訊號只有 `ht-engine` 的 prewarm（門檻寬，5s／500ms）。
+- 替代方案（未實作、不假裝）：夜間或手動 workflow `eval-latency.yml`
+  （`workflow_dispatch`＋`schedule`），在 `ubuntu-24.04` 上
+  `cargo nextest run --release --locked -p ht-engine` 加資料包快取；先用
+  `workflow_dispatch` 跑三次看變異，再決定是否開排程。手動指令：
+  `HT_TESTDATA=<資料根> cargo nextest run --release --locked -p ht-engine`。
 
 ## 時間花在哪（0.4.2 的 linux job，41m20s）
 
@@ -66,7 +168,8 @@ job，`publish` 再等全部（含 `linux-lint`）。
   `target/installer-input/x86`。與 x64 平行。
 - `build-windows`：沿用原名稱，`needs: [check-tag, build-windows-x64,
   build-windows-x86]`；下載兩邊 artifact、還原資料包、跑 `-Stage Package` 組
-  payload、簽章與 ISCC。`install-smoke` 與 `publish` 的 `needs` 不必改名。
+  payload 與 ISCC（CI-2 之後不再簽章；簽章是 `sign-windows`）。`install-smoke`
+  與 `publish` 的 `needs` 不必改名。
 
 `-Stage X64`／`X86` 只信任本次 `cargo build`，會在 job 內用 mtime 擋掉 rust-cache
 還原的舊檔，並把 SHA-256 清單寫進 `sha256sums.txt`；`-Stage Package` 跨 job
@@ -220,6 +323,7 @@ crate 重編（本機重現 361 個 crate、75 秒）。`check` 走 meta profile
 | `ci.yml` | `windows-msvc-1`／`2` | `ci-windows` | `true` |
 | `ci.yml` | `test-windows` | `test-windows` | `true` |
 | `ci.yml` | `build-linux` | `release-linux` | `false` |
+| `ci.yml` | `linux-tarball-smoke`（PR） | `release-linux` | `false` |
 | `ci.yml` | `build-windows-x64` | `release-windows-x64` | `false` |
 | `ci.yml` | `build-windows-x86` | `release-windows-x86` | `false` |
 
@@ -237,12 +341,12 @@ build-windows 183s；最後那 183 秒卡在 `install-smoke` 前面）。拆分�
 ```sh
 python3 -c "import yaml;yaml.safe_load(open('.github/workflows/ci.yml'))"
 bash -n scripts/verify-data-bundle-tests.sh scripts/check-real-data-tests.sh
-actionlint .github/workflows/ci.yml
+actionlint .github/workflows/*.yml
 pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path installer/build.ps1), [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'
 ```
 
-`actionlint` 目前只剩 `ci.yml:52` 既有的 `SC2129`（`check-tag` 的多行 redirect），
-那是允許的；出現其他警告就是這次改壞了。Windows 的實際編譯、ISCC、簽章與
+`actionlint` 現在 **0 個警告**（`check-tag` 的 `SC2129` 已改成單一 block
+redirect；出現任何警告就是這次改壞了）。Windows 的實際編譯、ISCC、簽章與
 安裝只能在 CI 或 Windows 本機驗；Linux 能驗的是 YAML、actionlint、
 `installer/validate-linux.sh` 與 PowerShell parser。
 
