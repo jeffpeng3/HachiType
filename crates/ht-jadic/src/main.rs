@@ -62,10 +62,16 @@ fn run() -> Result<(), CliError> {
                         );
                     }
                     "--commit" => {
-                        commit = Some(args.next().ok_or("--commit 缺少值")?);
+                        commit = Some(
+                            args.next()
+                                .ok_or_else(|| CliError::Usage("--commit 缺少值".to_string()))?,
+                        );
                     }
                     "--tag" => {
-                        tag = Some(args.next().ok_or("--tag 缺少值")?);
+                        tag = Some(
+                            args.next()
+                                .ok_or_else(|| CliError::Usage("--tag 缺少值".to_string()))?,
+                        );
                     }
                     "-h" | "--help" => {
                         print!("{USAGE}");

@@ -293,7 +293,7 @@ fn run() -> Result<(), CliError> {
     // validate_ledger；這裡再斷言產物裡沒有萌典補詞 origin。
     if bopo.iter().any(|e| e.origin.contains("萌典補詞")) {
         return Err(CliError::data(
-            "BopoMola 輸入仍含萌典補詞（CC BY-ND）詞條，拒絕合併".into(),
+            "BopoMola 輸入仍含萌典補詞（CC BY-ND）詞條，拒絕合併",
         ));
     }
     // 每個 bopomola origin 都要能在帳本查到（查帳本）。
