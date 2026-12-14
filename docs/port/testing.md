@@ -198,15 +198,31 @@ commit；只重新上傳資料包不算完成。
   不要混用。
 - 排名用另一個 `max_candidates = 32` 的 session 重播同一串按鍵算出來，**不改變**
   快照記錄的 10 個候選與選字結果；改動只影響 `oracle` 欄位。
-- CI 必須比滿 31 案：bopomola 讀音缺席走 `report_missing`，`HT_REQUIRE_DATA=1`
-  時直接 panic，且比對結束斷言實際比了 31 案；本機／`test-windows` 無資料
-  且未設 `HT_REQUIRE_DATA` 時整支跳過，不 panic。bless 前也斷言湊滿 31 案，
+- CI 必須比滿 31 案。bopomola 那 20 題的輸入有兩條來源，兩條都不必把產生的
+  讀音檔放進版控（`generated/*.readings` 是小麥注音詞庫衍生，見 `.gitignore`）：
+  1. 讀音檔存在時照舊用它——先找 repo 內的
+     `testdata/eval/bopomola/generated/daily.readings`（本機若產生在 repo 內），
+     再退回 repo 上一層共用根的同名本機快取（`scripts/eval/prepare-root.sh`）。
+  2. 兩者都沒有（CI：資料包不含 `eval/`）時，用 fixture 已記錄的 20 組按鍵序列
+     當輸入，目標句取自 tracked 的 `testdata/eval/bopomola/sets/daily.txt`
+     （CC0，與讀音檔同序）。fixture 的 `keys` 本來就是讀音檔推導出來的按鍵，
+     所以 CI 一樣比滿 31 案，只有那 20 題的輸入來自 fixture；輸出（候選、選字、
+     oracle）仍逐欄比對。
+  `HT_CANDIDATE_GOLDEN_NO_READINGS=1` 強制走第 2 條，用來在有讀音檔的機器上驗
+  CI 那條路徑。上面兩條都拿不到 20 題時（例如 fixture 壞了）才會少於 31 案：
+  未設 `HT_REQUIRE_DATA` 時整支跳過、印 `SKIP：`，設了直接 panic。
+- bless 一定要有讀音檔（`HT_BLESS=1` 配 `HT_CANDIDATE_GOLDEN_NO_READINGS=1` 會
+  panic）：拿 fixture 自己的按鍵重生 fixture 是循環。bless 前也斷言湊滿 31 案，
   缺讀音不會寫出殘缺 fixture。
 - 重新產生：`HT_BLESS=1 cargo nextest run -p ht-core --test candidate_golden`。
   `GOLDEN_VERSION` 是 2；格式再改就再 +1，舊 fixture 直接重 bless、不向後相容。
 - 測試 `renaming_the_goal_candidate_flips_only_oracle` 把目標句的那個候選改名，
   驗 `oracle` 變 `false` 而其餘快照不變；`fixture_oracle_rank_and_thresholds_agree`
-  核對 fixture 的 rank 與兩個門檻一致。
+  核對 fixture 的 rank 與兩個門檻一致。輸入來源另外有三支：
+  `readings_lookup_prefers_repo_copy`（repo 內優先、其次共用根、都沒有回 `None`）、
+  `fixture_bopomola_cases_are_replayable`（fixture 按鍵逐字還原、目標句與
+  `daily.txt` 同序）、`fixture_fallback_matches_readings_inputs`（有讀音檔時
+  兩條來源的按鍵與目標句完全相同）。
 
 ### ST-6 之後未知詞邊要付連接成本（`keys_fuzz_golden` 的 +1 是刻意修正）
 
