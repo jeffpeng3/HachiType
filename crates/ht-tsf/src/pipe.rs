@@ -1,7 +1,7 @@
 //! 引擎 pipe 名稱：TSF 與引擎共用 `ht-transport` 的同一份解析規則。
 //!
 //! 順序固定為 `HT_IME_PIPE` > `HKCU\Software\hachitype\EnginePipe` >
-//! `hachitype-<SID 尾段>` > `hachitype`。這裡不再自己讀環境變數或推 SID；只把
+//! `hachitype-<完整 SID>-s<session>` > `hachitype`。這裡不再自己讀環境變數或推 SID；只把
 //! [`resolve_pipe_name`] 的結果加上 Win32 前綴，並把警告寫進 log。使用者只設
 //! 機碼值時，兩端因此還是會算出同一個名稱。
 
@@ -64,6 +64,8 @@ mod tests {
             registry_override: RegistryOverride::Value("registry-pipe".into()),
             sid: sid.clone(),
             warn_missing_sid: true,
+            session_id: Some(1),
+            allow_override: true,
         });
         assert_eq!(registry, r"\\.\pipe\registry-pipe");
 
@@ -72,8 +74,10 @@ mod tests {
             registry_override: RegistryOverride::Failed("機碼讀取失敗".into()),
             sid,
             warn_missing_sid: true,
+            session_id: Some(1),
+            allow_override: true,
         });
-        assert_eq!(failed.name, "hachitype-1001");
+        assert_eq!(failed.name, "hachitype-S-1-5-21-1111-2222-3333-1001-s1");
         assert!(failed.warning.is_some());
 
         let fallback = resolve_pipe_name_from(&PipeNameInputs {
@@ -81,6 +85,8 @@ mod tests {
             registry_override: RegistryOverride::Unset,
             sid: None,
             warn_missing_sid: true,
+            session_id: Some(1),
+            allow_override: true,
         });
         assert_eq!(fallback.name, BASE_PIPE_NAME);
         assert!(fallback.warning.is_some());
@@ -94,6 +100,8 @@ mod tests {
             registry_override: RegistryOverride::Failed("機碼讀取失敗".into()),
             sid: Some("S-1-5-21-1-2-3-1001".into()),
             warn_missing_sid: true,
+            session_id: Some(1),
+            allow_override: true,
         });
         assert_eq!(resolved.name, "env-pipe");
         assert!(resolved.warning.is_none());

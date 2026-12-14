@@ -171,29 +171,37 @@ fn text_icon(text: &str) -> Option<HICON> {
 }
 
 /// 用 `Command::args()` + `CREATE_NO_WINDOW` 啟動 ht-settings-ui（空白路徑安全、不彈終端機）。
-/// 先試執行檔同目錄（MSI 安裝的配置），再退回 PATH。
+///
+/// ST-17：只用 DLL 同目錄的絕對路徑（安裝配置），不退回宿主 exe 目錄
+/// 或 PATH——宿主目錄／PATH 可能被其他程式放同名執行檔。找不到就記
+/// log 不啟動。cwd 固定在該目錄，清除會改道 pipe 的環境變數。
 fn launch_settings_ui() {
     let name = "ht-settings-ui.exe";
-    let mut tried: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::current_exe() {
-        if let Some(dir) = dir.parent() {
-            let path = dir.join(name);
-            tried.push(path.clone());
-            if path.is_file() {
-                spawn(&path);
-                return;
-            }
-        }
+    let Ok(dll) = ht_tsf_register::module_path() else {
+        zlog_always!("langbar: 取不到 DLL 路徑，不啟動 ht-settings-ui");
+        return;
+    };
+    let Some(dir) = std::path::Path::new(&dll).parent() else {
+        zlog_always!("langbar: DLL 路徑沒有目錄，不啟動 ht-settings-ui");
+        return;
+    };
+    let path = dir.join(name);
+    if !path.is_file() {
+        zlog_always!("langbar: DLL 同目錄沒有 ht-settings-ui.exe，不啟動");
+        return;
     }
-    let _ = tried;
-    spawn(std::path::Path::new(name));
+    spawn(&path);
 }
 
 fn spawn(path: &std::path::Path) {
-    match Command::new(path)
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .spawn()
-    {
+    let mut command = Command::new(path);
+    command
+        .env_remove(ht_transport::PIPE_ENV)
+        .creation_flags(CREATE_NO_WINDOW.0);
+    if let Some(dir) = path.parent() {
+        command.current_dir(dir);
+    }
+    match command.spawn() {
         Ok(_) => zlog_always!("langbar: 已啟動 ht-settings-ui"),
         Err(e) => zlog_always!("langbar: 啟動 ht-settings-ui 失敗：{}", e),
     }

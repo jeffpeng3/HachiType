@@ -11,5 +11,3 @@ ht-infer = { path = "../ht-infer" }
 candle-core = { version = "0.11", default-features = false }
 candle-nn = { version = "0.11", default-features = false }
 
-[dev-dependencies]
-ht-testdata = { path = "../ht-testdata" }

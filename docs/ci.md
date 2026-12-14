@@ -294,7 +294,7 @@ done
   `.../actions/jobs/<id>`（該 run 有 3 次 attempt，直接用 run 的 jobs 會拿到
   attempt 3 的 `started_at`）；0.4.1 對照是 `48649325411`。
 - 本機量測：GB10（aarch64、20 核），`MBX_DISABLE=1` 走真 cargo，
-  `CARGO_TARGET_DIR` 指到 `/mnt/work/targets/*`。
+  `CARGO_TARGET_DIR` 指到本機的 `<建置根>/targets/*`（外部參照）。
 - 誤差：兩次 run 的機器不同，跨 run 比較有 ±20% 雜訊（同一批 6 ms 的小測試都差
   1.5 倍）。本文的差值都用同一 run 內的 step 佐證；`+7m23` 有一部分是機器與 IO
   競爭，不全是程式變慢。patch 的實際秒數是推算，沒有真的跑 GitHub CI。

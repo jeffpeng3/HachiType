@@ -16,8 +16,8 @@ use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThreadId, SetEvent, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetWindowThreadProcessId, PostMessageW, SetWindowLongW, UnregisterClassW,
-    GWLP_USERDATA, WM_APP,
+    DestroyWindow, GetWindowThreadProcessId, IsWindow, PostMessageW, SetWindowLongW,
+    UnregisterClassW, GWLP_USERDATA, WM_APP,
 };
 use windows_core::PCWSTR;
 
@@ -34,21 +34,32 @@ struct DestroyRequest {
     class: PCWSTR,
     instance: HINSTANCE,
     done: HANDLE,
+    /// 處理端銷毀後寫入，等待端在事件 signaled 後讀取（事件提供同步）。
+    destroyed: bool,
 }
 
 /// 銷毀視窗與它的類別：同一條執行緒直接做，否則交回建立執行緒並等待。
 ///
+/// 回傳是否**確認**視窗已銷毀（ST-14）：同執行緒直接以 `IsWindow`
+/// 核對，跨執行緒由處理端回報。逾時或送不出訊息回 `false` 並記 log，
+/// 呼叫端據此知道 DLL 還不能卸載乾淨。
 /// `class` 必須是靜態的類別名稱（`w!("...")`），它會在請求裡傳到另一條執行緒。
-pub fn destroy_on_owner(hwnd: HWND, class: PCWSTR, instance: HINSTANCE, label: &str) {
+pub fn destroy_on_owner(hwnd: HWND, class: PCWSTR, instance: HINSTANCE, label: &str) -> bool {
     if hwnd.is_invalid() {
-        return;
+        return true;
     }
     unsafe {
         let mut pid = 0u32;
         let owner = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if owner == GetCurrentThreadId() {
-            destroy_now(hwnd, class, instance);
-            return;
+            let destroyed = destroy_now(hwnd, class, instance);
+            if !destroyed {
+                zlog_always!(
+                    "視窗：{label} 同執行緒銷毀未確認 hwnd={:#x}",
+                    hwnd.0 as usize
+                );
+            }
+            return destroyed;
         }
         let Ok(event) = CreateEventW(None, true, false, None) else {
             zlog_always!(
@@ -76,7 +87,7 @@ pub fn destroy_on_owner(hwnd: HWND, class: PCWSTR, instance: HINSTANCE, label: &
             );
             let _ = CloseHandle(event);
             drop(Box::from_raw(request));
-            return;
+            return false;
         }
         let waited = WaitForSingleObject(event, DESTROY_TIMEOUT_MS);
         if waited != WAIT_OBJECT_0 {
@@ -86,23 +97,33 @@ pub fn destroy_on_owner(hwnd: HWND, class: PCWSTR, instance: HINSTANCE, label: &
                 hwnd.0 as usize,
                 waited
             );
-            return;
+            return false;
         }
+        let destroyed = (*request).destroyed;
         drop(Box::from_raw(request));
         let _ = CloseHandle(event);
-        zlog_always!(
-            "視窗：{label} 已由建立執行緒銷毀 hwnd={:#x} owner={owner}",
-            hwnd.0 as usize
-        );
+        if destroyed {
+            zlog_always!(
+                "視窗：{label} 已由建立執行緒銷毀並確認 hwnd={:#x} owner={owner}",
+                hwnd.0 as usize
+            );
+        } else {
+            zlog_always!(
+                "視窗：{label} 建立執行緒回報銷毀未確認 hwnd={:#x} owner={owner}",
+                hwnd.0 as usize
+            );
+        }
+        destroyed
     }
 }
 
 /// 建立執行緒的視窗程序收到 [`WM_DESTROY_OWNER_WINDOW`] 時呼叫。
-unsafe fn destroy_now(hwnd: HWND, class: PCWSTR, instance: HINSTANCE) {
+unsafe fn destroy_now(hwnd: HWND, class: PCWSTR, instance: HINSTANCE) -> bool {
     let _ = SetWindowLongW(hwnd, GWLP_USERDATA, 0);
     let _ = DestroyWindow(hwnd);
     // 同一行程還有多個 service 時會失敗，留給最後一個離開才移除。
     let _ = UnregisterClassW(class, Some(instance));
+    !IsWindow(Some(hwnd)).as_bool()
 }
 
 /// 視窗程序分支：銷毀視窗、移除類別，最後通知等待端。
@@ -118,7 +139,7 @@ pub unsafe fn handle(hwnd: HWND, lparam: LPARAM) -> LRESULT {
     }
     let class = (*request).class;
     let instance = (*request).instance;
-    destroy_now(hwnd, class, instance);
+    (*request).destroyed = destroy_now(hwnd, class, instance);
     let _ = SetEvent((*request).done);
     LRESULT(0)
 }

@@ -126,8 +126,9 @@ pub struct ZhInput<'a> {
     pub cols: usize,
 }
 
-/// 權重檔路徑：`HT_ZH_SELECT_WEIGHTS` → `model.gguf` → `model.q8_0.gguf`。
-/// 推論只讀量化權重；安裝包帶最後一筆，`model.gguf` 是開發時自行匯出的檔名。
+/// 權重檔路徑：`HT_ZH_SELECT_WEIGHTS` → `model.q8_0.gguf`（出貨檔）→
+/// `model.gguf`（通用名，開發時自行匯出）。出貨檔優先，通用名不能遮蔽
+/// 已驗證的 Q8_0；env override 的 hash 由 loader 對根 manifest 驗證。
 pub fn weights_path(dir: &Path) -> Option<PathBuf> {
     if let Some(value) = std::env::var_os(WEIGHTS_ENV) {
         let path = PathBuf::from(value);
@@ -135,7 +136,7 @@ pub fn weights_path(dir: &Path) -> Option<PathBuf> {
             return Some(path);
         }
     }
-    for name in [DEFAULT_QUANT_FILE, DEFAULT_Q8_0_FILE] {
+    for name in [DEFAULT_Q8_0_FILE, DEFAULT_QUANT_FILE] {
         let path = dir.join(name);
         if path.is_file() {
             return Some(path);
@@ -703,13 +704,13 @@ mod tests {
         std::fs::write(&fp32, b"st").unwrap();
         assert_eq!(weights_path(&dir), None);
 
-        // 安裝包帶的 Q8_0 會被接受；通用 `model.gguf` 優先。
-        let gguf = dir.join(DEFAULT_Q8_0_FILE);
-        std::fs::write(&gguf, b"gguf").unwrap();
-        assert_eq!(weights_path(&dir), Some(gguf));
+        // 通用 `model.gguf` 單獨存在時可用；出貨 Q8_0 存在時優先於通用名。
         let generic = dir.join(DEFAULT_QUANT_FILE);
         std::fs::write(&generic, b"gguf").unwrap();
         assert_eq!(weights_path(&dir), Some(generic));
+        let gguf = dir.join(DEFAULT_Q8_0_FILE);
+        std::fs::write(&gguf, b"gguf").unwrap();
+        assert_eq!(weights_path(&dir), Some(gguf));
         std::fs::remove_dir_all(&dir).ok();
     }
 

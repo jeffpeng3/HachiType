@@ -24,8 +24,8 @@
 //! 解析、註冊清單、去重與「何時註冊／反註冊」的決策是純資料，Linux 也編、
 //! 也測；Win32 的執行緒、視窗與 `RegisterHotKey` 只在 Windows 編譯。
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -61,6 +61,37 @@ const VK_OEM_4: u32 = 0xdb;
 const VK_OEM_5: u32 = 0xdc;
 const VK_OEM_6: u32 = 0xdd;
 const VK_OEM_7: u32 = 0xde;
+
+/// 待處理熱鍵佇列上限（DOC-7）：UI 執行緒沒在 drain 時不能無限累積，
+/// 超過就丟棄新進的（熱鍵是即時操作，舊的先處理）。
+pub const MAX_PENDING_HOTKEYS: usize = 16;
+
+/// 把熱鍵排進佇列；已滿回 `false`（呼叫端記 log）。
+pub fn enqueue_hotkey(queue: &mut VecDeque<Hotkey>, hotkey: Hotkey) -> bool {
+    if queue.len() >= MAX_PENDING_HOTKEYS {
+        return false;
+    }
+    queue.push_back(hotkey);
+    true
+}
+
+/// 有上限地等待執行緒結束（DOC-7）：逾時回 `false` 並 detach，
+/// 不讓 DLL 卸載卡死在卡住的熱鍵執行緒上。
+pub fn join_with_timeout(
+    handle: std::thread::JoinHandle<()>,
+    timeout: std::time::Duration,
+) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("ht-hotkey-join".into())
+        .spawn(move || {
+            let _ = tx.send(handle.join().is_ok());
+        });
+    if spawned.is_err() {
+        return false;
+    }
+    rx.recv_timeout(timeout).unwrap_or(false)
+}
 
 /// `RegisterHotKey` 失敗時的完整診斷；Linux 也編、也測。
 ///
@@ -818,10 +849,17 @@ mod win {
                 "hotkey：收到 WM_HOTKEY {}（{} vk={:#04x}）",
                 hotkey.chord, hotkey.action, hotkey.vk
             ));
-            self.queue
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push_back(hotkey.clone());
+            let queued = {
+                let mut queue = self
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                super::enqueue_hotkey(&mut queue, hotkey.clone())
+            };
+            if !queued {
+                log::log("hotkey：待處理佇列已滿，丟棄這次熱鍵");
+                return;
+            }
             if let Err(error) =
                 unsafe { PostMessageW(Some(self.target), WM_FORWARD_HOTKEY, WPARAM(0), LPARAM(0)) }
             {
@@ -1064,7 +1102,7 @@ mod win {
             log::log(&format!(
                 "hotkey：啟動時前景={foreground}（只有前景 host 註冊；背景等 OnSetFocus）"
             ));
-            if let Some(state) = state_at(hwnd) {
+            with_state(hwnd, |state| {
                 state.foreground_requested = foreground;
                 state.machine.set_enabled(foreground);
                 state.reload(true);
@@ -1073,7 +1111,7 @@ mod win {
                 } else {
                     "啟動（非前景）"
                 });
-            }
+            });
             let mut message = MSG::default();
             loop {
                 let result = GetMessageW(&mut message, None, 0, 0);
@@ -1116,38 +1154,32 @@ mod win {
         match message {
             WM_HOTKEY => {
                 let _ = crate::guarded("Hotkey", || {
-                    if let Some(state) = state_at(hwnd) {
+                    with_state(hwnd, |state| {
                         state.handle(super::Command::Hotkey {
                             id: wparam.0 as i32,
-                        });
-                    }
+                        })
+                    });
                     Ok(())
                 });
                 LRESULT(0)
             }
             WM_ENABLE => {
                 let _ = crate::guarded("HotkeyEnable", || {
-                    if let Some(state) = state_at(hwnd) {
-                        state.handle(super::Command::Enable);
-                    }
+                    with_state(hwnd, |state| state.handle(super::Command::Enable));
                     Ok(())
                 });
                 LRESULT(0)
             }
             WM_DISABLE => {
                 let _ = crate::guarded("HotkeyDisable", || {
-                    if let Some(state) = state_at(hwnd) {
-                        state.handle(super::Command::Disable);
-                    }
+                    with_state(hwnd, |state| state.handle(super::Command::Disable));
                     Ok(())
                 });
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TIMER_ID => {
                 let _ = crate::guarded("HotkeyTimer", || {
-                    if let Some(state) = state_at(hwnd) {
-                        state.handle(super::Command::Tick);
-                    }
+                    with_state(hwnd, |state| state.handle(super::Command::Tick));
                     Ok(())
                 });
                 LRESULT(0)
@@ -1234,7 +1266,7 @@ mod win {
                         return Err(format!("建立熱鍵執行緒失敗：{error}"));
                     }
                 };
-                match ready_rx.recv() {
+                match ready_rx.recv_timeout(std::time::Duration::from_secs(5)) {
                     Ok(Ok((thread_id, hwnd))) => Ok(Box::new(Self {
                         target,
                         instance,
@@ -1250,9 +1282,10 @@ mod win {
                         Err(error)
                     }
                     Err(_) => {
-                        let _ = handle.join();
+                        // 逾時或 channel 關閉：有上限地等它結束，不卡住 Activate。
+                        let _ = super::join_with_timeout(handle, std::time::Duration::from_secs(2));
                         discard_target(target, instance, ctx);
-                        Err("熱鍵執行緒沒有回報（可能 panic）".to_string())
+                        Err("熱鍵執行緒沒有在期限內回報（可能 panic 或卡住）".to_string())
                     }
                 }
             }
@@ -1283,7 +1316,9 @@ mod win {
                 .queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            queue.push_back(hotkey);
+            if !super::enqueue_hotkey(&mut queue, hotkey) {
+                log::log("hotkey：待處理佇列已滿，丟棄重排的熱鍵");
+            }
         }
 
         fn post(&self, message: u32, what: &str) {
@@ -1302,9 +1337,10 @@ mod win {
                     Ok(()) => log::log("hotkey：送出 WM_QUIT"),
                     Err(error) => log::log(&format!("hotkey：送出 WM_QUIT 失敗：{error}")),
                 }
-                match handle.join() {
-                    Ok(()) => log::log("hotkey：專用執行緒已 join"),
-                    Err(_) => log::log("hotkey：專用執行緒 panic，已結束"),
+                if super::join_with_timeout(handle, std::time::Duration::from_secs(2)) {
+                    log::log("hotkey：專用執行緒已 join");
+                } else {
+                    log::log("hotkey：專用執行緒未在期限內結束，detach（卸載不卡死）");
                 }
             }
             if !self.target.0.is_null() {
@@ -1380,10 +1416,15 @@ mod win {
         let _ = UnregisterClassW(TARGET_CLASS, Some(instance));
     }
 
-    /// 熱鍵執行緒目前的狀態指標；只在該執行緒（含 wndproc）使用。
-    unsafe fn state_at(hwnd: HWND) -> Option<&'static mut ThreadState> {
-        let pointer = userdata(hwnd) as *mut ThreadState;
-        pointer.as_mut()
+    /// 熱鍵執行緒目前的狀態；只在該執行緒（含 wndproc）使用。
+    ///
+    /// ST-14：可變借用縮在 closure 內，不再回傳 `&'static mut`；
+    /// 狀態由視窗 USERDATA 的 Box 持有，cleanup 前有效且只被本執行緒碰。
+    fn with_state(hwnd: HWND, f: impl FnOnce(&mut ThreadState)) {
+        let pointer = unsafe { userdata(hwnd) } as *mut ThreadState;
+        if let Some(state) = unsafe { pointer.as_mut() } {
+            f(state);
+        }
     }
 
     /// `SetWindowLongPtrW`／`GetWindowLongPtrW` 在 32-bit target 收 `i32`。
@@ -1417,6 +1458,30 @@ mod tests {
 
     fn parse_hotkey(chord: &str) -> Result<Hotkey, HotkeyError> {
         Hotkey::parse("symbol_menu", chord)
+    }
+
+    #[test]
+    fn pending_hotkey_queue_is_capped() {
+        let hotkey = parse_hotkey("ctrl+alt+;").unwrap();
+        let mut queue = VecDeque::new();
+        for _ in 0..MAX_PENDING_HOTKEYS {
+            assert!(enqueue_hotkey(&mut queue, hotkey.clone()));
+        }
+        assert!(!enqueue_hotkey(&mut queue, hotkey));
+        assert_eq!(queue.len(), MAX_PENDING_HOTKEYS);
+    }
+
+    #[test]
+    fn join_with_timeout_bounds_a_stuck_thread() {
+        let stuck = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        });
+        assert!(!join_with_timeout(
+            stuck,
+            std::time::Duration::from_millis(50)
+        ));
+        let quick = std::thread::spawn(|| {});
+        assert!(join_with_timeout(quick, std::time::Duration::from_secs(5)));
     }
 
     #[test]
