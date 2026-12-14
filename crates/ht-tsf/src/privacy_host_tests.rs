@@ -802,6 +802,103 @@ fn missing_inputscope_property_on_a_plain_edit_is_not_blocked() {
     }
 }
 
+/// IMM32 程式經系統相容層（CUAS）的暫時 context：active view 是系統的 IME 視窗，
+/// 不是文字框，焦點才是 host 的子 EDIT。install-smoke 第 13 項的探針就是這個形狀。
+///
+/// 0.4.11 的 tsf.log（`install-smoke-logs-0.4.11`）：
+/// `文件：IMM32 程式經系統相容層 status=0x4 focus=Edit field=Blocked`，
+/// 下一鍵 `field=Private`。`focused_window` 的 view／焦點比對對不上，欄位被當成
+/// 不確定：第一鍵 `j` 直接進到 EDIT（組字只剩 `i3`、送出「嚄」）。修正後以焦點的
+/// 原生樣式判定欄位類別。
+#[test]
+fn imm32_cuas_transient_context_judges_the_focused_edit() {
+    let _serial = crate::host_test_lock::serial();
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WS_CHILD};
+    invalidate();
+    init();
+    register(w!("MSCTFIME UI"), Some(plain_proc));
+    let parent = window(w!("UnrealWindow"), 0);
+    let edit = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("Edit"),
+            w!(""),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
+            0,
+            0,
+            120,
+            24,
+            Some(parent),
+            None::<HMENU>,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    // view 是系統的 IME 視窗：不是 EDIT、也不是它的上層。
+    let ime = window(w!("MSCTFIME UI"), 0);
+    // 沒有 InputScope 屬性（系統 EDIT）與讀取回 E_FAIL（部分 RichEdit）兩條路都算。
+    for scope in [Scope::NoProperty, Scope::Fail(E_FAIL)] {
+        let ctx = host(ime, edit, scope, TS_SS_TRANSITORY, 0);
+        assert_eq!(
+            field(Some(&ctx), 1, false),
+            Field::Open,
+            "第一鍵要進引擎，不能變成字面 j"
+        );
+        assert_eq!(
+            field(Some(&ctx), 1, false),
+            Field::Open,
+            "連續兩鍵都照常組字"
+        );
+        assert!(hotkey_allowed(Some(&ctx), 1, false));
+        assert!(!blocked_in_edit(&ctx, 1, false));
+    }
+    // 密碼樣式的 EDIT：屬性仍然沒有，但原生樣式擋下，每一鍵都擋、熱鍵也不切換。
+    unsafe {
+        let style = GetWindowLongW(edit, GWL_STYLE);
+        SetWindowLongW(edit, GWL_STYLE, style | ES_PASSWORD);
+    }
+    let ctx = host(ime, edit, Scope::NoProperty, TS_SS_TRANSITORY, 0);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "密碼樣式的 IMM32 EDIT 要擋"
+    );
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "命中 NativeEditStyle 快取也要重新核對樣式"
+    );
+    assert!(!hotkey_allowed(Some(&ctx), 1, false));
+    unsafe {
+        let style = GetWindowLongW(edit, GWL_STYLE);
+        SetWindowLongW(edit, GWL_STYLE, style & !ES_PASSWORD);
+    }
+    // 不是 IMM32／CUAS 的暫時 context（UE 的自訂視窗、Chromium 的 0xc）：view 對不上
+    // 焦點時不拿焦點視窗猜欄位，維持 SEC-11 的 fail-closed。
+    for flags in [TS_SS_NOHIDDENTEXT, TS_SS_TRANSITORY | TS_SS_NOHIDDENTEXT] {
+        let ctx = host(ime, edit, Scope::NoProperty, flags, 0);
+        assert_eq!(
+            field(Some(&ctx), 1, false),
+            Field::Blocked,
+            "{flags:#x}：不確定第一鍵不送引擎"
+        );
+        assert_eq!(
+            field(Some(&ctx), 1, false),
+            Field::Private,
+            "{flags:#x}：之後以私人方式組字"
+        );
+    }
+    // 焦點不是原生 EDIT（IMM32 程式的畫布）：不知道欄位類別時仍擋第一鍵。
+    let ctx = host(ime, parent, Scope::NoProperty, TS_SS_TRANSITORY, 0);
+    assert_eq!(field(Some(&ctx), 1, false), Field::Blocked);
+    assert_eq!(field(Some(&ctx), 1, false), Field::Private);
+    unsafe {
+        let _ = DestroyWindow(ime);
+        let _ = DestroyWindow(parent);
+    }
+}
+
 #[test]
 fn native_edit_password_style_is_rechecked_within_the_same_context() {
     let _serial = crate::host_test_lock::serial();

@@ -33,21 +33,10 @@ use windows_core::{implement, ComObject, Interface};
 // 插入點探測改接 crate::caret。
 use crate::log::{self, guarded, object_created, object_destroyed, zdebug, zlog};
 
-/// 欄位政策。密碼、PIN、唯讀欄位不送引擎；無法判斷（不確定）時 fail-closed
-/// 視為 Private，且該 context 在目前 epoch 的第一鍵回 Blocked、不送引擎，
-/// 之後才以 Private 組字（SEC-11）。只標 IS_PRIVATE 的欄位
-/// （Chrome 無痕／訪客、Firefox 私密視窗的所有欄位都是）照常組字，但整段組字以
-/// private 送引擎：不學習、不補標點、不做神經重排，外殼也不讀前文。
-///
-/// 「沒有 InputScope 屬性」不算不確定：那是沒有實作這個屬性的舊程式（傳統
-/// EDIT／RichEdit、CUAS 橋接欄位），欄位類別由原生樣式與 MSAA 判定，見
-/// [`legacy_scope_field`]。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Field {
-    Blocked,
-    Private,
-    Open,
-}
+// 欄位政策（`Field`）與「讀不到 InputScope」時的判斷放在 `field_policy`：那份
+// 不碰 Win32，Linux 也編、也測。
+pub use crate::field_policy::Field;
+use crate::field_policy::{legacy_field, FocusKind, FocusObservation};
 
 /// probe 失敗時寫入診斷 log 的呼叫端上下文：哪個 callback、哪個鍵、啟用旗標。
 /// 只影響紀錄內容，不影響欄位判斷；測試用 [`Default`] 帶空值。
@@ -422,7 +411,8 @@ fn toggle_allowed(probed: Option<Field>) -> bool {
 
 /// 用 edit session 讀 InputScope：密碼、PIN 與 IS_PRIVATE 由 [`ScopeProbe`] 判斷並更新 cache；
 /// 停用與唯讀已在 [`field_at`] 的 [`disabled_field`] 先擋下。沒有 InputScope 屬性
-/// 的舊程式由 [`legacy_scope_field`] 依原生樣式／MSAA 判定；真的讀不到
+/// 的舊程式由 [`focus_observation`]＋[`crate::field_policy::legacy_field`] 依原生樣式／MSAA
+/// 判定（IMM32／CUAS 的暫時 context 用焦點的原生 EDIT）；真的讀不到
 /// （宿主拒絕、讀不到選取範圍或 scope 內容）視為不確定：Private 分類、第一鍵 Blocked。
 /// `key` 是這個 context 的 cache key，`generation` 是 probe 開始時的 epoch，交給
 /// [`ScopeProbe`] 在非同步 callback 回來時驗過期。
@@ -556,19 +546,50 @@ pub fn blocked_in_edit(ctx: &ITfContext, ec: u32, ui_less: bool) -> bool {
 
 /// 本執行緒目前的焦點視窗：必須是這個 context 的視窗（或其子視窗）、屬於本行程且可用。
 fn focused_window(ctx: &ITfContext) -> Option<HWND> {
+    let focus = focus_of_this_process()?;
+    unsafe {
+        let view = ctx.GetActiveView().and_then(|view| view.GetWnd()).ok()?;
+        (view == focus || IsChild(view, focus).as_bool()).then_some(focus)
+    }
+}
+
+/// 本執行緒目前的焦點視窗：屬於本行程且可用。
+fn focus_of_this_process() -> Option<HWND> {
     unsafe {
         let focus = GetFocus();
-        if focus.is_invalid() {
-            return None;
-        }
-        let view = ctx.GetActiveView().and_then(|view| view.GetWnd()).ok()?;
-        if view.is_invalid() || (view != focus && !IsChild(view, focus).as_bool()) {
+        if focus.is_invalid() || !IsWindowEnabled(focus).as_bool() {
             return None;
         }
         let mut pid = 0;
         GetWindowThreadProcessId(focus, Some(&mut pid));
-        (pid == std::process::id() && IsWindowEnabled(focus).as_bool()).then_some(focus)
+        (pid == std::process::id()).then_some(focus)
     }
+}
+
+/// 本執行緒的焦點是這個 IMM32／CUAS 暫時 context 的原生 EDIT（或 RichEdit）時回傳它。
+///
+/// IMM32 程式經系統相容層（CUAS）接 TSF，context 是暫時 context（`TS_SS_TRANSITORY`），
+/// active view 是系統的 IME 視窗而不是文字框：`focused_window` 的 view／焦點比對對不上
+/// （install-smoke 第 13 項的 tsf.log：`IMM32 程式經系統相容層 status=0x4 focus=Edit`，
+/// 欄位卻是 Blocked→Private，第一鍵被當成不確定而放給宿主，EDIT 收到字面 `j`）。
+/// IMM32 的文字框一定有系統插入點（見 [`english_passthrough`]），欄位類別也跟一般
+/// EDIT 一樣看原生樣式（ES_PASSWORD／ES_READONLY／EM_GETPASSWORDCHAR），所以改以本行程
+/// 焦點的原生 EDIT 為準；焦點不是原生 EDIT（Photoshop 的畫布等）時回 `None`，維持
+/// SEC-11 的 fail-closed。
+fn imm32_edit_focus(ctx: &ITfContext) -> Option<HWND> {
+    if !imm32_transient(static_flags(ctx)) {
+        return None;
+    }
+    let focus = focus_of_this_process()?;
+    window_class(focus)
+        .is_some_and(|class| native_edit_class(&class))
+        .then_some(focus)
+}
+
+/// 欄位視窗：焦點屬於這個 context 的 view 時用它；CUAS 暫時 context 的 IMM32 文字框
+/// 改以本行程焦點的原生 EDIT 為準（[`imm32_edit_focus`]）。
+fn field_window(ctx: &ITfContext) -> Option<HWND> {
+    focused_window(ctx).or_else(|| imm32_edit_focus(ctx))
 }
 
 /// 不讀文字，只檢查本執行緒目前焦點的原生控制項與可編輯文件。
@@ -576,7 +597,7 @@ fn focused_window(ctx: &ITfContext) -> Option<HWND> {
 /// 標準 EDIT／RichEdit 以原生樣式與密碼字元為準：宿主可能在建立後才加上 ES_PASSWORD，
 /// MSAA 不一定同步標成 PROTECTED，不能讓它把密碼欄翻成 Open。
 fn native_edit_allows(ctx: &ITfContext) -> bool {
-    focused_window(ctx).is_some_and(|focus| {
+    field_window(ctx).is_some_and(|focus| {
         if window_class(focus).is_some_and(|class| native_edit_class(&class)) {
             native_edit_is_plain(focus)
         } else {
@@ -588,7 +609,7 @@ fn native_edit_allows(ctx: &ITfContext) -> bool {
 /// 焦點的原生 EDIT 已經不是密碼／唯讀樣式（`Open` 快取不該存在，快取的 NativeEditStyle
 /// Blocked 也要作廢）。焦點不在原生 EDIT 或讀不到時回 false，保留原本的 Blocked。
 fn native_edit_style_cleared(ctx: &ITfContext) -> bool {
-    focused_window(ctx).is_some_and(|focus| {
+    field_window(ctx).is_some_and(|focus| {
         window_class(focus).is_some_and(|class| native_edit_class(&class))
             && native_edit_is_plain(focus)
     })
@@ -621,7 +642,7 @@ fn document_canvas(class: &str) -> bool {
 /// 組字（不學習、不讀前文）。宿主在密碼欄等處取消輸入法關聯或改用空 context 時，context_disabled 已先擋下；
 /// 標了 IS_PASSWORD 等的欄位讀得到 InputScope，不會走到這裡。
 fn custom_field_allows(ctx: &ITfContext) -> bool {
-    let Some(focus) = focused_window(ctx) else {
+    let Some(focus) = field_window(ctx) else {
         return false;
     };
     if window_class(focus).is_some_and(|class| native_edit_class(&class)) {
@@ -630,34 +651,42 @@ fn custom_field_allows(ctx: &ITfContext) -> bool {
     !accessible_secret(focus)
 }
 
-/// 讀不到 InputScope 時用焦點視窗判定欄位類別。
+/// 讀不到 InputScope 屬性時對焦點視窗的觀察值（交給
+/// [`crate::field_policy::legacy_field`]）。
 ///
-/// 傳統文字框（記事本類的 `Edit`／`RichEdit`、CUAS 橋接的相容層欄位）本來就
-/// 沒有 InputScope 屬性；那是「舊程式」，不是「不知道是不是密碼欄」。欄位類別
-/// 可以從焦點視窗的原生樣式與 MSAA 判定（[`native_edit_allows`] 同源），
-/// 所以照常組字，不是不確定。
-///
-/// 回 `None` 代表連焦點視窗都查不到（沒有 view、焦點不在本 context、不是本
-/// 行程）：這種情況維持 SEC-11 的 fail-closed，由 [`uncertain_field`] 擋下第一鍵。
-fn legacy_scope_field(ctx: &ITfContext) -> Option<Field> {
-    let focus = focused_window(ctx)?;
-    if window_class(focus).is_some_and(|class| native_edit_class(&class)) {
-        return Some(if native_edit_is_plain(focus) {
-            Field::Open
-        } else {
-            Field::Blocked
-        });
-    }
-    if document_canvas_allows(ctx) {
-        return Some(Field::Open);
-    }
-    if let Some(field) = xaml_island_field(ctx) {
-        return Some(field);
-    }
-    Some(if accessible_secret(focus) {
-        Field::Blocked
+/// 傳統文字框（記事本類的 `Edit`／`RichEdit`、CUAS 橋接的相容層欄位）本來就沒有
+/// InputScope 屬性；那是「舊程式」，不是「不知道是不是密碼欄」。欄位類別從焦點視窗的
+/// 原生樣式與 MSAA 判定；焦點屬於這個 context 的 view 時用它，IMM32／CUAS 的暫時
+/// context（view 是系統的 IME 視窗、不是文字框）改用焦點的原生 EDIT（[`imm32_edit_focus`]）。
+/// 回 `None` 代表連欄位視窗都查不到：維持 SEC-11 的 fail-closed，由 [`uncertain_field`]
+/// 擋下第一鍵。
+fn focus_observation(ctx: &ITfContext) -> Option<FocusObservation> {
+    let (focus, in_context) = match focused_window(ctx) {
+        Some(focus) => (focus, true),
+        None => (imm32_edit_focus(ctx)?, false),
+    };
+    let class = window_class(focus)?;
+    let kind = if native_edit_class(&class) {
+        FocusKind::NativeEdit {
+            plain: native_edit_is_plain(focus),
+        }
+    } else if document_canvas(&class) && !accessible_secret(focus) {
+        FocusKind::DocumentCanvas
+    } else if class == "InputSiteWindowClass" {
+        FocusKind::XamlIsland {
+            touch_prediction: static_flags(ctx)
+                & (TS_SS_TKBPREDICTIONENABLE | TS_SS_TKBAUTOCORRECTENABLE)
+                != 0,
+        }
     } else {
-        Field::Private
+        FocusKind::Other {
+            msaa_secret: accessible_secret(focus),
+        }
+    };
+    Some(FocusObservation {
+        in_context,
+        imm32_transient: imm32_transient(static_flags(ctx)),
+        kind,
     })
 }
 
@@ -764,8 +793,13 @@ fn static_flags(ctx: &ITfContext) -> u32 {
 }
 
 fn imm32_flags(static_flags: u32, activate_flags: u32) -> bool {
+    imm32_transient(static_flags) && activate_flags == 0
+}
+
+/// context 是 IMM32 程式經系統相容層（CUAS）建立的暫時 context：有 TS_SS_TRANSITORY、
+/// 沒有 TS_SS_NOHIDDENTEXT（Chromium 的 0xc 是 TSF 文字儲存，不算）。
+fn imm32_transient(static_flags: u32) -> bool {
     static_flags & (TS_SS_TRANSITORY | TS_SS_NOHIDDENTEXT) == TS_SS_TRANSITORY
-        && activate_flags == 0
 }
 
 fn imm32_without_caret(static_flags: u32, activate_flags: u32, caret: bool) -> bool {
@@ -951,8 +985,8 @@ impl ITfEditSession_Impl for ScopeProbe_Impl {
             // 沒有 scope 屬性的傳統文字框（記事本類的 EDIT／RichEdit）照常組字：
             // 這是舊程式，不是不確定，欄位類別由原生樣式／MSAA 判定。
             let Ok(prop) = self.ctx.GetAppProperty(&GUID_PROP_INPUTSCOPE) else {
-                let Some(field) = legacy_scope_field(&self.ctx) else {
-                    // 連焦點視窗都查不到：維持 SEC-11 的 fail-closed。
+                let Some(field) = focus_observation(&self.ctx).and_then(legacy_field) else {
+                    // 連欄位視窗都查不到：維持 SEC-11 的 fail-closed。
                     self.uncertain.set(true);
                     return Ok(Field::Private);
                 };

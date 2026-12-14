@@ -25,6 +25,10 @@ pub mod route;
 #[cfg(any(windows, test))]
 pub(crate) mod focus_clear;
 
+/// 讀不到 InputScope 屬性時的欄位政策（Linux 也編、也測）。
+#[cfg(any(windows, test))]
+pub(crate) mod field_policy;
+
 /// 快捷鍵 chord 的正規化（Linux 也編、也測）。
 pub mod chord;
 
