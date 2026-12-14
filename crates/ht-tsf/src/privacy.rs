@@ -38,6 +38,10 @@ use crate::log::{self, guarded, object_created, object_destroyed, zdebug, zlog};
 /// 之後才以 Private 組字（SEC-11）。只標 IS_PRIVATE 的欄位
 /// （Chrome 無痕／訪客、Firefox 私密視窗的所有欄位都是）照常組字，但整段組字以
 /// private 送引擎：不學習、不補標點、不做神經重排，外殼也不讀前文。
+///
+/// 「沒有 InputScope 屬性」不算不確定：那是沒有實作這個屬性的舊程式（傳統
+/// EDIT／RichEdit、CUAS 橋接欄位），欄位類別由原生樣式與 MSAA 判定，見
+/// [`legacy_scope_field`]。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Blocked,
@@ -310,8 +314,8 @@ fn disabled_field(ctx: &ITfContext, key: usize, cache: bool) -> Option<Field> {
 /// 先檢查明確停用的 context（不受 cache 影響），再查 [`FIELD_CACHE`]（key 是 ITfContext，
 /// 不同欄位分開）：只有明確的 `Blocked` 會命中，`Open`／`Private` 每次都重查。cache miss 才
 /// probe。probe 用 `TF_ES_ASYNCDONTCARE`：宿主同步完成時 [`ScopeProbe`] 直接更新 cache；回
-/// `TF_S_ASYNC` 時按鍵先放行（這裡是 cache miss，回 [`Field::Open`]），稍後 callback 更新 cache。
-/// 讀不到（宿主拒絕、Com 錯誤、沒有焦點文件）也回 Open，但不寫 cache，下次按鍵再試。
+/// `TF_S_ASYNC` 時還沒有結果，fail-closed。讀不到（宿主拒絕、Com 錯誤、沒有焦點文件）
+/// 同樣 fail-closed，下次按鍵再試。
 pub fn field_at(
     ctx: Option<&ITfContext>,
     client: u32,
@@ -365,7 +369,8 @@ fn field_at_internal(
                 field
             } else {
                 // 快取沒有資料（第一次、選取剛變更或收不到變更通知）：重查；
-                // 查不到 fail-closed（Private＋第一鍵擋下）。
+                // 沒有 InputScope 屬性的舊程式由原生樣式判定，真的讀不到才
+                // fail-closed（Private＋第一鍵擋下）。
                 zdebug!(
                     "field_at callback={} vk={} source=probe cache={} field=重查 ctx={:#x}",
                     context.callback,
@@ -416,8 +421,9 @@ fn toggle_allowed(probed: Option<Field>) -> bool {
 }
 
 /// 用 edit session 讀 InputScope：密碼、PIN 與 IS_PRIVATE 由 [`ScopeProbe`] 判斷並更新 cache；
-/// 停用與唯讀已在 [`field_at`] 的 [`disabled_field`] 先擋下。讀不到視為
-/// 不確定：Private 分類、第一鍵 Blocked。
+/// 停用與唯讀已在 [`field_at`] 的 [`disabled_field`] 先擋下。沒有 InputScope 屬性
+/// 的舊程式由 [`legacy_scope_field`] 依原生樣式／MSAA 判定；真的讀不到
+/// （宿主拒絕、讀不到選取範圍或 scope 內容）視為不確定：Private 分類、第一鍵 Blocked。
 /// `key` 是這個 context 的 cache key，`generation` 是 probe 開始時的 epoch，交給
 /// [`ScopeProbe`] 在非同步 callback 回來時驗過期。
 fn probe(
@@ -622,6 +628,37 @@ fn custom_field_allows(ctx: &ITfContext) -> bool {
         return native_edit_is_plain(focus);
     }
     !accessible_secret(focus)
+}
+
+/// 讀不到 InputScope 時用焦點視窗判定欄位類別。
+///
+/// 傳統文字框（記事本類的 `Edit`／`RichEdit`、CUAS 橋接的相容層欄位）本來就
+/// 沒有 InputScope 屬性；那是「舊程式」，不是「不知道是不是密碼欄」。欄位類別
+/// 可以從焦點視窗的原生樣式與 MSAA 判定（[`native_edit_allows`] 同源），
+/// 所以照常組字，不是不確定。
+///
+/// 回 `None` 代表連焦點視窗都查不到（沒有 view、焦點不在本 context、不是本
+/// 行程）：這種情況維持 SEC-11 的 fail-closed，由 [`uncertain_field`] 擋下第一鍵。
+fn legacy_scope_field(ctx: &ITfContext) -> Option<Field> {
+    let focus = focused_window(ctx)?;
+    if window_class(focus).is_some_and(|class| native_edit_class(&class)) {
+        return Some(if native_edit_is_plain(focus) {
+            Field::Open
+        } else {
+            Field::Blocked
+        });
+    }
+    if document_canvas_allows(ctx) {
+        return Some(Field::Open);
+    }
+    if let Some(field) = xaml_island_field(ctx) {
+        return Some(field);
+    }
+    Some(if accessible_secret(focus) {
+        Field::Blocked
+    } else {
+        Field::Private
+    })
 }
 
 /// Windows App SDK（WinUI 3）XAML island 的文字框：TextBox 沒設 InputScope 時讀取回 E_FAIL，
@@ -911,10 +948,37 @@ impl ITfEditSession_Impl for ScopeProbe_Impl {
         }
         let mut origin = CacheOrigin::Stable;
         let result = guarded("InputScope", || unsafe {
-            // 沒有 scope 屬性的傳統文字框可正常輸入；無法解讀的屬性則阻擋引擎處理。
+            // 沒有 scope 屬性的傳統文字框（記事本類的 EDIT／RichEdit）照常組字：
+            // 這是舊程式，不是不確定，欄位類別由原生樣式／MSAA 判定。
             let Ok(prop) = self.ctx.GetAppProperty(&GUID_PROP_INPUTSCOPE) else {
-                self.uncertain.set(true);
-                return Ok(Field::Private);
+                let Some(field) = legacy_scope_field(&self.ctx) else {
+                    // 連焦點視窗都查不到：維持 SEC-11 的 fail-closed。
+                    self.uncertain.set(true);
+                    return Ok(Field::Private);
+                };
+                // 原生樣式／MSAA 可能在同一 context 內改變；這種 Blocked
+                // 命中快取前要重新核對原生樣式。
+                origin = CacheOrigin::NativeEditStyle;
+                let detail = format!(
+                    "scope=no_property ui_less={} {} field={:?}",
+                    self.ui_less,
+                    missing_scope_context(&self.ctx),
+                    field
+                );
+                if field != Field::Open {
+                    log::once(&format!(
+                        "欄位政策：讀不到 InputScope，{} exe={} {}",
+                        if field == Field::Private {
+                            "以私人方式組字"
+                        } else {
+                            "無法判斷，按鍵放行給程式"
+                        },
+                        log::exe_name(),
+                        detail
+                    ));
+                }
+                zdebug!("field policy missing {}", detail);
+                return Ok(field);
             };
             let mut selected = [TF_SELECTION::default()];
             let mut fetched = 0;
