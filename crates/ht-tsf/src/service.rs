@@ -4381,6 +4381,36 @@ mod composition_state_tests {
         );
     }
 
+    /// 宿主不給唯讀 edit session（按鍵 callback 內讀不到欄位政策）時 fail-closed：
+    /// 第一鍵不送引擎，同一 epoch 的下一鍵以 Private 組字（SEC-11）。
+    #[test]
+    fn refused_field_probe_blocks_first_key_then_composes_private() {
+        let _serial = crate::host_test_lock::serial();
+        plain_keyboard();
+        // 欄位快取是行程全域；新 context 前先清空，避免指標重用命中上一支測試的結果。
+        crate::privacy::invalidate();
+        let (_doc, ctx) = super::support::host(super::support::Sync::Refuse);
+        let service = service_with_session();
+        let sink: ITfKeyEventSink = service.to_interface();
+        assert!(
+            !press(&sink, &ctx, VK_J, J_SCAN),
+            "讀不到欄位政策：第一鍵不送引擎"
+        );
+        assert_eq!(
+            service.state.borrow().session.sent.len(),
+            0,
+            "第一鍵不得送引擎"
+        );
+        assert!(!service.state.borrow().composing(), "第一鍵不建組字");
+        assert!(press(&sink, &ctx, VK_J, J_SCAN), "第二鍵以 Private 組字");
+        assert_eq!(
+            service.state.borrow().session.sent,
+            vec!["key".to_string()],
+            "第二鍵才送引擎"
+        );
+        assert!(service.state.borrow().composing(), "第二鍵開始組字");
+    }
+
     /// 失焦送出組字、清掉文件端旗標；重新聚焦後打鍵要建立新的組字。
     #[test]
     fn leave_focus_then_refocus_starts_a_new_composition() {
