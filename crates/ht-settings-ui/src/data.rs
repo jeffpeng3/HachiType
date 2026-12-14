@@ -290,10 +290,13 @@ mod tests {
         // 放一個角色的檔案，該角色就完整、其他仍缺少。
         fs::create_dir_all(dir.0.join("packs")).expect("建立 packs 目錄");
         fs::write(dir.0.join("packs/ja-lexicon-mozc-v2.pack"), b"pack").expect("寫入 pack");
+        fs::write(dir.0.join("packs/ja-lexicon-mozc-v2.manifest.json"), b"{}")
+            .expect("寫入 manifest");
         let status = DataStatus::probe(&dir.0, &dir.0.join("settings.json"), FileState::Ok);
         let ja = &status.roles[0];
-        assert!(ja.complete(), "日文 pack 存在時角色應完整");
-        assert_eq!(ja.present.len(), 1);
+        // 日文詞典角色由 catalog 的 pack 與 manifest 兩項組成，兩份都在才算完整。
+        assert!(ja.complete(), "日文 pack 與 manifest 都在時角色應完整");
+        assert_eq!(ja.present.len(), 2);
     }
 
     #[test]

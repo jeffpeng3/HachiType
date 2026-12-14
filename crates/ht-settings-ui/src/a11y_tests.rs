@@ -519,7 +519,12 @@ fn header_shows_title_path_and_no_restart_button(cx: &mut TestAppContext) {
 fn general_switch_and_dropdown_are_labelled(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("general");
-    let (handle, _) = open_settings(cx, &dir);
+    // 注音符號頁的群組比預設 720 高；視窗開高一點，a11y 樹才包含「輸出」群組。
+    let view = SettingsView::load(&LaunchOptions {
+        data_root: dir.0.clone(),
+        settings_path: dir.settings(),
+    });
+    let (handle, _) = open_view_sized(cx, view, 1080., 2600.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         // 注音頁（預設開啟）的開關與下拉要有可辨識的 label。
@@ -528,21 +533,23 @@ fn general_switch_and_dropdown_are_labelled(cx: &mut TestAppContext) {
             Some("學習"),
             "注音頁要有「學習」開關"
         );
+        // 下拉的可存取名稱是「標題：目前值」（gpui-component 的 DropdownField），
+        // 不是只有標題；這裡一起驗標題與目前值都在。
         assert_eq!(
-            window.find_by_label("輸出字形").label(),
-            Some("輸出字形"),
+            window.find_by_label("輸出字形: 繁體").label(),
+            Some("輸出字形: 繁體"),
             "注音頁要有「輸出字形」下拉"
         );
         show_input_page(window, cx);
         assert_eq!(
-            window.find_by_label("主要語言").label(),
-            Some("主要語言"),
+            window.find_by_label("主要語言: 中文").label(),
+            Some("主要語言: 中文"),
             "輸入頁要有「主要語言」下拉"
         );
         assert_eq!(
-            window.find_by_label("Emoji 選單").label(),
-            Some("Emoji 選單"),
-            "輸入頁要有「Emoji 選單」開關"
+            window.find_by_label("Emoji 選單: 按 = 開啟").label(),
+            Some("Emoji 選單: 按 = 開啟"),
+            "輸入頁要有「Emoji 選單」下拉"
         );
     })
     .expect("更新視窗");
@@ -557,7 +564,7 @@ fn data_page_lists_all_roles(cx: &mut TestAppContext) {
         settings_path: dir.settings(),
     });
     // 資料頁列全部 7 個角色，視窗開高一點讓整頁都在 a11y 樹裡。
-    let (handle, _) = open_view_sized(cx, view, 1080., 1800.);
+    let (handle, _) = open_view_sized(cx, view, 1080., 2600.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.within("settings-sidebar").click("0-4", cx);
