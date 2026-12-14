@@ -118,22 +118,30 @@ mod tests {
         assert_eq!(m.kappa("少見"), 1.0);
     }
 
-    /// PERF-4 量測（合成資料）：`cargo test --release -p ht-core
-    /// perf_bench -- --ignored --nocapture`。舊版每次查詢 O(bi) 重建，
-    /// 新版第一次建索引後 O(log n)。
+    /// PERF-4 量測（合成資料）：舊版每次查詢 O(bi) 重建，新版第一次建索引後
+    /// O(log n)。
+    ///
+    /// 量的是**執行緒 CPU time**（共用 helper `ht_testdata::cpu`），不是
+    /// wall-clock：平行 nextest 或其他程序搶 CPU 時 wall-clock 會被排程拉長。
+    /// 預算只在 release 斷言，debug 仍會跑完並印出量測值。
     #[test]
-    #[ignore = "量測用，手動 release 跑"]
     fn perf_bench_diversity_cached_query() {
         let mut m = model();
         for i in 0..2000 {
             m.observe(&format!("左{}", i % 100), &format!("詞{i}"), 0.25);
         }
-        let start = std::time::Instant::now();
+        let start = ht_testdata::cpu::now();
         let mut acc = 0.0;
         for _ in 0..10_000 {
             acc += m.diversity("左1");
         }
-        eprintln!("diversity 10k queries: {:?} acc={acc}", start.elapsed());
+        let elapsed = ht_testdata::cpu::elapsed(&start);
+        eprintln!("diversity 10k queries：CPU {elapsed:?} acc={acc}");
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed < std::time::Duration::from_millis(20),
+            "10k 次 diversity 查詢 CPU {elapsed:?} 超過 20ms：應走 O(log n) 快取索引，不是每次 O(bi) 重建"
+        );
     }
 
     #[test]

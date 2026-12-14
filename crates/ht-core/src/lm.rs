@@ -595,15 +595,25 @@ mod tests {
     use super::*;
 
     /// PERF-4 量測（合成）：舊版每次 bi() 重建 256 格 powf 表。
+    ///
+    /// 量的是**執行緒 CPU time**（共用 helper `ht_testdata::cpu`），不是
+    /// wall-clock：平行 nextest 或其他程序搶 CPU 時 wall-clock 會被排程拉長，
+    /// CPU time 才反映這段查表真正花掉的計算。預算只在 release 斷言，debug
+    /// 的最佳化程度不具代表性；debug 仍會跑完並印出量測值。
     #[test]
-    #[ignore = "量測用，手動 release 跑"]
     fn perf_bench_quantize_table_lookup() {
-        let start = std::time::Instant::now();
+        let start = ht_testdata::cpu::now();
         let mut acc = 0.0;
         for i in 0..1_000_000usize {
             acc += quantize_table()[i % 256];
         }
-        eprintln!("quantize_table 1M lookups: {:?} acc={acc}", start.elapsed());
+        let elapsed = ht_testdata::cpu::elapsed(&start);
+        eprintln!("quantize_table 1M lookups：CPU {elapsed:?} acc={acc}");
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed < std::time::Duration::from_millis(20),
+            "1M 次查表 CPU {elapsed:?} 超過 20ms：舊版每次 bi() 重建 powf 表才會這麼慢"
+        );
     }
 
     #[test]
