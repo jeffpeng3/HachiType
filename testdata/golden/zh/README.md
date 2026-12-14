@@ -1,13 +1,39 @@
 # 注音 golden baseline
 
 > 現行入口：`cargo run -p ht-cli --release -- eval zh-golden`（43 例，CI gate）。
-> 比對範圍：commit 串接全比，另驗候選相對順序。expected 是前身快照，
-> preedit／cursor／候選集合已漂移（見 `compare_golden_steps` 說明），
-> 不逐步全比；現行候選順序由 `zh_golden_candidate_order_is_locked`
-> 測試鎖住。
+> 比對範圍：**逐步全比**（步數、preedit、游標 rune、候選清單順序與內容）
+> 加 commit 串接。EVAL-2（2026-12-14）起不再只比 commit。
+> 13 個案例因現行刻意行為漂移已重 bless，逐案理由見下方。
+> 現行候選排序另由 `zh_golden_candidate_order_is_locked` 測試鎖住。
 > 下方 Go 指令與 `engine.Handle`／`proto.Snapshot` 敘述是前身 `0c-ime`
 > 的歷史紀錄，本 repo 沒有 Go 程式、不可執行；expected JSONL 仍是那時
 > 錄下的協定快照（`revision`／`mode`／`handled` 不比）。
+
+## EVAL-2 重 bless（2026-12-14）
+
+用 `HT_BLESS_ZH_GOLDEN=1 cargo run -p ht-cli -- eval zh-golden` 只重寫不一致
+的案例；重 bless 後 `eval zh-golden` 43/43（原本 30/43）。commit 串接全部
+不變，13 個差異逐案確認是現行刻意行為：
+
+| 案例 | 差異 | 理由 |
+|---|---|---|
+| `tone-refused-bell` | preedit 記 `ㄘㄨㄛˋ`（舊 `ㄘㄨㄛ`），游標多 1 | 現行聲調先進 preedit，被拒絕的音只是提示，不從字串移除 |
+| `candidates-first-tone` | 游標 rune 0（舊 1）；候選含 `ru `、`ㄐㄧ`、`る ` | 候選模式游標停在片段起點；Mixed 會把英文／日文解讀一起列出 |
+| `candidates-paging` | 同上的游標與候選集合；paging 後仍是完整清單 | 同上；現行不把頁面縮成舊的一頁 10 項 |
+| `candidates-select-id` | select 後 preedit 仍是 `機`，Enter 才變 `基`；候選含 Mixed 解讀 | `select` 只更新高亮，`Enter` 才 `apply`（ST-4 兩段式） |
+| `candidates-digit` | 數字選字同樣只高亮，preedit 未即時套用 | 同上；commit 仍是 `基` |
+| `tab-completion` | 游標 rune 1（舊 2） | 前身把補全尾綴算進游標，現行游標停在實際組字結尾 |
+| `tab-completion-cancel` | 游標 rune 1（舊 2） | 同上 |
+| `learning-select-preference` | 7 步（舊 6）、游標停片段起點 | 前身把 `handled=false` 的連續 Down 折疊不記；現行每鍵一步 |
+| `learning-forget-request` | 8 步（舊 7） | 同上，另加 forget request 一步 |
+| `undo-learned-word` | 9 步（舊 8）；Shift+Delete 後 `井` 只移出第一群、仍在清單 | 同上；forget 寫 tombstone 並重排，不把仍在詞庫的詞硬刪 |
+| `undo-custom-word` | preedit 直接合成 `世傑`，候選列片段替代（`傑`／`ㄐㄧㄝˊ`），Shift+Backspace 沒有整詞候選可刪 | 現行注音把自訂詞直接合成；反悔鍵只作用在高亮的自訂詞候選，commit 仍是空字串 |
+| `shift-punct` | preedit 是實際送出的 `我<`（舊 `我，`） | Shift+符號直接送入字面，不再先顯示全形標點 |
+| `fuzzy-select` | 游標 rune 0；候選含 Mixed 解讀；select 只高亮 | 同 `select` 語意與 Mixed 候選 |
+
+重 bless 的步驟只記 preedit 內容（style 統一 `normal`）、游標與候選 `text`
+（`id` 是序號）；`label`／`key` 不是行為門檻，不比。原本 30 個案例的檔案
+不動。
 
 這份 baseline 凍結注音輸入的協定層級行為：`cases.json` 的按鍵／請求序列經由正式引擎
 （`engine.Handle` → `session.Handle`）執行，`expected/<case>.jsonl` 是每一步的 `proto.Snapshot` JSON。

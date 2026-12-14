@@ -143,9 +143,9 @@ cargo test --workspace --doc      # nextest 不跑 doctest
 本機未設 `HT_REQUIRE_DATA` 時，缺資料會印 `SKIP：` 並跳過；CI 設
 `HT_REQUIRE_DATA=1`，缺資料直接失敗。
 `ht-cli eval zh-golden` 未達 43/43 或案例數不是 43 時會非零 exit，CI 有這一步。
-比對範圍：commit 串接全比，另驗候選相對順序（expected 是前身快照，
-preedit／cursor 已漂移不逐步全比；現行候選順序由測試鎖住，見
-`testdata/golden/zh/README.md`）。
+比對範圍：逐步全比（步數、preedit、游標、候選順序與內容）加 commit 串接；
+expected 是前身快照，13 個案例已於 EVAL-2 依現行刻意行為重 bless 並逐案記
+理由（見 `testdata/golden/zh/README.md`）。現行候選順序另有測試鎖住。
 開發期間的內圈用 `scripts/test-plan.sh --run`（只跑受影響範圍），
 細節見 [`docs/port/testing.md`](docs/port/testing.md) 與
 [`docs/blaze.md`](docs/blaze.md)。

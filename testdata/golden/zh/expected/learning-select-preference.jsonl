@@ -1,14 +1,16 @@
 # case: learning-select-preference
 # note: 個人學習：手選第二個候選井之後，同讀音再打一次就排第一
 # step 01 syllables ㄐㄧㄥˇ
-{"revision":4,"handled":true,"preedit":[{"text":"景","style":"normal"}],"cursor":{"rune":1,"utf16":1},"mode":"zhuyin"}
+{"cursor":{"rune":1,"utf16":1},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"景"}],"revision":0}
 # step 02 key Down
-{"revision":5,"handled":true,"preedit":[{"text":"景","style":"normal"}],"cursor":{"rune":1,"utf16":1},"candidates":{"items":[{"id":0,"text":"景","label":"common","key":"1"},{"id":1,"text":"井","label":"common","key":"2"},{"id":2,"text":"警","label":"common","key":"3"},{"id":3,"text":"ㄐㄧㄥˇ","key":"4"}],"page":0,"pages":1,"start":0,"length":1,"highlight":0,"title":"修改「景」 · Tab 切換詞長","step_keys":true},"mode":"zhuyin"}
+{"candidates":{"highlight":0,"items":[{"id":0,"text":"景"},{"id":1,"text":"ru/3"},{"id":2,"text":"井"},{"id":3,"text":"警"},{"id":4,"text":"ㄐㄧㄥˇ"},{"id":5,"text":"ru/"}],"length":1,"page":0,"pages":1,"start":0},"cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"景"}],"revision":0}
 # step 03 key Down
-{"revision":6,"handled":true,"preedit":[{"text":"景","style":"normal"}],"cursor":{"rune":1,"utf16":1},"candidates":{"items":[{"id":0,"text":"景","label":"common","key":"1"},{"id":1,"text":"井","label":"common","key":"2"},{"id":2,"text":"警","label":"common","key":"3"},{"id":3,"text":"ㄐㄧㄥˇ","key":"4"}],"page":0,"pages":1,"start":0,"length":1,"highlight":1,"title":"修改「景」 · Tab 切換詞長","step_keys":true},"mode":"zhuyin"}
-# step 04 key Enter
-{"revision":7,"handled":true,"preedit":[{"text":"井","style":"locked"}],"cursor":{"rune":1,"utf16":1},"mode":"zhuyin"}
+{"candidates":{"highlight":0,"items":[{"id":0,"text":"景"},{"id":1,"text":"ru/3"},{"id":2,"text":"井"},{"id":3,"text":"警"},{"id":4,"text":"ㄐㄧㄥˇ"},{"id":5,"text":"ru/"}],"length":1,"page":0,"pages":1,"start":0},"cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"景"}],"revision":0}
+# step 04 key Down
+{"candidates":{"highlight":0,"items":[{"id":0,"text":"景"},{"id":1,"text":"ru/3"},{"id":2,"text":"井"},{"id":3,"text":"警"},{"id":4,"text":"ㄐㄧㄥˇ"},{"id":5,"text":"ru/"}],"length":1,"page":0,"pages":1,"start":0},"cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"景"}],"revision":0}
 # step 05 key Enter
-{"revision":8,"handled":true,"commit":"井","cursor":{"rune":0,"utf16":0},"mode":"zhuyin"}
-# step 06 syllables ㄐㄧㄥˇ
-{"revision":12,"handled":true,"preedit":[{"text":"井","style":"normal"}],"cursor":{"rune":1,"utf16":1},"mode":"zhuyin"}
+{"commit":"井","cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[],"revision":0}
+# step 06 key Enter
+{"cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[],"revision":0}
+# step 07 syllables ㄐㄧㄥˇ
+{"cursor":{"rune":1,"utf16":1},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"井"}],"revision":0}

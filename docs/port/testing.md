@@ -160,11 +160,12 @@ load 又升高……在門檻附近反覆震盪。而且 `loadavg` 是過去 1 �
 CI 的 `linux` nextest 與 `test-compat` 都設 `HT_REQUIRE_DATA=1`，所以缺資料
 不會被跳過。`linux` job 另外跑 `cargo run -q -p ht-cli -- eval zh-golden` 當
 注音 golden gate：案例數必須是 43，且全部通過；未達 43/43 或案例數不是 43
-時 `ht-cli` 以非零 exit 結束，CI 就紅。比對範圍：commit 串接全比，另驗候選相對順序。expected 是前身協定
-快照，preedit／cursor／候選集合已漂移（候選模式 cursor 停片段起點、
-候選混入 Mixed 解讀、`max_candidates` 較小），逐步全比只會誤報；
-現行候選順序由 `zh_golden_candidate_order_is_locked` 鎖住。
-`revision`／`mode`／`handled` 是前身協定欄位不比。
+時 `ht-cli` 以非零 exit 結束，CI 就紅。比對範圍：逐步全比（步數、preedit、
+游標 rune、候選清單順序與內容）加 commit 串接。expected 是前身協定快照，
+13 個案例因現行刻意行為漂移（候選模式游標停片段起點、候選混入 Mixed 解讀、
+select 只高亮、Shift+符號直接送 `<`、前身折疊 handled=false 的步驟）已在
+EVAL-2 重 bless 並逐案記理由（`testdata/golden/zh/README.md`）；
+`revision`／`mode`／`handled` 仍是前身協定欄位不比。
 
 注音 golden 與 mixed golden 已進版控，放在 repo 的 `testdata/golden/`。
 `eval zh-golden` 未指定 `--testdata` 時優先讀這一份，不需要 `HT_TESTDATA`；
