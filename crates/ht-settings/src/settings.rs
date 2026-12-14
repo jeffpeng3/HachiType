@@ -157,7 +157,7 @@ const RETIRED_KEYS: [&str; 26] = [
 pub enum FileState {
     /// 讀取成功。
     Ok,
-    /// 檔案不存在（含舊路徑也不存在）。
+    /// 檔案不存在。
     Missing,
     /// 檔案不是可解析的 JSON 物件。
     Corrupt,
@@ -1051,7 +1051,7 @@ impl<'de> Deserialize<'de> for Settings {
 /// 讀取設定檔的完整結果。
 #[derive(Debug)]
 pub struct Report {
-    /// 實際讀取的路徑；新舊檔都不存在時為指定的新路徑。
+    /// 實際讀取的路徑；檔案不存在時為指定的路徑。
     pub path: PathBuf,
     /// 設定值。
     pub settings: Settings,
@@ -1074,7 +1074,7 @@ fn read_file(path: &Path) -> (Vec<u8>, bool, Option<io::Error>) {
         Ok(bytes) => (bytes, false, None),
         Err(err) if err.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
             Err(stat_err) if stat_err.kind() == io::ErrorKind::NotFound => (Vec::new(), true, None),
-            // 存在但目標遺失的符號連結：不可當成缺檔而退回舊檔。
+            // 存在但目標遺失的符號連結：不可當成缺檔。
             _ => (Vec::new(), false, Some(err)),
         },
         Err(err) => (Vec::new(), false, Some(err)),
@@ -1083,22 +1083,10 @@ fn read_file(path: &Path) -> (Vec<u8>, bool, Option<io::Error>) {
 
 /// 讀取設定。
 ///
-/// 新路徑不存在時才讀 Linux 的舊路徑；兩者都不存在回傳預設值。個別欄位讀不懂
-/// 只有那個欄位退回預設，不算錯誤。
+/// 檔案不存在時回傳平台預設值。個別欄位讀不懂只有那個欄位退回預設，不算錯誤。
 pub fn read(path: &Path, goos: &str) -> Report {
-    let (mut bytes, mut missing, mut failure) = read_file(path);
-    let mut actual = path.to_path_buf();
-    if missing {
-        if let Some(legacy) = paths::legacy_path(path) {
-            let (old, old_missing, old_error) = read_file(&legacy);
-            if !old_missing {
-                bytes = old;
-                actual = legacy;
-                missing = false;
-                failure = old_error;
-            }
-        }
-    }
+    let (bytes, missing, failure) = read_file(path);
+    let actual = path.to_path_buf();
     if missing {
         return Report {
             path: actual,
@@ -1267,14 +1255,6 @@ pub fn keep_toggle_key(path: &Path, value: &str) -> Result<bool, SettingsError> 
     let (bytes, missing, failure) = read_file(path);
     if let Some(err) = failure {
         return Err(SettingsError::Io(err));
-    }
-    if missing {
-        if let Some(legacy) = paths::legacy_path(path) {
-            if !read_file(&legacy).1 {
-                // 讀的是舊路徑的設定：不在新路徑另寫一份把它蓋掉。
-                return Ok(false);
-            }
-        }
     }
     let entry = serde_json::to_string(value).unwrap_or_default();
     let out = if missing {

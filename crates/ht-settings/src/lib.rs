@@ -17,7 +17,7 @@ pub mod settings;
 
 pub use change::change;
 pub use keybinds::{Chord, ChordError, Keybinds};
-pub use paths::{legacy_path, settings_path, settings_path_for_store};
+pub use paths::{settings_path, settings_path_for_store};
 pub use profiles::{Profile, ProfileAction};
 pub use settings::{
     keep_toggle_key, keys, load, quarantine, quarantine_now, read, recover, save, FileState,

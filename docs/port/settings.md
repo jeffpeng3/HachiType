@@ -7,6 +7,9 @@
 ## 檔案位置與優先序
 
 - `--settings <path>` 有給就讀它；否則用 `ht_settings::paths::settings_path(資料根目錄)`。
+- Linux 的標準資料目錄是 `$XDG_DATA_HOME/hachitype`（未設時
+  `~/.local/share/hachitype`），`settings.json` 直接放在資料根目錄；不讀也不搬
+  舊的 `0c`／`zuin` 目錄。
 - 沒有資料根目錄（`--allow-empty-data` 且沒給 `--settings`）時不讀檔，使用平台
   預設值。
 - 優先序：CLI（`--neural`）→ `settings.json` 的 `ja_neural_mode` →
