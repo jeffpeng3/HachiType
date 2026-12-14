@@ -26,10 +26,23 @@
 //! 資料（`build-zh`、`build-zh-bigram`、`english`、日文 pack）不存在時整支測試
 //! 跳過，照既有 ht-core 測試的 pattern 走 `ht_testdata::report_missing`：
 //! 本機未設 `HT_REQUIRE_DATA` 時印 `SKIP：` 跳過（`test-windows` 無資料包
-//! 就靠這個語意），CI 設 `HT_REQUIRE_DATA=1` 時缺資料直接 panic。bopomola
-//! 的 20 題另外從 repo 的兄弟目錄 `eval/bopomola`（由 git 共同目錄推出）
-//! 讀；同樣走 `report_missing`，所以 CI 必須比滿全部 31 案，缺讀音檔
-//! 不能再靜默只比 11 案。
+//! 就靠這個語意），CI 設 `HT_REQUIRE_DATA=1` 時缺資料直接 panic。
+//!
+//! bopomola 那 20 題的輸入按鍵有兩條來源，兩條都不需要把產生的讀音檔放進
+//! 版控（`generated/*.readings` 是小麥注音詞庫的衍生工作，見 `.gitignore`）：
+//!
+//! 1. 讀音檔存在時照舊用它：先找 repo 內的
+//!    `testdata/eval/bopomola/generated/daily.readings`（本機若產生在 repo 內），
+//!    再退回 repo 上一層共用根（由 git 共同目錄推出）的同名本機快取。
+//! 2. 兩者都沒有（CI 就是這樣：資料包不含 `eval/`）時，改用 fixture 已記錄的
+//!    按鍵序列當輸入，目標句從 tracked 的 `testdata/eval/bopomola/sets/daily.txt`
+//!    依同序取得。fixture 的 `keys` 本來就是讀音檔推導出來的按鍵，所以 CI
+//!    一樣比滿 31 案，只差那 20 題的輸入由 fixture 自己提供（輸出、候選、
+//!    oracle 仍逐欄比對）。
+//!
+//! 所以 `HT_REQUIRE_DATA=1` 時一定要比滿 31 案；不再因為缺讀音檔靜默只比
+//! 11 案。`HT_CANDIDATE_GOLDEN_NO_READINGS=1` 會強制走第 2 條來源，用來在
+//! 有讀音檔的機器上驗 CI 那條路徑。
 //!
 //! 這個 fixture 凍結的是 ht-core 的統計路徑：沒有載入 zh-select 模型、沒有日文
 //! 神經重排，所以同一份資料根、同一份程式重跑會逐位元相同。`max_candidates`
@@ -63,10 +76,59 @@ const ORACLE_TOP10: usize = 10;
 /// 候選數上限；等於一個直欄的選字量，讓每個索引都能重播比對。
 const MAX_CANDIDATES: usize = 10;
 
-/// bopomola 的讀音檔（repo 的兄弟目錄 `eval/bopomola` 下的本機快取）；前 20
-/// 題收進 fixture。找不到 git 工作區時回 `None`。
-fn bopomola_readings() -> Option<PathBuf> {
-    ht_testdata::shared_root().map(|dir| dir.join("eval/bopomola/generated/daily.readings"))
+/// bopomola 讀音檔在評測集根目錄下的相對路徑（產生的本機快取，不進版控）。
+const READINGS_REL: &str = "eval/bopomola/generated/daily.readings";
+
+/// tracked 的 bopomola 日常集（CC0）：`前文|句子`，與讀音檔同序。
+const DAILY_SET_REL: &str = "eval/bopomola/sets/daily.txt";
+
+/// 讀音檔的候選位置，依序是 repo 內、repo 上一層共用根；前 20 題收進
+/// fixture。純函式，方便測順序。
+fn readings_candidates(repo: &Path, shared: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = vec![repo.join(READINGS_REL)];
+    if let Some(shared) = shared {
+        out.push(shared.join(READINGS_REL));
+    }
+    out
+}
+
+/// 讀 bopomola 讀音檔：repo 內優先，其次共用根的本機快取；兩者都沒有回 `None`。
+fn readings_text_from(repo: &Path, shared: Option<&Path>) -> Option<String> {
+    readings_candidates(repo, shared)
+        .iter()
+        .find_map(|path| std::fs::read_to_string(path).ok())
+}
+
+/// 本機實際可用的讀音檔內容（`None`＝repo 與共用根都沒有，例如 CI）。
+fn readings_text() -> Option<String> {
+    readings_text_from(&ht_testdata::repo_testdata(), ht_testdata::shared_root())
+}
+
+/// 負控制：`HT_CANDIDATE_GOLDEN_NO_READINGS=1` 強制走 fixture 按鍵，
+/// 用來在有讀音檔的機器上驗 CI 那條路徑。
+fn forced_fixture_keys() -> bool {
+    std::env::var_os("HT_CANDIDATE_GOLDEN_NO_READINGS").is_some()
+}
+
+/// tracked 的 `sets/daily.txt` 前 [`BOPOMOLA_LIMIT`] 句目標句（與讀音檔同序）。
+///
+/// 讀音檔缺席時用它補目標句；檔案本身進版控（CC0），不依賴資料根。
+fn daily_sentences() -> Vec<String> {
+    let path = ht_testdata::repo_testdata().join(DAILY_SET_REL);
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        panic!(
+            "讀 {} 失敗：{err}；這是 repo 內 tracked 的 CC0 集，不該缺",
+            path.display()
+        )
+    });
+    raw.lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split('|').nth(1))
+        .map(str::trim)
+        .filter(|sentence| !sentence.is_empty())
+        .take(BOPOMOLA_LIMIT)
+        .map(str::to_string)
+        .collect()
 }
 
 /// 收進 fixture 的 bopomola 題數。
@@ -193,6 +255,22 @@ impl Tok {
             Tok::Enter => Key::new(KeyCode::Enter, None, false),
         }
     }
+
+    /// [`Tok::label`] 的反向：把 fixture 記的按鍵標籤還原成 token。
+    fn parse(label: &str) -> Option<Tok> {
+        match label {
+            "<space>" => Some(Tok::Space),
+            "<left>" => Some(Tok::Left),
+            "<enter>" => Some(Tok::Enter),
+            _ => {
+                let mut chars = label.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(ch), None) => Some(Tok::Ch(ch)),
+                    _ => None,
+                }
+            }
+        }
+    }
 }
 
 fn chars(text: &str) -> Vec<Tok> {
@@ -254,21 +332,25 @@ fn all_cases() -> Vec<CaseSpec> {
     cases
 }
 
-/// 讀 bopomola 前 20 題的讀音，轉成鍵盤按鍵；檔案缺席時回空清單。
+/// 讀 bopomola 前 20 題的讀音，轉成鍵盤按鍵。
+///
+/// 讀音檔（repo 內或共用根）存在時用它推導按鍵；兩者都沒有時退回 fixture
+/// 已記錄的按鍵，所以 CI 一樣有 20 題。
 fn bopomola_cases() -> Vec<CaseSpec> {
-    let Some(readings) = bopomola_readings() else {
-        ht_testdata::report_missing(&format!(
-            "找不到 git 工作區，無法定位 bopomola 讀音，跳過前 {BOPOMOLA_LIMIT} 題"
-        ));
-        return Vec::new();
-    };
-    let Ok(raw) = std::fs::read_to_string(&readings) else {
-        ht_testdata::report_missing(&format!(
-            "找不到 bopomola 讀音 {}，跳過前 {BOPOMOLA_LIMIT} 題",
-            readings.display()
-        ));
-        return Vec::new();
-    };
+    if !forced_fixture_keys() {
+        if let Some(raw) = readings_text() {
+            return bopomola_cases_from_readings(&raw);
+        }
+        eprintln!(
+            "candidate_golden：找不到 bopomola 讀音檔（repo 與共用根都沒有），改用 fixture 記錄的按鍵序列，目標句取自 {}",
+            ht_testdata::repo_testdata().join(DAILY_SET_REL).display()
+        );
+    }
+    bopomola_cases_from_fixture()
+}
+
+/// 用讀音檔推導前 20 題的按鍵；讀音轉不成按鍵的題目跳過並註記。
+fn bopomola_cases_from_readings(raw: &str) -> Vec<CaseSpec> {
     let keyboard = Keyboard::standard();
     let mut out = Vec::new();
     for (index, line) in raw
@@ -302,6 +384,49 @@ fn bopomola_cases() -> Vec<CaseSpec> {
         }
     }
     out
+}
+
+/// 讀音檔缺席時（CI）用 fixture 已記錄的按鍵序列當輸入。
+///
+/// fixture 的 `keys` 就是當初用讀音檔推導出來的按鍵，逐字相同；目標句從
+/// tracked 的 `sets/daily.txt` 依同序取得（與 `daily.readings` 同序），所以
+/// 不必把產生的讀音檔放進版控也能比滿 31 案。只有那 20 題的輸入來自
+/// fixture，輸出（候選、選字、oracle）仍逐欄比對。
+fn bopomola_cases_from_fixture() -> Vec<CaseSpec> {
+    let golden = load_fixture();
+    let goals = daily_sentences();
+    let recorded = golden
+        .cases
+        .iter()
+        .filter(|case| case.id.starts_with("bopomola-"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        recorded.len(),
+        BOPOMOLA_LIMIT,
+        "fixture 應有 {BOPOMOLA_LIMIT} 個 bopomola 案例；用 HT_BLESS=1 重新產生"
+    );
+    assert_eq!(
+        goals.len(),
+        BOPOMOLA_LIMIT,
+        "{} 應至少有 {BOPOMOLA_LIMIT} 句（與 daily.readings 同序）",
+        ht_testdata::repo_testdata().join(DAILY_SET_REL).display()
+    );
+    recorded
+        .into_iter()
+        .zip(goals)
+        .map(|(case, goal)| CaseSpec {
+            id: case.id.clone(),
+            tokens: case
+                .keys
+                .iter()
+                .map(|label| {
+                    Tok::parse(label)
+                        .unwrap_or_else(|| panic!("{}：無法解析 fixture 的按鍵 {label:?}", case.id))
+                })
+                .collect(),
+            goal: Some(goal),
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -621,8 +746,9 @@ fn compare_case(want: &Case, got: &Case) {
 
 /// 依 fixture 的順序逐案產生、比對。
 ///
-/// bopomola 讀音檔缺席時，fixture 裡那 20 題只跳過並註記，其他案例照常比對。
-/// 逐案比對讓不一致在第一個案例就 Fail，不必先跑完整份。
+/// bopomola 那 20 題的輸入一定會湊齊（讀音檔或 fixture 記錄的按鍵），所以
+/// `HT_REQUIRE_DATA=1` 時固定比滿 [`EXPECTED_CASES`] 案。逐案比對讓不一致在
+/// 第一個案例就 Fail，不必先跑完整份。
 fn run_compare() {
     if blessed() {
         return;
@@ -661,7 +787,10 @@ fn run_compare() {
                 break want;
             }
             if want.id.starts_with("bopomola-") && !actual_ids.contains(want.id.as_str()) {
-                eprintln!("SKIP：fixture 的 {} 因 bopomola 讀音缺席略過比對", want.id);
+                eprintln!(
+                    "SKIP：fixture 的 {} 這次沒有對應輸入（fixture 與後備按鍵不一致），略過比對",
+                    want.id
+                );
                 continue;
             }
             panic!(
@@ -674,7 +803,10 @@ fn run_compare() {
     }
     for want in want_iter {
         if want.id.starts_with("bopomola-") && !actual_ids.contains(want.id.as_str()) {
-            eprintln!("SKIP：fixture 的 {} 因 bopomola 讀音缺席略過比對", want.id);
+            eprintln!(
+                "SKIP：fixture 的 {} 這次沒有對應輸入（fixture 與後備按鍵不一致），略過比對",
+                want.id
+            );
             continue;
         }
         panic!("fixture 缺少案例 {}；用 HT_BLESS=1 重新產生", want.id);
@@ -686,9 +818,10 @@ fn run_compare() {
         );
     } else if compared != EXPECTED_CASES {
         eprintln!(
-            "SKIP：candidate golden 只比了 {compared}/{EXPECTED_CASES} 案（缺 bopomola 讀音）；CI 設 HT_REQUIRE_DATA=1 會直接失敗"
+            "SKIP：candidate golden 只比了 {compared}/{EXPECTED_CASES} 案（bopomola 那 20 題的輸入沒湊齊）；CI 設 HT_REQUIRE_DATA=1 會直接失敗"
         );
     }
+    eprintln!("candidate_golden：比對 {compared}/{EXPECTED_CASES} 案");
 }
 
 // ---------------------------------------------------------------------------
@@ -704,6 +837,12 @@ fn test_bless_writes_fixture() {
     let Some(ctx) = context() else {
         return;
     };
+    // bless 一定要用讀音檔推導按鍵；拿 fixture 自己的按鍵重生 fixture 是循環。
+    assert!(
+        readings_text().is_some() && !forced_fixture_keys(),
+        "HT_BLESS=1 需要 bopomola 讀音檔（{}）且不能設 HT_CANDIDATE_GOLDEN_NO_READINGS",
+        ht_testdata::repo_testdata().join(READINGS_REL).display()
+    );
     let cases = all_cases();
     assert_eq!(
         cases.len(),
@@ -814,4 +953,116 @@ fn fixture_oracle_rank_and_thresholds_agree() {
 #[test]
 fn test_candidate_golden_matches_fixture() {
     run_compare();
+}
+
+// ---------------------------------------------------------------------------
+// bopomola 輸入來源（讀音檔或 fixture 按鍵）
+// ---------------------------------------------------------------------------
+
+/// per-process 唯一的暫存評測集根目錄（含 `eval/bopomola/generated/`）。
+fn scratch_root(tag: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("ht-candidate-golden-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("eval/bopomola/generated")).expect("建立暫存目錄");
+    dir
+}
+
+/// 讀音檔的查找順序：repo 內優先，其次共用根，兩者都沒有才是 `None`。
+#[test]
+fn readings_lookup_prefers_repo_copy() {
+    let repo = scratch_root("repo");
+    let shared = scratch_root("shared");
+    let repo_file = repo.join(READINGS_REL);
+    let shared_file = shared.join(READINGS_REL);
+    std::fs::write(&repo_file, "repo\n").expect("寫 repo 的讀音檔");
+    std::fs::write(&shared_file, "shared\n").expect("寫共用根的讀音檔");
+
+    assert_eq!(
+        readings_text_from(&repo, Some(&shared)).as_deref(),
+        Some("repo\n"),
+        "repo 內有讀音檔時應先讀它，不是共用根"
+    );
+    std::fs::remove_file(&repo_file).expect("刪 repo 的讀音檔");
+    assert_eq!(
+        readings_text_from(&repo, Some(&shared)).as_deref(),
+        Some("shared\n"),
+        "repo 內沒有時退回共用根"
+    );
+    std::fs::remove_file(&shared_file).expect("刪共用根的讀音檔");
+    assert_eq!(
+        readings_text_from(&repo, Some(&shared)),
+        None,
+        "兩者都沒有時回 None（CI 就是走這條）"
+    );
+    assert_eq!(
+        readings_text_from(&repo, None),
+        None,
+        "沒有共用根（不在 git 工作區）時也要能回 None"
+    );
+
+    for dir in [&repo, &shared] {
+        std::fs::remove_dir_all(dir).expect("清掉暫存目錄");
+    }
+}
+
+/// 讀音檔缺席時的後備輸入：fixture 的按鍵逐字可還原，目標句與 tracked 的
+/// `sets/daily.txt` 同序。
+#[test]
+fn fixture_bopomola_cases_are_replayable() {
+    let specs = bopomola_cases_from_fixture();
+    assert_eq!(
+        specs.len(),
+        BOPOMOLA_LIMIT,
+        "後備輸入應湊滿 {BOPOMOLA_LIMIT} 題"
+    );
+    let golden = load_fixture();
+    let recorded = golden
+        .cases
+        .iter()
+        .filter(|case| case.id.starts_with("bopomola-"))
+        .collect::<Vec<_>>();
+    let goals = daily_sentences();
+    assert_eq!(goals.len(), BOPOMOLA_LIMIT, "daily.txt 應有 20 句以上");
+    for ((spec, case), goal) in specs.iter().zip(&recorded).zip(&goals) {
+        assert_eq!(spec.id, case.id);
+        let labels = spec
+            .tokens
+            .iter()
+            .map(|token| token.label())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, case.keys, "{}：fixture 的按鍵要能逐字還原", spec.id);
+        assert_eq!(
+            spec.goal.as_deref(),
+            Some(goal.as_str()),
+            "{}：目標句取自 tracked 的 daily.txt",
+            spec.id
+        );
+    }
+}
+
+/// 有讀音檔時，兩條路徑的輸入要完全相同（按鍵與目標句）；本機沒有讀音檔
+/// 時印 `SKIP：` 略過，CI 只跑得到後備那條。
+#[test]
+fn fixture_fallback_matches_readings_inputs() {
+    let Some(raw) = readings_text() else {
+        eprintln!("SKIP：本機沒有 bopomola 讀音檔，略過兩條輸入路徑的等價檢查");
+        return;
+    };
+    let from_readings = bopomola_cases_from_readings(&raw);
+    let from_fixture = bopomola_cases_from_fixture();
+    assert_eq!(from_readings.len(), from_fixture.len());
+    for (want, got) in from_readings.iter().zip(&from_fixture) {
+        assert_eq!(want.id, got.id);
+        assert_eq!(
+            want.tokens, got.tokens,
+            "{}：fixture 的按鍵應與讀音檔推導的相同",
+            want.id
+        );
+        assert_eq!(
+            want.goal, got.goal,
+            "{}：目標句應與讀音檔的 surface 相同",
+            want.id
+        );
+    }
 }
