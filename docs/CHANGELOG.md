@@ -4,6 +4,55 @@
 `[workspace.package] version`；release workflow 會抓 `## <version>` 段落放進
 GitHub Release。較舊的版本留在 git 歷史，`git log -- docs/CHANGELOG.md` 可回溯。
 
+## 0.4.10 - 2026-12-15
+
+### 不相容變更
+
+- 日文詞典 pack 改用新檔頭，舊 `0CJADIC` pack 不再接受；資料包需用 2026-12-14 版。
+- Linux 設定目錄改為 `~/.local/share/hachitype`，不遷移舊 `0c` 設定。
+- 移除內建輸入風格的舊代號（0c／靈犀注音）與其遷移，名稱統一為 `HachiType`。
+- 舊設定檔中已退休的欄位（如 `toneless`、舊風格代號）視為忽略而非只讀；真正
+  讀不懂的新格式仍拒寫。
+
+### 安全與隱私
+
+- 引擎與 TIP 之間的 pipe：server 使用 `FIRST_PIPE_INSTANCE`、client 驗證 server
+  身分、DACL 收緊、破壞性指令需要權杖。
+- 無法判定是否為密碼欄位時採 fail-closed：第一鍵不送引擎。
+- `personal.json` 損壞或來自新版時改名隔離並拒寫，不再被空白內容覆寫。
+- 私密欄位內容不再進左文；forget 會清除所有索引；學習守門補上卡號、全形數字、
+  密碼樣式與 URL。
+- debug 記錄旗標改為每次檢查，刪檔即停。
+
+### 正確性
+
+- `zh_settle` 失敗不再永久卡住；epoch 覆蓋所有 mutator；style 鍵不再清掉非注音組字。
+- Enter 在候選套用失敗時留在組字，不整段送出。
+- `complete_across` 成本尺度修正；未知詞 POS 不再與 BOS 共用 sentinel。
+- 啟動驗 hash（資料被替換會被擋），env 覆寫路徑也驗 hash。
+- 日文 pack 重建（詞條內容不變，只換檔頭）。
+
+### 評測與測試
+
+- zh golden 改為逐步比對（preedit／游標／候選），43/43。
+- candidate_golden 在 CI 比滿 31 案；holdout 切分改用 splitmix64，不再取連號區段。
+- keys_fuzz_golden 因 POS 修正重 bless（10 案 79 筆 cost +1／+2）。
+
+### CI 與發佈
+
+- 全部 cargo 指令加 `--locked`；action 全部 pin commit SHA。
+- 簽章改為獨立 job：沒有 secret 可發未簽章版（Release 會標「未簽章」），
+  有 secret 但驗簽失敗則拒絕發佈。
+- 禁止以 `--clobber` 覆寫 release asset；產出 SBOM；Linux tarball 產出後 smoke。
+- 新增 PR 的 Linux tarball smoke、cargo audit、CodeQL（actions）。
+- 資料包 URL／SHA-256 寫在 repo 內的 `ci/data-bundle.env`。
+
+### 文件
+
+- `docs/status.md`、proto 版本、golden 案例數、`RETIRED_KEYS`、crate 版面等漂移修正。
+- 移除未接線的抽象（`ht-platform` 的 host／clock／scheduler、`LanguageEngine` 死方法）。
+- 效能：diversity 真快取、排序比較器、LM 量化表 OnceLock、羅馬字表共用。
+
 ## 0.4.9 - 2026-12-14
 
 ### 修正
