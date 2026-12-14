@@ -24,9 +24,12 @@
 //! ```
 //!
 //! 資料（`build-zh`、`build-zh-bigram`、`english`、日文 pack）不存在時整支測試
-//! 跳過，照既有 ht-core 測試的 pattern 走 `ht_testdata::report_missing`，不
-//! panic。bopomola 的 20 題另外從 repo 的兄弟目錄 `eval/bopomola`（由 git
-//! 共同目錄推出）讀；那個目錄缺席時只跳過這 20 題並註記。
+//! 跳過，照既有 ht-core 測試的 pattern 走 `ht_testdata::report_missing`：
+//! 本機未設 `HT_REQUIRE_DATA` 時印 `SKIP：` 跳過（`test-windows` 無資料包
+//! 就靠這個語意），CI 設 `HT_REQUIRE_DATA=1` 時缺資料直接 panic。bopomola
+//! 的 20 題另外從 repo 的兄弟目錄 `eval/bopomola`（由 git 共同目錄推出）
+//! 讀；同樣走 `report_missing`，所以 CI 必須比滿全部 31 案，缺讀音檔
+//! 不能再靜默只比 11 案。
 //!
 //! 這個 fixture 凍結的是 ht-core 的統計路徑：沒有載入 zh-select 模型、沒有日文
 //! 神經重排，所以同一份資料根、同一份程式重跑會逐位元相同。`max_candidates`
@@ -68,6 +71,10 @@ fn bopomola_readings() -> Option<PathBuf> {
 
 /// 收進 fixture 的 bopomola 題數。
 const BOPOMOLA_LIMIT: usize = 20;
+
+/// fixture 案例總數：11 個固定語料＋bopomola 前 20 題。CI
+/// （`HT_REQUIRE_DATA=1`）必須比滿這個數。
+const EXPECTED_CASES: usize = 31;
 
 // ---------------------------------------------------------------------------
 // fixture 結構
@@ -250,13 +257,13 @@ fn all_cases() -> Vec<CaseSpec> {
 /// 讀 bopomola 前 20 題的讀音，轉成鍵盤按鍵；檔案缺席時回空清單。
 fn bopomola_cases() -> Vec<CaseSpec> {
     let Some(readings) = bopomola_readings() else {
-        ht_testdata::report_optional_missing(&format!(
+        ht_testdata::report_missing(&format!(
             "找不到 git 工作區，無法定位 bopomola 讀音，跳過前 {BOPOMOLA_LIMIT} 題"
         ));
         return Vec::new();
     };
     let Ok(raw) = std::fs::read_to_string(&readings) else {
-        ht_testdata::report_optional_missing(&format!(
+        ht_testdata::report_missing(&format!(
             "找不到 bopomola 讀音 {}，跳過前 {BOPOMOLA_LIMIT} 題",
             readings.display()
         ));
@@ -634,7 +641,13 @@ fn run_compare() {
         "session 設定與 fixture 不同；確認刻意的話用 HT_BLESS=1 重新產生"
     );
 
+    assert_eq!(
+        golden.cases.len(),
+        EXPECTED_CASES,
+        "candidate golden fixture 應有 {EXPECTED_CASES} 案；用 HT_BLESS=1 重新產生"
+    );
     let cases = all_cases();
+    let mut compared = 0usize;
     let actual_ids: std::collections::HashSet<&str> =
         cases.iter().map(|spec| spec.id.as_str()).collect();
     let mut want_iter = golden.cases.iter();
@@ -657,6 +670,7 @@ fn run_compare() {
             );
         };
         compare_case(want, &generate_case(&ctx, spec));
+        compared += 1;
     }
     for want in want_iter {
         if want.id.starts_with("bopomola-") && !actual_ids.contains(want.id.as_str()) {
@@ -664,6 +678,16 @@ fn run_compare() {
             continue;
         }
         panic!("fixture 缺少案例 {}；用 HT_BLESS=1 重新產生", want.id);
+    }
+    if ht_testdata::require_data() {
+        assert_eq!(
+            compared, EXPECTED_CASES,
+            "HT_REQUIRE_DATA=1（CI）必須比滿 {EXPECTED_CASES} 案，實際只比了 {compared} 案"
+        );
+    } else if compared != EXPECTED_CASES {
+        eprintln!(
+            "SKIP：candidate golden 只比了 {compared}/{EXPECTED_CASES} 案（缺 bopomola 讀音）；CI 設 HT_REQUIRE_DATA=1 會直接失敗"
+        );
     }
 }
 
@@ -681,6 +705,11 @@ fn test_bless_writes_fixture() {
         return;
     };
     let cases = all_cases();
+    assert_eq!(
+        cases.len(),
+        EXPECTED_CASES,
+        "bless 前必須湊滿 {EXPECTED_CASES} 案（缺 bopomola 讀音時不要寫出殘缺 fixture）"
+    );
     let golden = generate(&ctx, &cases);
     write_fixture(&golden);
 }

@@ -1,23 +1,32 @@
-//! 0CJADIC v1／v2 pack 的零拷貝讀取與驗證。
+//! HTJADIC v1／v2 pack 的零拷貝讀取與驗證。
 //!
-//! 檔案用 `memmap2` 映射，結構驗證在開啟時完成一次；之後所有查詢都只做
-//! 二分搜尋與切片，詞面與讀音直接借用映射，不建立 `String`／`Box<str>`。
+//! 舊 magic `0CJADIC\0` 的 pack 不再接受：開啟時回
+//! [`PackError::LegacyMagic`]，明確要求用 `ht-jadic` 重建資料包。
+//!
+//! 檔案在開啟時整份讀進記憶體（read-to-memory），不用 mmap：mmap 的
+//! SAFETY 前提是映射期間檔案不被截斷／改寫，ProgramData 下的資料檔無法
+//! 保證這點（同機其他行程可寫時，截斷會 SIGBUS、改寫會讓開啟時驗過的
+//! UTF-8／範圍失效）。代價是常駐記憶體等於檔案大小（JA pack 約 85MB、
+//! zh lexicon+lm 約 62MB，lexicon 複製進 InMemoryLexicon 後即釋放）；
+//! 啟動本來就要算 SHA-256 讀完整檔，讀入不增加 I/O。安裝器另外把
+//! ProgramData 資料目錄 ACL 收緊為管理員可寫、使用者唯讀（見 .iss [Dirs]）。
+//! 結構驗證在開啟時完成一次；之後所有查詢都只做二分搜尋與切片，
+//! 詞面與讀音直接借用記憶體影像，不建立 `String`／`Box<str>`。
 //! 詞條與 surface index 都留在原本的檔案版面，`Pack` 不另外保存逐筆資料。
 //!
 //! v2 在 v1 之上加了每筆詞條的 left／right context id 與連接成本矩陣，
 //! v1 仍然完整支援。格式定義見
 //! `hachitype-data/plan/reference/pack-format.md` 與 `pack-v2-spec.md`。
 
-use std::fs::File;
-use std::path::Path;
-
-use memmap2::Mmap;
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 use super::error::PackError;
 
 /// pack magic。
-pub const MAGIC: [u8; 8] = *b"0CJADIC\0";
+pub const MAGIC: [u8; 8] = *b"HTJADIC\0";
+/// 舊版 pack magic；只用來給出明確的重建錯誤，不接受讀取。
+pub const LEGACY_MAGIC: [u8; 8] = *b"0CJADIC\0";
 /// v1 格式版本；既有呼叫端仍以這個常數代表「基準格式」。
 pub const FORMAT_VERSION: u16 = 1;
 /// v2 格式版本。
@@ -295,10 +304,10 @@ struct Section {
 
 /// 已開啟並驗證的 pack。
 ///
-/// 只保存映射與小型的 POS／活用字串表；詞條、surface 與讀音都留在映射裡，
+/// 只保存記憶體影像與小型的 POS／活用字串表；詞條、surface 與讀音都留在影像裡，
 /// 每次查詢直接切片，不複製到 heap。
 pub struct Pack {
-    _map: Mmap,
+    _map: Vec<u8>,
     header: Header,
     entry_size: usize,
     payload_sha256: [u8; 32],
@@ -313,32 +322,29 @@ impl Pack {
     /// 開啟並驗證 pack 檔。v1 與 v2 都支援。
     pub fn open(path: impl AsRef<Path>) -> Result<Pack, PackError> {
         let path = path.as_ref();
-        let file = File::open(path).map_err(|source| PackError::Io {
+        let map = std::fs::read(path).map_err(|source| PackError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        let length = file.metadata().map(|m| m.len()).unwrap_or(0);
-        if (length as usize) < HEADER_SIZE + TRAILER_SIZE {
+        if map.len() < HEADER_SIZE + TRAILER_SIZE {
             return Err(PackError::TooSmall {
-                size: length as usize,
+                size: map.len(),
                 minimum: HEADER_SIZE + TRAILER_SIZE,
             });
         }
-        // SAFETY: 檔案在 Pack 存活期間保持映射；pack 是不可變的資料檔。
-        let map = unsafe { Mmap::map(&file) }.map_err(|source| PackError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
         Pack::parse(map)
     }
 
-    fn parse(map: Mmap) -> Result<Pack, PackError> {
+    fn parse(map: Vec<u8>) -> Result<Pack, PackError> {
         let data: &[u8] = &map;
         if data.len() < HEADER_SIZE + TRAILER_SIZE {
             return Err(PackError::TooSmall {
                 size: data.len(),
                 minimum: HEADER_SIZE + TRAILER_SIZE,
             });
+        }
+        if data[..MAGIC.len()] == LEGACY_MAGIC {
+            return Err(PackError::LegacyMagic);
         }
         if data[..MAGIC.len()] != MAGIC {
             return Err(PackError::BadMagic);

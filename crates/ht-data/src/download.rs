@@ -11,10 +11,8 @@
 //! | [`DownloadState::Missing`] | 檔案不存在 | 下載 |
 //! | [`DownloadState::SizeMismatch`]／[`DownloadState::HashMismatch`] | 內容不對 | 刪掉重下 |
 //!
-//! 另外 [`DownloadStatus::partial_bytes`] 會回報 `.part` 暫存檔的大小，讓使用者
-//! 知道中斷的下載還能不能續傳。查詢會實際算 SHA-256，因此對 130 MB 的模型
-//! 需要讀完整個檔案；引擎啟動時不該呼叫這個函式，那只比大小（見
-//! [`crate::manifest::VerifyLevel::Startup`]）。
+//! 下載器本身已移除（manifest 全部 shipped），這裡只剩狀態查詢；
+//! `.part` 續傳相關的死碼已刪除。查詢會實際算 SHA-256。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,9 +20,6 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::manifest::{sha256_file, DataFile, DataManifest, DataRole};
-
-/// 下載中的暫存檔後綴；完成後才改名成正式檔名。
-pub const PART_SUFFIX: &str = ".part";
 
 /// 單一下載項的狀態。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -90,9 +85,6 @@ pub struct DownloadStatus {
     pub sha256: String,
     /// 目前狀態。
     pub state: DownloadState,
-    /// `.part` 暫存檔的大小；沒有暫存檔時是 `None`。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub partial_bytes: Option<u64>,
 }
 
 /// 整份 manifest 的下載項查詢結果。
@@ -168,11 +160,6 @@ impl DownloadReport {
 pub fn inspect_file(root: impl AsRef<Path>, file: &DataFile) -> DownloadStatus {
     let root = root.as_ref();
     let target = root.join(&file.path);
-    let partial_bytes = fs::metadata(part_path(&target))
-        .ok()
-        .filter(|meta| meta.is_file())
-        .map(|meta| meta.len())
-        .filter(|bytes| *bytes > 0);
     let state = state_of(&target, file);
     DownloadStatus {
         path: file.path.clone(),
@@ -181,16 +168,7 @@ pub fn inspect_file(root: impl AsRef<Path>, file: &DataFile) -> DownloadStatus {
         bytes: file.bytes,
         sha256: file.sha256.clone(),
         state,
-        partial_bytes,
     }
-}
-
-/// 正式檔旁邊的 `.part` 路徑。
-pub fn part_path(target: impl AsRef<Path>) -> PathBuf {
-    let target = target.as_ref();
-    let mut name = target.as_os_str().to_os_string();
-    name.push(PART_SUFFIX);
-    PathBuf::from(name)
 }
 
 fn state_of(target: &Path, file: &DataFile) -> DownloadState {
@@ -294,19 +272,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_and_partial_are_distinguished() {
+    fn missing_is_distinguished() {
         let dir = temp_dir("missing");
         let manifest = manifest("models/zh-select/model.onnx", b"data");
         let report = DownloadReport::inspect(&dir, &manifest);
         assert_eq!(report.missing(), 1);
         assert_eq!(report.items[0].state, DownloadState::Missing);
-        assert_eq!(report.items[0].partial_bytes, None);
 
-        // 中斷的下載留下 2 位元組的暫存檔，狀態仍是缺少，但要能看出可續傳。
-        write(&dir, "models/zh-select/model.onnx.part", b"da");
-        let report = DownloadReport::inspect(&dir, &manifest);
-        assert_eq!(report.items[0].state, DownloadState::Missing);
-        assert_eq!(report.items[0].partial_bytes, Some(2));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -343,14 +315,6 @@ mod tests {
             }
         ));
         fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn part_path_appends_suffix() {
-        assert_eq!(
-            part_path("/data/models/zh-select/model.onnx"),
-            PathBuf::from("/data/models/zh-select/model.onnx.part")
-        );
     }
 
     #[test]

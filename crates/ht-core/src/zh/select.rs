@@ -313,15 +313,27 @@ impl SelectManifest {
                 "neutral_expand_penalty 必須是非負有限值".into(),
             ));
         }
+        // ST-8：manifest 上限本身要有界，否則 prepare 的 mask 是 O(n^2) 爆炸。
+        let min_syllables = file.limits.min_syllables.unwrap_or(MIN_SYLLABLES);
+        let max_syllables = file.limits.max_syllables.unwrap_or(MAX_SYLLABLES);
+        let max_candidates = file.limits.max_candidates.unwrap_or(MAX_CANDIDATES);
+        if min_syllables == 0
+            || min_syllables > max_syllables
+            || max_syllables > 128
+            || !(2..=64).contains(&max_candidates)
+            || file.neutral_tolerant_last.len() > 1024
+        {
+            return Err(SelectError::Config("manifest limits 超出合理範圍".into()));
+        }
         Ok(Self {
             weight: file.weight,
             margin: file.margin,
             neutral_expand_penalty: file.neutral_expand_penalty,
             neutral_tolerant_last: file.neutral_tolerant_last,
             allow_partial: file.allow_partial,
-            min_syllables: file.limits.min_syllables.unwrap_or(MIN_SYLLABLES),
-            max_syllables: file.limits.max_syllables.unwrap_or(MAX_SYLLABLES),
-            max_candidates: file.limits.max_candidates.unwrap_or(MAX_CANDIDATES),
+            min_syllables,
+            max_syllables,
+            max_candidates,
             dictionary_sha256: file.dictionary_sha256,
         })
     }
@@ -661,13 +673,19 @@ pub fn choose_gated(
     } else {
         gate_top.min(engine.len())
     };
+    // ST-8：無效候選（非有限分數）給最低分，不整筆放棄；首選無效才回 0。
+    if !engine[0].is_finite() || !neural[0].is_finite() {
+        return 0;
+    }
     let mut values = Vec::with_capacity(limit);
     let mut best = 0usize;
     for index in 0..limit {
         let value = engine[index] + weight * neural[index];
-        if !engine[index].is_finite() || !neural[index].is_finite() || !value.is_finite() {
-            return 0;
-        }
+        let value = if engine[index].is_finite() && neural[index].is_finite() && value.is_finite() {
+            value
+        } else {
+            f64::NEG_INFINITY
+        };
         values.push(value);
         if value > values[best] {
             best = index;
@@ -796,7 +814,14 @@ mod model {
             let mut out = vec![f64::NEG_INFINITY; count];
             for (row, value) in raw.iter().enumerate() {
                 let index = row % count;
-                let value = f64::from(*value);
+                // ST-8：輕聲分支（row >= count）扣 neutral_expand_penalty
+                // 才與原分支比較，否則懲罰形同不存在。
+                let penalty = if row >= count {
+                    self.manifest.neutral_expand_penalty
+                } else {
+                    0.0
+                };
+                let value = f64::from(*value) - penalty;
                 if !value.is_finite() {
                     return Err(SelectError::Inference("分數不是有限值".into()));
                 }
@@ -1021,8 +1046,10 @@ mod model {
             }
         };
 
-        // 無效候選保留中性 0 分，與前身 `ZhAdapter` 相同；比較基準仍是原始首選。
-        let mut neural = vec![0.0; hypotheses.len()];
+        // ST-8：無效候選給有效候選的最低分（不是中性 0，0 可能反而最高）。
+        let floor = scores.iter().copied().fold(f64::INFINITY, f64::min);
+        let floor = if floor.is_finite() { floor } else { 0.0 };
+        let mut neural = vec![floor; hypotheses.len()];
         for (position, index) in valid.iter().enumerate() {
             neural[*index] = scores[position];
         }
@@ -1279,5 +1306,32 @@ mod tests {
         assert_eq!(manifest.margin, 0.0);
         assert_eq!(manifest.neutral_expand_penalty, 4.0);
         assert!(manifest.neutral_tolerant_last.contains(&"ㄇㄚ".to_string()));
+    }
+
+    #[test]
+    fn manifest_limits_are_bounded_and_invalid_candidate_is_lowest() {
+        let manifest_json = |limits: &str| {
+            format!(
+                r#"{{"schema":"zuin-sequence-runtime-v2","context_policy":"confirmed_left_64","allow_partial":false,"weight":2.0,"margin":0.0,"limits":{limits}}}"#
+            )
+        };
+        assert!(SelectManifest::from_json(manifest_json("{}").as_bytes()).is_ok());
+        for limits in [
+            r#"{"max_syllables":100000}"#,
+            r#"{"max_candidates":100000}"#,
+            r#"{"min_syllables":10,"max_syllables":4}"#,
+            r#"{"max_candidates":1}"#,
+        ] {
+            assert!(
+                SelectManifest::from_json(manifest_json(limits).as_bytes()).is_err(),
+                "limits {limits} 應被拒"
+            );
+        }
+        // 無效候選最低分：NaN 候選不得勝出，有效次選仍可勝出。
+        assert_eq!(
+            choose(&[0.0, -0.1, -0.2], &[0.0, f64::NAN, 1.0], 2.0, 0.0),
+            2
+        );
+        assert_eq!(choose(&[0.0, -0.1], &[0.0, f64::INFINITY], 2.0, 0.0), 0);
     }
 }

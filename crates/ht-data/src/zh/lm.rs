@@ -6,11 +6,8 @@
 //! `bigrams` 為 0 的 unigram-only 檔會在開啟時被拒絕；`uni()` 保留給
 //! bigram 內插使用。
 
-use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
-
-use memmap2::Mmap;
 
 use super::error::ZhDataError;
 use super::format::{
@@ -26,7 +23,7 @@ pub const Q_RANGE: f64 = 8.0;
 
 /// 已開啟的注音語言模型。
 pub struct Lm {
-    map: Mmap,
+    map: Vec<u8>,
     strs: Range<usize>,
     off: Range<usize>,
     uni: Range<usize>,
@@ -49,12 +46,8 @@ impl Lm {
     }
 
     fn open_inner(path: &Path, info: Option<&FileInfo>) -> Result<Lm, ZhDataError> {
-        let file = File::open(path).map_err(|source| ZhDataError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        // SAFETY: 檔案在 Lm 存活期間保持映射，資料檔是不可變的唯讀內容。
-        let map = unsafe { Mmap::map(&file) }.map_err(|source| ZhDataError::Io {
+        // 整份讀進記憶體，不用 mmap（理由見 ja::pack 檔頭）。
+        let map = std::fs::read(path).map_err(|source| ZhDataError::Io {
             path: path.to_path_buf(),
             source,
         })?;
@@ -64,7 +57,7 @@ impl Lm {
         Lm::parse(map)
     }
 
-    fn parse(map: Mmap) -> Result<Lm, ZhDataError> {
+    fn parse(map: Vec<u8>) -> Result<Lm, ZhDataError> {
         let file: &[u8] = &map;
         let mut reader = Reader::new(file, LM_MAGIC, LM_VERSION)?;
         let strs = span(file, reader.string()?.as_bytes());
@@ -280,7 +273,7 @@ impl Lm {
         (0..self.words).map(|index| (self.word(index), self.uni_prob(index) as f64))
     }
 
-    /// 讀過每個記憶體頁一次，讓冷啟動的 mmap page fault 先發生。
+    /// 讀過每個記憶體頁一次，預熱冷啟動的 page fault（影像已在記憶體）。
     ///
     /// 回傳讀到的位元組和，呼叫端用 [`std::hint::black_box`] 吃掉，避免被
     /// 最佳化掉。頁面大小固定用 4096：一般平台都是這個值或更小，寧可多讀

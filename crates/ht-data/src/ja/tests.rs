@@ -734,6 +734,18 @@ fn test_parse_rejects_structural_corruption() {
         ("magic", mutate(base.clone(), 0, b'X'), |e| {
             matches!(e, PackError::BadMagic)
         }),
+        (
+            "legacy-magic",
+            {
+                let mut legacy = base.clone();
+                legacy[..8].copy_from_slice(b"0CJADIC\0");
+                legacy
+            },
+            |e| {
+                matches!(e, PackError::LegacyMagic)
+                    && e.to_string().contains("重新產生 HTJADIC pack")
+            },
+        ),
         ("version", put_u16_at(base.clone(), 8, 3), |e| {
             matches!(e, PackError::UnsupportedVersion { actual: 3, .. })
         }),

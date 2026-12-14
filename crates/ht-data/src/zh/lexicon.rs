@@ -2,18 +2,16 @@
 //!
 //! 對照前身 Go `core/lexicon/compact.go`：詞條依讀音（音節 ID 序列）排序，
 //! 同一前綴的詞條連續，所以精確查詢、前綴查詢與詞面查詢都是二分搜尋。
-//! 檔案用 `memmap2` 映射，版面驗證只在開啟時做一次；查詢只做切片與
-//! 數值比較，不複製詞面或讀音。
+//! 檔案整份讀進記憶體（不用 mmap，理由見 `ja::pack` 檔頭：映射期間
+//! 檔案被截斷／改寫會 SIGBUS 或讓驗證失效）；版面驗證只在開啟時做
+//! 一次；查詢只做切片與數值比較，不複製詞面或讀音。
 //!
 //! 詞面與讀音都以檔案內容為準；[`EntryView`] 是借用映射內容的檢視，
 //! 生命週期跟著 [`Lexicon`]。
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
-
-use memmap2::Mmap;
 
 use super::error::ZhDataError;
 use super::format::{
@@ -57,7 +55,7 @@ pub struct EntryView<'a> {
 
 /// 已開啟的注音詞庫。
 pub struct Lexicon {
-    map: Mmap,
+    map: Vec<u8>,
     rd: Range<usize>,
     rd_off: Range<usize>,
     sf_off: Range<usize>,
@@ -86,12 +84,7 @@ impl Lexicon {
     }
 
     fn open_inner(path: &Path, info: Option<&FileInfo>) -> Result<Lexicon, ZhDataError> {
-        let file = File::open(path).map_err(|source| ZhDataError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        // SAFETY: 檔案在 Lexicon 存活期間保持映射，資料檔是不可變的唯讀內容。
-        let map = unsafe { Mmap::map(&file) }.map_err(|source| ZhDataError::Io {
+        let map = std::fs::read(path).map_err(|source| ZhDataError::Io {
             path: path.to_path_buf(),
             source,
         })?;
@@ -101,7 +94,7 @@ impl Lexicon {
         Lexicon::parse(map)
     }
 
-    fn parse(map: Mmap) -> Result<Lexicon, ZhDataError> {
+    fn parse(map: Vec<u8>) -> Result<Lexicon, ZhDataError> {
         let (
             rd,
             rd_off,

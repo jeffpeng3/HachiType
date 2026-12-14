@@ -1,3 +1,5 @@
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 //! 引擎行程的請求／回應迴圈。
 //!
 //! 這一層只處理協定與行程行為；組字與轉換全部交給 `ht_core::Session`。
@@ -66,6 +68,10 @@ pub const DEFAULT_CONN: ConnId = 0;
 
 /// 個人學習資料的預設檔名前綴；已發行的舊引擎用這個值。
 pub const DEFAULT_PERSONAL_PREFIX: &str = "personal";
+
+/// 監督者把管理權杖交給引擎子行程的環境變數。只在子行程環境出現，
+/// 不寫進 argv（argv 對同使用者其他行程可見）。
+pub const ADMIN_TOKEN_ENV: &str = "HT_ENGINE_ADMIN_TOKEN";
 
 /// 同時連線數的預設上限。
 ///
@@ -142,6 +148,8 @@ pub struct Registry {
     personal_store: Arc<Mutex<PersonalStore>>,
     /// 啟動時是否成功從前綴對應的檔案讀回資料。Health 據此回報真實情形。
     personal_loaded: bool,
+    /// 個人資料損壞且無法隔離（或格式較新）時拒絕寫入，避免覆蓋原檔。
+    personal_write_blocked: bool,
     /// 外殼需要的額外能力旗標（中英切換鍵、簡繁即時切換…）。外殼只認
     /// `info[name] == "true"`，少了這些它會退回保守預設：左 Shift 不切換、
     /// 輸出簡體字按了沒反應。放在 Registry 才讓每條連線的 health 都看得到。
@@ -173,6 +181,11 @@ pub struct Registry {
     settings_error: Option<String>,
     /// watcher 上次看到的設定檔戳記。
     settings_stamp: Option<config_watch::Stamp>,
+    /// 破壞性 op 的管理權杖（監督者經環境變數給子行程）；`None` 時只靠
+    /// 同 session 非低完整性的身分檢查。
+    admin_token: Option<String>,
+    /// 本行程身分，accept 時與對端比對（SEC-2）。
+    own_identity: ht_transport::PeerIdentity,
 }
 
 impl Registry {
@@ -194,6 +207,7 @@ impl Registry {
             personal_epoch: 0,
             personal_store: Arc::new(Mutex::new(PersonalStore::new())),
             personal_loaded: false,
+            personal_write_blocked: false,
             extra_caps: BTreeMap::new(),
             default_output_simplified: false,
             start_mode: None,
@@ -209,6 +223,10 @@ impl Registry {
             settings_revision: 0,
             settings_error: None,
             settings_stamp: None,
+            admin_token: std::env::var(ADMIN_TOKEN_ENV)
+                .ok()
+                .filter(|token| ht_transport::is_admin_token_format(token)),
+            own_identity: ht_transport::current_identity(),
         }
     }
 
@@ -257,6 +275,8 @@ pub struct Connection {
     personal_prefix: String,
     /// 尚未交給 worker；drop 時要清掉 registry 裡的佔位。
     registered: bool,
+    /// 對端身分（Windows pipe accept 時取得）；`None` 是受信任本機傳輸。
+    peer: Option<ht_transport::PeerIdentity>,
 }
 
 impl Connection {
@@ -277,10 +297,16 @@ impl Connection {
             personal_dir: self.personal_dir.clone(),
             personal_prefix: self.personal_prefix.clone(),
             last_personal_flush: Instant::now(),
+            peer: self.peer.clone(),
         };
         // 交棒成功；之後由 Engine::finish_connection 負責清理。
         self.registered = false;
         engine
+    }
+
+    /// 設定對端身分；worker 的授權檢查以此為準。
+    pub fn set_peer_identity(&mut self, peer: ht_transport::PeerIdentity) {
+        self.peer = Some(peer);
     }
 
     /// 註冊這條連線的中斷回呼；drain／shutdown 時呼叫。
@@ -302,6 +328,26 @@ impl Drop for Connection {
     }
 }
 
+/// 把損壞的個人資料改名隔離備份，回傳備份路徑；不覆蓋既有備份。
+fn quarantine_personal(path: &std::path::Path) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("personal.json");
+    for seq in 0..100u32 {
+        let backup = path.with_file_name(format!("{name}.corrupt-{}-{seq}", std::process::id()));
+        if backup.exists() {
+            continue;
+        }
+        std::fs::rename(path, &backup)?;
+        return Ok(backup);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "隔離備份檔名用盡",
+    ))
+}
+
 /// 協定引擎。組字狀態全部在 worker 自己持有的 [`Session`] 裡。
 pub struct Engine {
     local: LocalState,
@@ -315,6 +361,8 @@ pub struct Engine {
     personal_prefix: String,
     /// 上次把 session 增量寫回共用的時間；用來做活動中的週期存檔。
     last_personal_flush: Instant,
+    /// 對端身分；`None` 是受信任本機傳輸（stdio／unix／測試）。
+    peer: Option<ht_transport::PeerIdentity>,
 }
 
 impl Default for Engine {
@@ -383,6 +431,7 @@ impl Engine {
             personal_dir,
             personal_prefix: DEFAULT_PERSONAL_PREFIX.to_string(),
             last_personal_flush: Instant::now(),
+            peer: None,
         }
     }
 
@@ -423,8 +472,30 @@ impl Engine {
             Err(PersonalError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
                 log::info!("個人資料檔不存在，使用空白基準：{}", path.display());
             }
+            Err(err @ PersonalError::NewerFormat { .. }) => {
+                // 新版格式：原檔保留不動，本版拒寫，免得降版覆蓋新版資料。
+                lock(&self.shared).personal_write_blocked = true;
+                log::warn!("個人資料格式較新，拒絕寫入：{}：{err}", path.display());
+            }
             Err(err) => {
-                log::warn!("讀取個人資料失敗，使用空白基準：{}：{err}", path.display());
+                // SEC-4：損壞檔先隔離備份（改名保留），成功才允許寫新檔；
+                // 隔離失敗就拒寫，絕不直接覆蓋損壞原檔。
+                match quarantine_personal(&path) {
+                    Ok(backup) => {
+                        log::warn!(
+                            "個人資料損壞，已隔離備份 {}（原檔 {}：{err}），使用空白基準",
+                            backup.display(),
+                            path.display()
+                        );
+                    }
+                    Err(qerr) => {
+                        lock(&self.shared).personal_write_blocked = true;
+                        log::warn!(
+                            "個人資料損壞且隔離失敗，拒絕寫入：{}：{err}；隔離錯誤：{qerr}",
+                            path.display()
+                        );
+                    }
+                }
             }
         }
     }
@@ -488,6 +559,7 @@ impl Engine {
             personal_dir: self.personal_dir.clone(),
             personal_prefix: self.personal_prefix.clone(),
             registered: true,
+            peer: None,
         })
     }
 
@@ -499,6 +571,29 @@ impl Engine {
     /// 設定同時連線數上限；必須大於 0。
     pub fn set_max_connections(&mut self, max: usize) {
         lock(&self.shared).max_connections = max.max(1);
+    }
+
+    /// 設定破壞性 op 的管理權杖（測試與嵌入端用；正式路徑由監督者經
+    /// [`ADMIN_TOKEN_ENV`] 給子行程）。格式不對的權杖視同未設定。
+    pub fn set_admin_token(&mut self, token: Option<String>) {
+        lock(&self.shared).admin_token =
+            token.filter(|token| ht_transport::is_admin_token_format(token));
+    }
+
+    /// 設定這條連線的對端身分（測試用；正式路徑由 pipe listener 在
+    /// accept 時經 [`Connection::set_peer_identity`] 設定）。
+    pub fn set_peer_identity(&mut self, peer: ht_transport::PeerIdentity) {
+        self.peer = Some(peer);
+    }
+
+    /// 這條連線已註冊的中斷回呼（watchdog 中斷逾期限連線用）。
+    fn connection_disconnect(&self) -> Option<DisconnectFn> {
+        lock(&self.shared).disconnects.get(&self.conn).cloned()
+    }
+
+    /// 本行程身分；pipe listener accept 時比對對端用。
+    pub fn own_identity(&self) -> ht_transport::PeerIdentity {
+        lock(&self.shared).own_identity.clone()
     }
 
     /// 註冊 accept 迴圈空閒 pipe instance 的中斷回呼（Windows 用）。
@@ -672,6 +767,11 @@ impl Engine {
 
     /// 處理一個請求。任何請求都會得到一個回應。
     pub fn handle(&mut self, request: Request) -> Response {
+        self.handle_with_token(request, None)
+    }
+
+    /// 同 [`Self::handle`]，另外帶破壞性 op 的管理權杖（envelope 欄位）。
+    pub fn handle_with_token(&mut self, request: Request, admin_token: Option<&str>) -> Response {
         self.sync_epoch();
         self.sync_settings();
         if self.last_personal_flush.elapsed() >= PERSONAL_FLUSH_INTERVAL {
@@ -684,6 +784,31 @@ impl Engine {
         if !self.hello && request.requires_hello() {
             let op = request_op(&request);
             return not_handshaked(&op);
+        }
+        // SEC-2：對端身分授權。Windows pipe 連線在 accept 時已驗過一次，
+        // 這裡再依 op 分級驗：輸入只要求同使用者同 session（AppContainer
+        // 可輸入），破壞性 op 額外要求非低完整性或管理權杖。受信任本機
+        // 傳輸（peer=None）直接放行。
+        if self.peer.is_some() {
+            let (own, expected_token) = {
+                let registry = lock(&self.shared);
+                (registry.own_identity.clone(), registry.admin_token.clone())
+            };
+            let has_token =
+                ht_transport::admin_token_matches(admin_token, expected_token.as_deref());
+            if let Err(reason) =
+                ht_transport::authorize(self.peer.as_ref(), &own, op_class(&request), has_token)
+            {
+                let peer = self.peer.as_ref().expect("上面已確認 peer 存在");
+                log::warn!(
+                    "拒絕未授權請求 op={} pid={:?} image={:?} 原因={}",
+                    request_op(&request),
+                    peer.pid,
+                    peer.image_name(),
+                    reason.describe()
+                );
+                return Response::error(ErrorCode::Ownership, "未授權的操作");
+            }
         }
         match request {
             Request::Hello { protocol, client } => {
@@ -1256,6 +1381,10 @@ impl Engine {
     /// `personal.json` 只有 engine 會寫；不提供跨行程鎖，單一 writer 就是
     /// 互斥契約。CLI 的評測模式使用自己的 `--user-data`，不參與產品路徑。
     fn save_global(&self) {
+        if lock(&self.shared).personal_write_blocked {
+            log::warn!("個人資料拒寫中（損壞未隔離或格式較新），跳過存檔");
+            return;
+        }
         let Some(path) = self.personal_path() else {
             return;
         };
@@ -1459,7 +1588,9 @@ fn apply_key(session: &mut Session, key: Key, policy: Apply) -> Response {
 fn apply_keymap(session: &mut Session, action: &'static str, policy: Apply) -> Response {
     with_learning(session, policy, |session| {
         session.clear_ja_lane_grace();
-        let _ = session.command(action);
+        if !session.command(action) {
+            log::debug!("快捷鍵 action {action} 未被 session 接受");
+        }
         applied_state_with_handled(session.snapshot(), true, policy)
     })
 }
@@ -1494,6 +1625,17 @@ fn applied_state_with_handled(snapshot: Snapshot, handled: bool, policy: Apply) 
 }
 
 /// 未握手請求的統一錯誤；`op` 只寫進 log，回應格式與其他錯誤相同。
+/// 請求的授權等級（SEC-2）：會清資料、關引擎、換設定或 drain 的是破壞性。
+fn op_class(request: &Request) -> ht_transport::OpClass {
+    match request {
+        Request::Shutdown
+        | Request::ResetPersonal
+        | Request::Drain
+        | Request::ApplySettings { .. } => ht_transport::OpClass::Destructive,
+        _ => ht_transport::OpClass::Input,
+    }
+}
+
 fn not_handshaked(op: &str) -> Response {
     log::warn!("拒絕未握手請求 op={op}：尚未完成握手");
     Response::error(ErrorCode::NotHandshaked, "尚未完成握手")
@@ -1571,6 +1713,42 @@ fn write_protocol_error<W: Write>(
     Ok(())
 }
 
+/// 連線期限（ST-16）：握手與閒置都有上限，避免連上不說話的 client
+/// 永久佔住 worker 與連線名額。
+#[derive(Debug, Clone, Copy)]
+pub struct ServeLimits {
+    /// 連上後完成 Hello 的期限。
+    pub handshake_timeout: Duration,
+    /// 握手後無任何請求的閒置上限；TIP 長連線閒置超過就斷線重連。
+    pub idle_timeout: Duration,
+    /// 握手前允許的請求數上限（ping／health 探測用）。
+    pub max_pre_hello_requests: usize,
+}
+
+impl Default for ServeLimits {
+    fn default() -> Self {
+        Self {
+            handshake_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(30 * 60),
+            max_pre_hello_requests: 8,
+        }
+    }
+}
+
+/// 連線是否已逾期限（純函式，測試鎖住邊界）。
+fn connection_expired(
+    limits: &ServeLimits,
+    connected_at: Instant,
+    last_activity: Instant,
+    hello_done: bool,
+    now: Instant,
+) -> bool {
+    if !hello_done && now.duration_since(connected_at) >= limits.handshake_timeout {
+        return true;
+    }
+    now.duration_since(last_activity) >= limits.idle_timeout
+}
+
 /// 服務一條連線直到 EOF、`Shutdown`、drain 或協定錯誤。
 ///
 /// 版本 6：請求以 [`RequestEnvelope`] 讀入（帶外殼配發的 `id`），處理結果
@@ -1583,9 +1761,88 @@ pub fn serve<R: Read, W: Write>(
     output: &mut W,
     max_frame: usize,
 ) -> Result<(), ServeError> {
+    serve_with_limits(engine, input, output, max_frame, ServeLimits::default())
+}
+
+/// 同 [`serve`]，期限可注入（測試用短期限）。
+pub fn serve_with_limits<R: Read, W: Write>(
+    engine: &mut Engine,
+    input: &mut R,
+    output: &mut W,
+    max_frame: usize,
+    limits: ServeLimits,
+) -> Result<(), ServeError> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let connected_at = Instant::now();
+    // watchdog 與 serve 迴圈共享的活動狀態：Windows pipe 的同步 ReadFile
+    // 不會自己逾時，期限到了要靠 disconnect 回呼 CancelIoEx 中斷；
+    // unix socket 有 receive timeout，迴圈自己檢查即可，watchdog 是備援。
+    let done = Arc::new(AtomicBool::new(false));
+    let hello_done = Arc::new(AtomicBool::new(engine.hello));
+    let last_activity_ms = Arc::new(AtomicU64::new(0));
+    if let Some(disconnect) = engine.connection_disconnect() {
+        let done = Arc::clone(&done);
+        let hello_done = Arc::clone(&hello_done);
+        let last_activity_ms = Arc::clone(&last_activity_ms);
+        let spawned = std::thread::Builder::new()
+            .name("ht-engine-conn-watchdog".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(250));
+                if done.load(Ordering::Relaxed) {
+                    return;
+                }
+                let now = Instant::now();
+                let last =
+                    connected_at + Duration::from_millis(last_activity_ms.load(Ordering::Relaxed));
+                if connection_expired(
+                    &limits,
+                    connected_at,
+                    last,
+                    hello_done.load(Ordering::Relaxed),
+                    now,
+                ) {
+                    log::warn!("連線逾期限（握手或閒置），中斷連線");
+                    disconnect();
+                    return;
+                }
+            });
+        if spawned.is_err() {
+            log::warn!("無法建立連線 watchdog，期限只靠讀取逾時檢查");
+        }
+    }
+    let result = serve_loop(
+        engine,
+        input,
+        output,
+        max_frame,
+        &limits,
+        connected_at,
+        &hello_done,
+        &last_activity_ms,
+    );
+    done.store(true, Ordering::Relaxed);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_loop<R: Read, W: Write>(
+    engine: &mut Engine,
+    input: &mut R,
+    output: &mut W,
+    max_frame: usize,
+    limits: &ServeLimits,
+    connected_at: Instant,
+    hello_done: &std::sync::atomic::AtomicBool,
+    last_activity_ms: &std::sync::atomic::AtomicU64,
+) -> Result<(), ServeError> {
+    use std::sync::atomic::Ordering;
+
     // 這條 reader 必須活過整個連線：socket 的接收逾時會讓 read 回
     // WouldBlock，已讀的前綴與 payload 進度要留在這裡，下一輪才能接續。
     let mut frames = FrameReader::new(max_frame);
+    let mut last_activity = connected_at;
+    let mut pre_hello_requests = 0usize;
     loop {
         // 直接讀原始 payload：一般請求只需要長度，慢請求才從同一份 bytes
         // 解析 op。不要在每個按鍵重跑 serde_json::to_value。
@@ -1598,14 +1855,28 @@ pub fn serve<R: Read, W: Write>(
                         return write_protocol_error(output, err.into(), max_frame);
                     }
                 };
+                if !engine.hello {
+                    pre_hello_requests += 1;
+                    if pre_hello_requests > limits.max_pre_hello_requests {
+                        log::warn!("握手前請求超過上限，結束連線");
+                        return Ok(());
+                    }
+                }
                 let input_len = payload.len();
                 let started = Instant::now();
-                let response = engine.handle(envelope.request);
+                let response =
+                    engine.handle_with_token(envelope.request, envelope.admin_token.as_deref());
                 let elapsed = started.elapsed();
                 if elapsed > SLOW_REQUEST {
                     let op = request_op_from_wire(&payload);
                     engine.note_slow_request(&op, elapsed, input_len);
                 }
+                last_activity = Instant::now();
+                last_activity_ms.store(
+                    last_activity.duration_since(connected_at).as_millis() as u64,
+                    Ordering::Relaxed,
+                );
+                hello_done.store(engine.hello, Ordering::Relaxed);
                 // 所有回應都帶回同一個請求 id；id 為 0（舊訊框）時不寫進
                 // JSON，線格式與版本 5 相同。
                 let envelope = ResponseEnvelope {
@@ -1620,8 +1891,19 @@ pub fn serve<R: Read, W: Write>(
             // socket 模式設了 receive timeout，用來取代跨 thread shutdown：
             // 逾時時先看全域收線旗標，還沒收線就繼續等下一個訊框。`frames`
             // 保留已讀進度，所以殘缺的訊框不會被當成下一個訊框的前綴。
+            // 同一個醒來點也檢查握手／閒置期限（ST-16）。
             Err(err) if err.is_timeout() => {
                 if engine.is_closing() {
+                    return Ok(());
+                }
+                if connection_expired(
+                    limits,
+                    connected_at,
+                    last_activity,
+                    engine.hello,
+                    Instant::now(),
+                ) {
+                    log::warn!("連線逾期限（握手或閒置），結束連線");
                     return Ok(());
                 }
                 continue;
@@ -3319,6 +3601,153 @@ mod tests {
         assert_replay_learns_nothing(&source, from, "english");
     }
 
+    /// SEC-2：AppContainer 對端可輸入、不可破壞；權杖或中完整性才放行。
+    #[test]
+    fn app_container_peer_can_input_but_not_destroy() {
+        let mut engine = Engine::new();
+        // 測試環境沒有 Windows 身分，手動把自身身分設成已知值。
+        {
+            let mut registry = lock(&engine.shared);
+            registry.own_identity = ht_transport::PeerIdentity {
+                pid: Some(1),
+                sid: Some("S-1-5-21-1-2-3-1001".into()),
+                session_id: Some(1),
+                integrity_rid: Some(ht_transport::INTEGRITY_MEDIUM),
+                app_container: false,
+                image_path: Some("ht-engine.exe".into()),
+            };
+        }
+        engine.set_admin_token(Some("ab".repeat(32)));
+        engine.set_peer_identity(ht_transport::PeerIdentity {
+            pid: Some(2),
+            sid: Some("S-1-5-21-1-2-3-1001".into()),
+            session_id: Some(1),
+            integrity_rid: Some(ht_transport::INTEGRITY_LOW),
+            app_container: true,
+            image_path: Some("store-app.exe".into()),
+        });
+        hello(&mut engine);
+        assert!(matches!(
+            engine.handle(Request::Snapshot),
+            Response::State { .. }
+        ));
+        assert_eq!(
+            engine.handle(Request::ResetPersonal),
+            Response::error(ErrorCode::Ownership, "未授權的操作")
+        );
+        assert_eq!(
+            engine.handle(Request::Shutdown),
+            Response::error(ErrorCode::Ownership, "未授權的操作")
+        );
+        assert!(!engine.is_shutdown());
+        // 出示管理權杖後破壞性 op 放行。
+        assert_eq!(
+            engine.handle_with_token(Request::ResetPersonal, Some(&"ab".repeat(32))),
+            Response::Acknowledged { session: 0 }
+        );
+        // 錯的權杖不放行。
+        assert_eq!(
+            engine.handle_with_token(Request::ResetPersonal, Some(&"ac".repeat(32))),
+            Response::error(ErrorCode::Ownership, "未授權的操作")
+        );
+    }
+
+    #[test]
+    fn other_session_peer_is_rejected_even_for_hello() {
+        let mut engine = Engine::new();
+        {
+            let mut registry = lock(&engine.shared);
+            registry.own_identity.sid = Some("S-1-5-21-1-2-3-1001".into());
+            registry.own_identity.session_id = Some(1);
+        }
+        engine.set_peer_identity(ht_transport::PeerIdentity {
+            pid: Some(2),
+            sid: Some("S-1-5-21-1-2-3-1001".into()),
+            session_id: Some(2),
+            integrity_rid: Some(ht_transport::INTEGRITY_MEDIUM),
+            app_container: false,
+            image_path: None,
+        });
+        assert_eq!(
+            engine.handle(Request::Hello {
+                protocol: PROTOCOL_VERSION,
+                client: "other-session".into(),
+            }),
+            Response::error(ErrorCode::Ownership, "未授權的操作")
+        );
+    }
+
+    /// ST-16：握手前請求超過上限就結束連線，不無限服務探測。
+    #[test]
+    fn serve_closes_after_too_many_pre_hello_requests() {
+        let mut engine = Engine::new();
+        let mut input = Vec::new();
+        for _ in 0..10 {
+            write_message(&mut input, &Request::Ping, ht_proto::DEFAULT_MAX_FRAME).unwrap();
+        }
+        let mut reader = Cursor::new(input);
+        let mut output = Vec::new();
+        serve_with_limits(
+            &mut engine,
+            &mut reader,
+            &mut output,
+            ht_proto::DEFAULT_MAX_FRAME,
+            ServeLimits {
+                max_pre_hello_requests: 3,
+                ..ServeLimits::default()
+            },
+        )
+        .unwrap();
+        let mut responses = Cursor::new(output);
+        let mut count = 0;
+        while read_message::<_, Response>(&mut responses, ht_proto::DEFAULT_MAX_FRAME)
+            .unwrap()
+            .is_some()
+        {
+            count += 1;
+        }
+        assert_eq!(count, 3, "只回上限內的探測，之後關線");
+    }
+
+    #[test]
+    fn connection_expiry_boundaries() {
+        let limits = ServeLimits {
+            handshake_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(60),
+            max_pre_hello_requests: 8,
+        };
+        let start = Instant::now();
+        assert!(!connection_expired(
+            &limits,
+            start,
+            start,
+            false,
+            start + Duration::from_secs(4)
+        ));
+        assert!(connection_expired(
+            &limits,
+            start,
+            start,
+            false,
+            start + Duration::from_secs(5)
+        ));
+        // 握手後只看閒置，不看連線年齡。
+        assert!(!connection_expired(
+            &limits,
+            start,
+            start + Duration::from_secs(3600),
+            true,
+            start + Duration::from_secs(3659)
+        ));
+        assert!(connection_expired(
+            &limits,
+            start,
+            start + Duration::from_secs(3600),
+            true,
+            start + Duration::from_secs(3660)
+        ));
+    }
+
     #[test]
     fn serve_returns_after_clean_eof() {
         let mut engine = Engine::new();
@@ -3418,6 +3847,7 @@ mod tests {
             &mut input,
             &RequestEnvelope {
                 id: 41,
+                admin_token: None,
                 request: Request::Hello {
                     protocol: PROTOCOL_VERSION,
                     client: "test".into(),
@@ -3430,6 +3860,7 @@ mod tests {
             &mut input,
             &RequestEnvelope {
                 id: 42,
+                admin_token: None,
                 request: Request::Key {
                     key: Key::char('ㄇ', false),
                 },
@@ -3441,6 +3872,7 @@ mod tests {
             &mut input,
             &RequestEnvelope {
                 id: 43,
+                admin_token: None,
                 request: Request::Snapshot,
             },
             ht_proto::DEFAULT_MAX_FRAME,
@@ -3517,6 +3949,7 @@ mod tests {
             &mut input,
             &RequestEnvelope {
                 id: 1,
+                admin_token: None,
                 request: Request::Hello {
                     protocol: 5,
                     client: "old-tsf".into(),
@@ -3598,6 +4031,48 @@ mod tests {
         old_engine.load_personal();
         assert!(old_engine.personal_store().is_learned("舊詞"));
         assert!(!old_engine.personal_store().is_learned("新詞"));
+    }
+
+    #[test]
+    fn corrupt_personal_is_quarantined_and_new_file_written() {
+        let dir = temp_data_dir("corrupt");
+        std::fs::write(dir.join("personal.json"), b"{not json").unwrap();
+        let mut engine = Engine::with_factory(
+            Arc::new(|| Session::new(SessionConfig::default())),
+            Some(dir.clone()),
+        );
+        engine.load_personal();
+        assert!(!engine.personal_store().is_learned("舊詞"));
+        // 原檔已改名隔離，內容原樣保留；新寫入不會覆蓋它。
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "損壞檔要隔離成一份備份");
+        assert_eq!(std::fs::read(backups[0].path()).unwrap(), b"{not json");
+        assert!(!dir.join("personal.json").exists(), "隔離後原路徑應不存在");
+        engine.save_global();
+        assert!(dir.join("personal.json").exists(), "隔離成功後可寫新檔");
+        assert_eq!(std::fs::read(backups[0].path()).unwrap(), b"{not json");
+    }
+
+    #[test]
+    fn newer_format_personal_is_not_overwritten() {
+        let dir = temp_data_dir("newer");
+        let raw = br#"{"format":999}"#;
+        std::fs::write(dir.join("personal.json"), raw).unwrap();
+        let mut engine = Engine::with_factory(
+            Arc::new(|| Session::new(SessionConfig::default())),
+            Some(dir.clone()),
+        );
+        engine.load_personal();
+        engine.save_global();
+        assert_eq!(
+            std::fs::read(dir.join("personal.json")).unwrap(),
+            raw,
+            "新版格式原檔不得被覆蓋"
+        );
     }
 
     #[test]
