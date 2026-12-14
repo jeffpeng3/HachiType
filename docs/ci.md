@@ -14,7 +14,7 @@ push main 時除 `check-tag` 之外全部同時起步；`build-windows-x64`／`b
 | Job | 做什麼 | 需要資料包 | `rust-cache` key |
 |---|---|---|---|
 | `check-tag` | 找 `v*` 標籤、比對 `Cargo.toml` 版本、輸出 `version`／`iso_version` | 否 | — |
-| `linux-lint` | fmt（含 `installer/ht-tip-register`）、clippy、`cargo check --release --features dev`、Windows target 型別檢查、授權清單、品牌掃描、SBOM 產生檢查、`test-plan-test.sh`／`test-cache-prune.sh`／`test-verify-bundle.sh` | 否 | `ci-linux-lint` |
+| `linux-lint` | fmt（含 `installer/ht-tip-register`）、clippy、`cargo check --release --features dev`、Windows target 型別檢查、授權清單、品牌掃描、SBOM 產生檢查、`test-plan-test.sh`／`test-cache-prune.sh`／`test-verify-bundle.sh`／`test-data-bundle-env.sh` | 否 | `ci-linux-lint` |
 | `security-audit` | `cargo audit`（RustSec advisory DB，只讀 `Cargo.lock`） | 否 | — |
 | `linux (core) 1/2`／`2/2` | 解開資料包 → 全量 nextest（`--features dev --partition slice:N/2`）→ 掃 log 驗真實資料測試 → golden／doctest／partition 覆蓋驗證（只在 1/2） | 是 | `ci-linux`（只 1/2 存檔） |
 | `linux-tarball-smoke`（PR） | PR 上建三支出貨 bin → `pack-release.sh` → `smoke-linux-tarball.sh`（CI-4） | 否 | `release-linux`（只還原） |
@@ -34,6 +34,28 @@ push main 時除 `check-tag` 之外全部同時起步；`build-windows-x64`／`b
 
 另外 `.github/workflows/codeql.yml` 每週與 PR 掃 workflow（actions 語言）；
 `.github/workflows/cache-prune.yml` 是每日排程的清理備援。
+
+## 資料包設定（`ci/data-bundle.env`）
+
+資料包 URL 與 SHA-256 寫在 repo 內的 `ci/data-bundle.env`（`URL=`、`SHA256=`），
+workflow **不讀 repo variables**。需要資料包的 job（`linux`、`test-compat`、
+`windows-msvc-1／2`、`build-windows`）在 checkout 後都有一樣的一步：
+
+```sh
+bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"
+```
+
+它輸出 `url=` 與 `sha256=`（小寫 64 位十六進位），後面的 `actions/cache` key 用
+`hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}`，下載步驟的
+`DATA_BUNDLE_URL`／`DATA_BUNDLE_SHA256` 也由這裡給。缺檔、缺鍵、空值、未知的鍵或
+SHA 不是 64 位十六進位，都在這一步 `::error::` 失敗；沒有「跳過雜湊檢查」的路徑，
+也不會退回沒有資料的降級環境。`release.yml` 的 `workflow_dispatch` 輸入
+`data_bundle_url`／`data_bundle_sha256` 只是覆寫（不給就用檔案值），檔案本身仍要
+存在且合法。`test-windows`、`build-windows-x64`／`x86` 不讀資料包，沒有這一步。
+
+換資料包的步驟見 [`release.md`](release.md)；檔案的格式與驗證規則在
+`scripts/data-bundle-env.sh`，案例測試是 `scripts/test-data-bundle-env.sh`
+（`linux-lint` 會跑，順便驗 workflow 沒有回去讀 `vars`）。
 
 ## CI hardening（CI-2／3／4／6／7／8、EVAL-6）
 
@@ -341,6 +363,7 @@ build-windows 183s；最後那 183 秒卡在 `install-smoke` 前面）。拆分�
 ```sh
 python3 -c "import yaml;yaml.safe_load(open('.github/workflows/ci.yml'))"
 bash -n scripts/verify-data-bundle-tests.sh scripts/check-real-data-tests.sh
+bash scripts/test-data-bundle-env.sh
 actionlint .github/workflows/*.yml
 pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path installer/build.ps1), [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'
 ```

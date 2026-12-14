@@ -220,15 +220,20 @@ jobs:
       # 免得發版當天才發現 gen-sbom.py 壞了（純本機讀 Cargo.lock，不連網）。
       - name: SBOM 產生檢查（CI-7）
         run: python3 scripts/gen-sbom.py Cargo.lock "${RUNNER_TEMP}/sbom.spdx.json"
-      # CI-8：腳本自己的案例測試。三支都不讀資料包（test-plan 用假 repo、
-      # cache-prune 用固定 fixture、verify-bundle 用自造的小資料根目錄），
-      # 放在這個已經有編譯產物的 job，不必另開 runner。
+      # CI-8：腳本自己的案例測試。四支都不讀真的資料包（test-plan 用假 repo、
+      # cache-prune 用固定 fixture、verify-bundle 用自造的小資料根目錄、
+      # data-bundle-env 只讀 repo 內固定的 ci/data-bundle.env），放在這個已經有
+      # 編譯產物的 job，不必另開 runner。
       - name: 腳本測試（test-plan）
         run: bash scripts/test-plan-test.sh
       - name: 腳本測試（cache-prune）
         run: bash scripts/test-cache-prune.sh
       - name: 腳本測試（verify-bundle）
         run: bash scripts/test-verify-bundle.sh
+      # 資料包設定的單一來源（ci/data-bundle.env）與讀它的腳本；同時擋住
+      # workflow 再回去讀 repo variables。
+      - name: 腳本測試（data-bundle-env）
+        run: bash scripts/test-data-bundle-env.sh
 
   # CI-8：依賴的已知漏洞檢查（RustSec advisory DB）。只讀 Cargo.lock，
   # 不需要資料包、不快取；cargo-audit 由 install-action 安裝預編譯 binary。
@@ -275,6 +280,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      # 資料包 URL／SHA256 的單一來源是 repo 內的 ci/data-bundle.env，不在 repo
+      # variable 裡。這一步讀它並驗內容，缺檔或缺值直接失敗（見
+      # scripts/data-bundle-env.sh）；同一份檔案 fork PR 也讀得到。
+      - name: 讀資料包設定（ci/data-bundle.env）
+        id: data-env
+        shell: bash
+        run: bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"
       # 版本由 rust-toolchain.toml 決定；這裡寫死同一版，因為 action 不會讀
       # 該檔案。兩邊要一起改（見 docs/port/toolchain-pin.md）。
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
@@ -328,7 +340,8 @@ jobs:
           # 2～3GB 的 target（另一邊上傳一定輸，白花 1～3 分鐘）。
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.slice == 1 }}
       # 部署環境一定有資料根目錄，CI 不能在「沒有資料」的降級環境跑測試。
-      # 兩個 repo variable 都是公開的，fork PR 也讀得到；任一為空就明確失敗。
+      # 設定寫死在 repo 內的 ci/data-bundle.env（上面那一步已驗過），fork PR 也
+      # 讀得到同一份；缺檔或缺值在讀設定時就失敗。
       # 資料包解開後接近 1GB，每次重下重解要一分多鐘。key 直接綁 SHA-256：
       # 資料沒換就沿用同一份，換了 key 自然失效，不必手動清。
       - name: 還原資料包快取
@@ -336,25 +349,16 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
-          key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          key: hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}
 
       - name: 下載並展開資料包
         if: steps.data-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
-          DATA_BUNDLE_URL: ${{ vars.HT_DATA_BUNDLE_URL }}
-          DATA_BUNDLE_SHA256: ${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          DATA_BUNDLE_URL: ${{ steps.data-env.outputs.url }}
+          DATA_BUNDLE_SHA256: ${{ steps.data-env.outputs.sha256 }}
         run: |
           set -euo pipefail
-
-          if [[ -z "${DATA_BUNDLE_URL//[[:space:]]/}" ]]; then
-            echo "::error::repo variable HT_DATA_BUNDLE_URL 為空；CI 不能在沒有資料的環境跑測試。"
-            exit 1
-          fi
-          if [[ -z "${DATA_BUNDLE_SHA256//[[:space:]]/}" ]]; then
-            echo "::error::repo variable HT_DATA_BUNDLE_SHA256 為空；不允許跳過資料包雜湊檢查。"
-            exit 1
-          fi
 
           bundle="${RUNNER_TEMP}/hachitype-data-bundle"
           curl -fsSL --retry 5 -o "${bundle}" "${DATA_BUNDLE_URL}"
@@ -433,7 +437,7 @@ jobs:
       - name: 檢查資料包內容
         shell: bash
         env:
-          DATA_BUNDLE_SHA256: ${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          DATA_BUNDLE_SHA256: ${{ steps.data-env.outputs.sha256 }}
           HT_DATA_BUNDLE_FILE: ${{ runner.temp }}/hachitype-data-bundle
         run: |
           set -euo pipefail
@@ -452,7 +456,7 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
-          key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          key: hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}
       - name: Test（nextest，解開後的資料包）
         # 直接拿解開後的資料根目錄當 HT_TESTDATA 跑全量，順便證明 bundle
         # 自己就自足。少了測試會讀的檔案（例如
@@ -562,6 +566,11 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      # 快取 key 要與 linux job 完全相同，所以這裡也讀 ci/data-bundle.env。
+      - name: 讀資料包設定（ci/data-bundle.env）
+        id: data-env
+        shell: bash
+        run: bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
@@ -587,7 +596,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
-          key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          key: hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}
       - name: 資料包快取未命中
         if: steps.data-cache.outputs.cache-hit != 'true'
         run: |
@@ -652,6 +661,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      # 與 linux job 相同：資料包 URL／SHA256 讀 repo 內的 ci/data-bundle.env，
+      # 缺檔或缺值直接失敗（見 scripts/data-bundle-env.sh）。
+      - name: 讀資料包設定（ci/data-bundle.env）
+        id: data-env
+        shell: bash
+        run: bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
@@ -669,7 +684,6 @@ jobs:
           # 只在 main 存檔，PR 只還原；本 workflow 只在 push main 與
           # workflow_dispatch 跑，tag 不會另外觸發。
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # 與 linux job 相同：用公開 repo variable 下載正式資料包；空值直接失敗。
       # 用 pwsh 是為了照 release.yml 的寫法，在 Windows tar 不支援 zstd 時退回 7-Zip。
       # 資料包解開後接近 1GB，每次重下重解要一分多鐘。key 直接綁 SHA-256：
       # 資料沒換就沿用同一份，換了 key 自然失效，不必手動清。
@@ -678,25 +692,19 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
-          key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          key: hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}
 
       - name: 下載並展開資料包
         if: steps.data-cache.outputs.cache-hit != 'true'
         shell: pwsh
         env:
-          DATA_BUNDLE_URL: ${{ vars.HT_DATA_BUNDLE_URL }}
-          DATA_BUNDLE_SHA256: ${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          DATA_BUNDLE_URL: ${{ steps.data-env.outputs.url }}
+          DATA_BUNDLE_SHA256: ${{ steps.data-env.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
 
           $url = $env:DATA_BUNDLE_URL
-          if ([string]::IsNullOrWhiteSpace($url)) {
-            throw 'repo variable HT_DATA_BUNDLE_URL 為空；CI 不能在沒有資料的環境跑測試，請檢查 repo variables。'
-          }
           $expected = $env:DATA_BUNDLE_SHA256
-          if ([string]::IsNullOrWhiteSpace($expected)) {
-            throw 'repo variable HT_DATA_BUNDLE_SHA256 為空；不允許跳過資料包雜湊檢查，請檢查 repo variables。'
-          }
 
           $bundle = Join-Path $env:RUNNER_TEMP 'hachitype-data-bundle'
           Invoke-WebRequest -Uri $url -OutFile $bundle
@@ -903,7 +911,12 @@ jobs:
           # 與 1/2 共用同一個 key：兩邊建置的產物完全相同，只讓 1/2 存檔，
           # 避免兩個 job 同時上傳同一份近 10GB 的快取。
           save-if: false
-      # 與 linux job 相同：用公開 repo variable 下載正式資料包；空值直接失敗。
+      # 與 linux job 相同：資料包 URL／SHA256 讀 repo 內的 ci/data-bundle.env，
+      # 缺檔或缺值直接失敗（見 scripts/data-bundle-env.sh）。
+      - name: 讀資料包設定（ci/data-bundle.env）
+        id: data-env
+        shell: bash
+        run: bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"
       # 用 pwsh 是為了照 release.yml 的寫法，在 Windows tar 不支援 zstd 時退回 7-Zip。
       # 資料包解開後接近 1GB，每次重下重解要一分多鐘。key 直接綁 SHA-256：
       # 資料沒換就沿用同一份，換了 key 自然失效，不必手動清。
@@ -912,25 +925,19 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
-          key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          key: hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}
 
       - name: 下載並展開資料包
         if: steps.data-cache.outputs.cache-hit != 'true'
         shell: pwsh
         env:
-          DATA_BUNDLE_URL: ${{ vars.HT_DATA_BUNDLE_URL }}
-          DATA_BUNDLE_SHA256: ${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          DATA_BUNDLE_URL: ${{ steps.data-env.outputs.url }}
+          DATA_BUNDLE_SHA256: ${{ steps.data-env.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
 
           $url = $env:DATA_BUNDLE_URL
-          if ([string]::IsNullOrWhiteSpace($url)) {
-            throw 'repo variable HT_DATA_BUNDLE_URL 為空；CI 不能在沒有資料的環境跑測試，請檢查 repo variables。'
-          }
           $expected = $env:DATA_BUNDLE_SHA256
-          if ([string]::IsNullOrWhiteSpace($expected)) {
-            throw 'repo variable HT_DATA_BUNDLE_SHA256 為空；不允許跳過資料包雜湊檢查，請檢查 repo variables。'
-          }
 
           $bundle = Join-Path $env:RUNNER_TEMP 'hachitype-data-bundle'
           Invoke-WebRequest -Uri $url -OutFile $bundle
@@ -1315,14 +1322,17 @@ jobs:
       # Windows 的 Python 3.12 預設 cp1252；build.ps1 呼叫 check-payload.py 時
       # 印中文不能爆，統一用 UTF-8。
       PYTHONUTF8: "1"
-      # 單一來源：公開 repo variable。不放 secret，fork PR 也讀得到
-      # 同一份資料包（見 docs/release.md）。
-      DATA_BUNDLE_URL: ${{ vars.HT_DATA_BUNDLE_URL }}
-      DATA_BUNDLE_SHA256: ${{ vars.HT_DATA_BUNDLE_SHA256 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+
+      # 資料包 URL／SHA256 的單一來源是 repo 內的 ci/data-bundle.env，不在 repo
+      # variable 裡；缺檔或缺值直接失敗（見 scripts/data-bundle-env.sh）。
+      - name: 讀資料包設定（ci/data-bundle.env）
+        id: data-env
+        shell: bash
+        run: bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"
 
       # 編譯已在 x64／x86 job 完成；這裡不裝 Rust toolchain、不碰 rust-cache，
       # 只收兩邊上傳的 target/installer-input。
@@ -1339,7 +1349,7 @@ jobs:
           path: target/installer-input/x86
 
       # build.ps1 需要資料根目錄。資料不進 git，因此由此 job 下載
-      # 預先打包的資料包；URL 由公開 repo variable 提供。
+      # 預先打包的資料包；URL 與 SHA256 來自 ci/data-bundle.env。
       #
       # 解開後接近 1GB，每次重下重解要一分多鐘。快取 key 直接綁 SHA-256：
       # 資料沒換就沿用同一份，換了 key 自然失效。
@@ -1348,11 +1358,14 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
-          key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          key: hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}
 
       - name: 下載並展開資料包
         if: steps.data-cache.outputs.cache-hit != 'true'
         shell: pwsh
+        env:
+          DATA_BUNDLE_URL: ${{ steps.data-env.outputs.url }}
+          DATA_BUNDLE_SHA256: ${{ steps.data-env.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -1361,28 +1374,15 @@ jobs:
           }
 
           $url = $env:DATA_BUNDLE_URL
-          if ([string]::IsNullOrWhiteSpace($url)) {
-            throw @'
-          沒有資料包 URL。setup.exe 需要資料根目錄（manifest.json 與 shipped: true 的檔案）。
-          請將資料包上傳到 runner 讀得到的位置，並設定公開 repo variable
-          HT_DATA_BUNDLE_URL。打包方式見 docs/release.md。
-          打包方式見 docs/release.md。
-          '@
-          }
-
           $bundle = Join-Path $env:RUNNER_TEMP 'hachitype-data-bundle'
           Invoke-WebRequest -Uri $url -OutFile $bundle
 
-          if (-not [string]::IsNullOrWhiteSpace($env:DATA_BUNDLE_SHA256)) {
-            $actual = (Get-FileHash -Algorithm SHA256 $bundle).Hash.ToLowerInvariant()
-            $expected = $env:DATA_BUNDLE_SHA256.Trim().ToLowerInvariant()
-            if ($actual -ne $expected) {
-              throw "資料包 SHA-256 不符：預期 $expected，實際 $actual"
-            }
-            Write-Host '資料包 SHA-256 通過'
-          } else {
-            Write-Warning '沒有設定 HT_DATA_BUNDLE_SHA256；跳過資料包雜湊檢查（manifest 內的檔案雜湊仍會驗）'
+          $actual = (Get-FileHash -Algorithm SHA256 $bundle).Hash.ToLowerInvariant()
+          $expected = $env:DATA_BUNDLE_SHA256.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "資料包 SHA-256 不符：預期 $expected，實際 $actual"
           }
+          Write-Host '資料包 SHA-256 通過'
 
           $root = Join-Path $env:RUNNER_TEMP 'hachitype-data'
           if (Test-Path $root) { Remove-Item $root -Recurse -Force }
@@ -1477,7 +1477,7 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
-          key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
+          key: hachitype-data-${{ runner.os }}-${{ steps.data-env.outputs.sha256 }}
 
       # Python 版與 `ht-cli data verify` 的 Full 驗證等價（見 scripts/verify-bundle.py），
       # 省掉為了驗證而單獨編一次 release ht-cli 的 5～6 分鐘。build.ps1 仍會建
