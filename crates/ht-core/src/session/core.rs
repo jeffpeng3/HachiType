@@ -218,7 +218,7 @@ impl Session {
             self.mixed_choices.clear();
             self.rebuild();
         }
-        let _ = self.literal(text);
+        let _ = self.literal_inner(text);
         // 游標本來就在結尾時，字面接在最後是等價的；中間插入已由
         // `literal()` 放在游標，不再把游標踢回尾端。
         self.snapshot()
@@ -721,7 +721,7 @@ impl Session {
                 || (self.pending_cursor.is_none() && self.cursor_runes() >= self.base_rune_count());
             if !at_tail {
                 log::debug!(
-                    "ja_insert_at_cursor 失敗（cursor {} / {}），保留游標不接尾端：{ch:?}",
+                    "ja_insert_at_cursor 失敗（cursor {} / {}），保留游標不接尾端",
                     self.cursor_runes(),
                     self.rune_count()
                 );
@@ -1290,12 +1290,46 @@ impl Session {
         }
     }
 
+    /// ST-4：`pending_commit` 單一入口。所有待提交文字都經這裡排入，
+    /// `keeps_composition` 與文字永遠成對設定，不會留下上一筆的旗標。
+    pub(super) fn stage_pending_commit(&mut self, text: String, keeps_composition: bool) {
+        self.pending_commit = Some(text);
+        self.pending_commit_keeps_composition = keeps_composition;
+    }
+
+    /// ST-4：套用前驗證 action 仍對應目前候選清單（stale 不猜）。
+    fn validate_action(&self, action: &CandidateAction) -> bool {
+        // insert 可與 candidate.surface 不同（かな／keys 變體），只驗索引
+        // 與座標範圍，不拿 surface 猜 stale。
+        if self.candidates.get(action.index).is_none() {
+            return false;
+        }
+        // target 座標有 typed／composed 兩種空間（英文修正的 rune_len 是
+        // typed 長度），不能拿 composed 長度驗，會誤擋合法修正。
+        if let Some((start, end)) = action.unit_span {
+            if start >= end
+                || end
+                    > self
+                        .units
+                        .len()
+                        .max(self.syllables.len())
+                        .max(self.unit_spans.len())
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// 執行一個候選動作；回傳是否真的套用成功。
     ///
     /// 這是唯一的套用入口：動作建立時已由 [`Self::apply_kind_for`] 決定
     /// `kind`，這裡只依 `kind` 分派，不再讀 `live`／`literal_tail`／
     /// `in_ja_lane()` 重推一次。
     pub(super) fn apply(&mut self, action: &CandidateAction) -> bool {
+        if !self.validate_action(action) {
+            return false;
+        }
         match action.kind {
             ApplyKind::Menu => self.apply_commit_action(action),
             ApplyKind::Edit => self.apply_edit_action(action),
@@ -1311,9 +1345,9 @@ impl Session {
     /// 選單候選：插入字面並一次送出。
     fn apply_commit_action(&mut self, action: &CandidateAction) -> bool {
         self.remember_text(&action.insert);
-        let text = self.compose_literal(&action.insert);
-        self.pending_commit = Some(self.finalize(text));
+        let text = self.finalize(self.compose_literal(&action.insert));
         self.clear_composition();
+        self.stage_pending_commit(text, false);
         true
     }
 
@@ -1335,7 +1369,14 @@ impl Session {
         let Some(edit) = action.syllable_edit else {
             return false;
         };
+        // ST-4：先驗證範圍與候選存在，失敗不動 edit／mixed 狀態。
+        if edit.len == 0 || edit.start.saturating_add(edit.len) > self.syllables.len() {
+            return false;
+        }
         let candidate = self.candidates.get(action.index).cloned();
+        if candidate.is_none() {
+            return false;
+        }
         let from_target = action.target.is_some();
         self.edit = Some(edit);
         if from_target {
@@ -1374,20 +1415,38 @@ impl Session {
         let target = &target;
         // 先依舊畫面取得要換的 unit 範圍，再改顯示字串；插入後字數可能
         // 變少（`ta` → `た`），不能拿新座標重算。
+        // ST-4：先驗證 target 在畫面內；失敗不 mutate、不送出。
+        if target.rune_len == 0
+            || target.rune_start.saturating_add(target.rune_len)
+                > self.composed_text().chars().count()
+        {
+            return false;
+        }
         self.sync_units();
         let start = self.unit_index_at_rune(target.rune_start);
         let end = self.unit_index_at_rune(target.rune_start.saturating_add(target.rune_len));
         let mut units = self.units.clone();
-        let base = self.composed_text();
         let mut insert = action.insert.clone();
         insert.push_str(&action.leftover);
-        let next = replace_runes(&base, target.rune_start, target.rune_len, &insert);
-        self.base = next;
-        self.pending.clear();
-        self.literal.clear();
-        self.literal_anchor = 0;
-        self.literal_offset = 0;
-        self.literal_tail.clear();
+        // ST-4：target 完全在 base 內時只換 base，pending／literal_tail
+        // （未完成羅馬字與字面尾巴）原樣保留，不整段清掉。
+        let base_runes = self.base.chars().count();
+        if target.rune_start.saturating_add(target.rune_len) <= base_runes {
+            self.base = replace_runes(
+                &self.base.clone(),
+                target.rune_start,
+                target.rune_len,
+                &insert,
+            );
+        } else {
+            let composed = self.composed_text();
+            self.base = replace_runes(&composed, target.rune_start, target.rune_len, &insert);
+            self.pending.clear();
+            self.literal.clear();
+            self.literal_anchor = 0;
+            self.literal_offset = 0;
+            self.literal_tail.clear();
+        }
         if start < end && end <= units.len() {
             let meta = if insert.chars().any(is_han) {
                 DisplayUnitMeta::Han
@@ -1514,14 +1573,13 @@ impl Session {
         if let Some((start, end)) = action.unit_span {
             let text = self.finalize(action.insert.clone());
             if self.commit_unit_range(start, end) {
-                self.pending_commit = Some(text);
-                self.pending_commit_keeps_composition = true;
+                self.stage_pending_commit(text, true);
                 return true;
             }
         }
-        let text = self.insert_literal(&action.insert);
-        self.pending_commit = Some(self.finalize(text));
+        let text = self.finalize(self.insert_literal(&action.insert));
         self.clear_composition();
+        self.stage_pending_commit(text, false);
         true
     }
 
@@ -1638,6 +1696,10 @@ impl Session {
                         let Some(first) = groups.iter().position(|group| group.end > start) else {
                             return false;
                         };
+                        // ST-4：partial 座標落在 group 中間時不猜，拒絕局部送出。
+                        if groups[first].start != start {
+                            return false;
+                        }
                         (groups[first].start, self.units.len(), first, syllables)
                     } else {
                         // 音節空間（candidate_spans）：移除音節 start..end。
@@ -2182,8 +2244,8 @@ impl Session {
     fn stage_final_lane(&mut self) {
         let text = self.finalize_lane();
         let ja = self.grace_for_commit(&text);
-        self.pending_commit = Some(text);
         self.clear_composition();
+        self.stage_pending_commit(text, false);
         self.ja_lane_grace = ja;
     }
 
@@ -2316,6 +2378,7 @@ impl Session {
 
     /// 開啟選單並重建候選；選取時插入到目前組字尾端。
     pub(super) fn open_menu(&mut self, kind: MenuKind, tab: usize) -> Snapshot {
+        self.bump_epoch();
         if self.literal.is_empty() {
             self.literal_anchor = self.syllables.len();
         }
@@ -3006,8 +3069,21 @@ impl Session {
     }
 
     pub(super) fn clear_composition(&mut self) {
+        // ST-4 完整清單：組字相關狀態全清（左文 committed、偏好 recent／
+        // stats、風格與學習資料不屬於組字，保留）。
         self.ja_run = false;
+        self.pending_commit = None;
         self.pending_commit_keeps_composition = false;
+        self.units.clear();
+        self.unit_spans.clear();
+        self.ja_units = super::composition_model::Composition::new();
+        self.mixed_target = None;
+        self.mixed_choices.clear();
+        self.candidate_spans = None;
+        self.cand_dirty = false;
+        self.zh_window = None;
+        self.literal_tail_absorbed = false;
+        self.fuzzy_cache.borrow_mut().take();
         self.ja_lane_grace = false;
         self.ja_run_keys.clear();
         self.ja_delete_surface = None;
@@ -3329,10 +3405,16 @@ impl Session {
         let keys: String = self.zh_syllable_keys.concat();
         // 左文尾端：與寫入端同一個正規化（text_tail），來源是 committed。
         let tail = crate::learn::hint::text_tail(crate::candidate::LanguageId::Zh, &self.committed);
-        if self.hint_revision == revision && self.hint_keys == keys && self.hint_tail == tail {
+        // ST-11：快取 key 含 pending 與 store 身分世代。
+        if self.hint_revision == revision
+            && self.hint_keys == keys
+            && self.hint_tail == tail
+            && self.hint_pending == self.pending
+            && self.hint_store_gen == self.personal_gen
+        {
             return;
         }
-        self.hint = if self.hint_revision == revision {
+        self.hint = if self.hint_revision == revision && self.hint_store_gen == self.personal_gen {
             // 學習資料沒變：rank 表、tombstone、lane_bias 都還有效，只重折
             // keys／left 依賴的 boost。
             Arc::new(self.learning.refresh_boost(
@@ -3353,6 +3435,8 @@ impl Session {
         self.hint_revision = revision;
         self.hint_keys = keys;
         self.hint_tail = tail;
+        self.hint_pending = self.pending.clone();
+        self.hint_store_gen = self.personal_gen;
     }
 
     /// 注音候選重建：組裝工作由 [`ZhEngine`](crate::engine::ZhEngine) 執行。
@@ -3688,11 +3772,12 @@ impl Session {
             return None;
         }
         self.sync_zh_locks();
-        Some(ZhWindowKey {
-            readings: self.zh_readings(&self.syllables),
-            locks: self.locks.clone(),
-            rank_epoch: self.zh_rank_epoch,
-        })
+        Some(ZhWindowKey::new(
+            self.zh_readings(&self.syllables),
+            self.locks.clone(),
+            self.zh_rank_epoch,
+            &self.config,
+        ))
     }
 
     /// 讀音與鎖定都沒變時，沿用上次解碼結果，只更新未完成注音。

@@ -207,6 +207,11 @@ impl Session {
     /// 取代，畫面不變；加入後立刻打得出同一個詞。對照上游 `addMarked`，
     /// 但游標與標示樣式由呼叫端提供（本埠 `Snapshot` 沒有標示樣式）。
     pub fn add_composition_word(&mut self, start: usize, end: usize) -> WordMark {
+        self.bump_epoch();
+        // SEC-9：私密欄位／學習關閉／重播時不加詞（與其他學習入口一致）。
+        if self.private || !self.config.learning || self.suppress_learn {
+            return WordMark::refused("這裡不加入詞庫");
+        }
         if start >= end || end > self.syllables.len() {
             return WordMark {
                 changed: false,
@@ -231,6 +236,9 @@ impl Session {
                 return WordMark::refused("這段有沒打聲調、還認不出讀音的字，補上聲調再加入");
             }
         };
+        if crate::learn_guard::is_sensitive(&word) {
+            return WordMark::refused("這段內容不加入詞庫");
+        }
         if self.personal.vocab_has_reading(&word, &reading) {
             return WordMark::refused(format!("「{word}」已在詞庫"));
         }
@@ -774,6 +782,20 @@ mod tests {
         type_syllable(&mut s, "ㄨㄛˇ");
         type_syllable(&mut s, "ㄒㄧㄤˇ");
         assert_eq!(s.snapshot().preedit, "我想");
+    }
+
+    #[test]
+    fn test_vocab_mark_refused_when_private_or_learning_off() {
+        let mut s = session();
+        type_syllable(&mut s, "ㄈㄥ");
+        type_syllable(&mut s, "ㄐㄧㄥˇ");
+        s.private = true;
+        assert!(!s.add_composition_word(0, 2).changed);
+        assert!(!s.personal.vocab_has_reading("風景", "ㄈㄥ ㄐㄧㄥˇ"));
+        s.private = false;
+        s.config.learning = false;
+        assert!(!s.add_composition_word(0, 2).changed);
+        assert!(!s.personal.vocab_has_reading("風景", "ㄈㄥ ㄐㄧㄥˇ"));
     }
 
     #[test]

@@ -68,13 +68,13 @@ impl Session {
             KeyAction::DeleteForward => self.delete_forward(),
             KeyAction::Backspace => self.backspace(),
             KeyAction::ToggleJapaneseScript => {
-                self.ja_toggle_script();
+                self.ja_toggle_script_inner();
             }
             KeyAction::JapaneseTransform(kind) => {
-                self.ja_transform(kind);
+                self.ja_transform_inner(kind);
             }
             KeyAction::JapaneseUnconvert => {
-                self.ja_unconvert();
+                self.ja_unconvert_inner();
             }
             KeyAction::Space => self.space(),
             KeyAction::Down => self.down(),
