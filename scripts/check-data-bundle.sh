@@ -17,7 +17,7 @@
 #   - 不含 packs/ja-lexicon-public-core.pack（測試只用出貨的 mozc pack）
 #   - 根 manifest 的 shipped 清單正好 15 筆（含 bigram／JA pack manifest），且與 installer/hachitype.iss 的 data/ 條目一致
 #   - 每個 shipped 檔案重算 SHA-256 對 manifest（cache hit 也跑；不只比 size，
-#     也不讓 manifest 自驗——bundle 本身另對 workflow env 的寫死 SHA）
+#     也不讓 manifest 自驗——bundle 本身另對 ci/data-bundle.env 的 SHA256）
 #     （bundle 可含 ht-testdata/、ja-src/ 等 test-only 資料，安裝檔只取 shipped）
 #   - build-zh/lm.bin 不存在（unigram 已退役）
 #   - english/words.bin、english/manifest.json、english/NOTICE.txt 存在
@@ -66,7 +66,7 @@ fail() {
 }
 
 rebuild_hint() {
-    echo "請在資料根目錄重跑 scripts/build-data-bundle.sh <資料根目錄> <輸出.tar.zst>，再更新 .github/workflows/ci.yml 與 release.yml env 的 HT_DATA_BUNDLE_URL／HT_DATA_BUNDLE_SHA256 寫死常數。" >&2
+    echo "請在資料根目錄重跑 scripts/build-data-bundle.sh <資料根目錄> <輸出.tar.zst>，再更新 ci/data-bundle.env 的 URL 與 SHA256。" >&2
 }
 
 # 資料包本身的 SHA-256。

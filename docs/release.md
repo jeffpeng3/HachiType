@@ -36,7 +36,7 @@ tag 到達 runner 有 race，只靠 `git tag --points-at HEAD` 會漏掉（run 4
 所以 release 跑在 main scope，`release-*` 快取不再掛在 tag ref。
 `ci.yml` 的 `workflow_dispatch` 沒有額外 input，手動觸發一定建 setup.exe 並跑
 安裝 smoke。版本號取自 `Cargo.toml`，不會發 Release。`release.yml` 的手動觸發可以填 `data_bundle_url`、
-`data_bundle_sha256` 覆寫公開 repo variable，適合換資料包來源。
+`data_bundle_sha256` 覆寫 `ci/data-bundle.env` 的兩個值，適合換資料包來源。
 
 ## 版本號規則
 
@@ -121,25 +121,26 @@ manifest 的 `shipped` 決定，不靠人工比對：
 ### 1. 資料包（必要）
 
 資料與模型不進 git，Windows runner 也沒有本機資料根。setup.exe 需要
-資料根目錄，因此 build job 會下載一個預先打包的資料包。沒有資料包 URL
-時 `windows` job 會直接失敗，不會產出缺資料的安裝程式。
+資料根目錄，因此 build job 會下載一個預先打包的資料包。資料包設定是 repo 內
+固定的 `ci/data-bundle.env`；缺檔、缺鍵、空值或格式不對時，`windows` job 直接
+失敗，不會產出缺資料的安裝程式。
 
-資料包來源只有一個：公開 repo variable，或 `workflow_dispatch` 輸入覆寫。
-**不使用 repo secret**，讓 fork PR 也能重現同一份資料包。優先序是
-`workflow_dispatch` 輸入 → repo variable：
+資料包來源只有一個：repo 內的 `ci/data-bundle.env`（兩個鍵 `URL=`、`SHA256=`）。
+**不使用 repo secret，也不讀 repo variables**：workflow 直接讀這個檔，fork PR
+也讀得到同一份。檔案格式（只接受 `KEY=value` 與 `#` 註解）與驗證規則見
+`scripts/data-bundle-env.sh`。
 
-- repo variable `HT_DATA_BUNDLE_URL`
-- `workflow_dispatch` 輸入 `data_bundle_url`
+`workflow_dispatch` 的 `data_bundle_url`／`data_bundle_sha256` 只是手動測試時的
+覆寫：非空就蓋掉檔內的值，空的就沿用檔案值。覆寫值與檔案值都要通過同樣的格式
+檢查，缺檔或缺值一樣失敗——覆寫不能救一份壞掉的檔案。
 
-`HT_DATA_BUNDLE_SHA256` 同樣只支援 variable 與輸入。workflow 下載後會實際算
-SHA-256；不一致就讓 `windows` job 失敗，錯誤訊息會印出預期與實際值。沒有提供
-這個值時只警告並繼續，之後仍由 `scripts/verify-bundle.py` 驗 manifest 內每個檔案的
-大小與雜湊（與 `ht-cli data verify` 的 Full 驗證等價）。正式發版建議一定要鎖 SHA-256。
+workflow 下載後會實際算 SHA-256；不一致就讓 job 失敗，錯誤訊息會印出預期與實際
+值。SHA-256 一律必填，沒有「跳過雜湊檢查」的路徑。
 
-CI 的 `linux`／`windows` job 也下載這同一份資料包，但只讀公開 repo variable
-`HT_DATA_BUNDLE_URL`／`HT_DATA_BUNDLE_SHA256`（不讀 secret、也不吃 workflow_dispatch
-輸入）。因為是公開 variable，fork PR 也讀得到；兩個值任一為空或 SHA 不符就讓 CI
-失敗，不會退回沒有資料的降級環境。CI 把找到的資料根目錄寫進 `HT_IMEDATA`，同時
+CI 的 `linux`／`test-compat`／`windows-msvc-1/2`／`build-windows` job 也讀這同一份
+檔案（`bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"`，見 [`ci.md`](ci.md)），
+不吃 `workflow_dispatch` 輸入。缺檔、缺值或 SHA 不符就讓 CI 失敗，不會退回沒有
+資料的降級環境。CI 把找到的資料根目錄寫進 `HT_IMEDATA`，同時
 寫進測試用的 `HT_TESTDATA`（`ht-testdata/`、`build-zh-bigram/manifest.json` 與
 `ja-src/` 也在資料包裡，沒設 `HT_TESTDATA` 或漏了其中一個，資料測試會失敗），
 並在 log 印出根目錄與 manifest 的 `version` 供核對。`linux` job 用
@@ -162,7 +163,7 @@ CI 就紅。
 
 解開後約 240 MB，因此 `linux`、兩個 `windows-msvc-*`、`build-windows` 都用
 `actions/cache` 快取 `${{ runner.temp }}/hachitype-data`，key 直接綁
-`hachitype-data-<runner.os>-<HT_DATA_BUNDLE_SHA256>`：資料包沒換就整段跳過下載與解開，
+`hachitype-data-<runner.os>-<ci/data-bundle.env 的 SHA256>`：資料包沒換就整段跳過下載與解開，
 換了 SHA 自然換 key、不必手動清。只有 `linux` 與 `build-windows` 負責存檔（各自對應
 一個 `runner.os`），其餘 job 只還原，避免同一份快取被多個 job 同時上傳；PR 不存檔，
 因為 PR 的快取只有自己讀得到。快取命中時不會跑原本寫 `HT_IMEDATA`／`HT_DATA_ROOT`
@@ -230,17 +231,17 @@ HF 會把 `resolve` 轉到 CDN，`Invoke-WebRequest` 會跟隨 redirect。`<comm
 1. 用新的 `--version` 重新產生 manifest，確認 `shipped: true` 清單正確。
 2. 跑 `scripts/build-data-bundle.sh`，記下輸出的 SHA-256、檔案大小與資料版本。
 3. 上傳到 `jeffpeng3/hachitype-data`，取得上傳後的 commit SHA。
-4. 更新公開 repo variable `HT_DATA_BUNDLE_URL` 為
+4. 更新 repo 內 `ci/data-bundle.env` 的 `URL=` 為
    `https://huggingface.co/datasets/jeffpeng3/hachitype-data/resolve/<commit>/hachitype-data-<data-version>.tar.zst`。
-5. 更新公開 repo variable `HT_DATA_BUNDLE_SHA256` 為腳本印出的 SHA-256。
-6. 手動觸發 CI 或 Release workflow 驗一次，確認 log
-   沒有「跳過資料包雜湊檢查」的警告，且安裝包內的 `data/manifest.json` 版本正確。
+5. 更新同一份檔案的 `SHA256=` 為腳本印出的 SHA-256（64 位小寫十六進位）。
+6. 手動觸發 CI 或 Release workflow 驗一次，確認 log 印出的「資料包 SHA-256 通過」
+   雜湊與檔案值相同，且安裝包內的 `data/manifest.json` 版本正確。
 7. 如果資料版本會影響使用者，更新 `docs/CHANGELOG.md` 與相關資料文件。
 
 平常程式改版不需要換 bundle。只有 shipped 檔案內容、`shipped` 清單、manifest
-版本或壓縮方式改變時才需要重新打包並更新上面兩個 secret。只改 Rust 程式、文件
-或 CI 時，重用同一個 commit URL 與 SHA-256 即可。bundle 一旦上傳就不要原地重壓；
-重壓會產生新檔與新 SHA，應視為新的資料版本。
+版本或壓縮方式改變時才需要重新打包並更新 `ci/data-bundle.env` 的兩個值。只改
+Rust 程式、文件或 CI 時，重用同一個 commit URL 與 SHA-256 即可。bundle 一旦上傳
+就不要原地重壓；重壓會產生新檔與新 SHA，應視為新的資料版本。
 
 ### 3. 簽章（選用）
 
@@ -456,8 +457,8 @@ CI 連 workspace crate 的產物一起快取：每個 commit 通常只改幾個 
 的 target，另一邊一定輸，白花 1～3 分鐘。`linux-lint` 另外一份 `ci-linux-lint`，
 理由見 [`ci.md`](ci.md)。
 
-`linux` 與兩個 `windows-msvc-*` 在測試前下載與 release 相同的資料包；`HT_IMEDATA` 由公開
-variable 提供，fork PR 也讀得到。資料包本身不快取，每個 job 都重新下載並驗 SHA-256。
+`linux` 與兩個 `windows-msvc-*` 在測試前下載與 release 相同的資料包；設定來自 repo 內的
+`ci/data-bundle.env`，fork PR 也讀得到。資料包本身不快取，每個 job 都重新下載並驗 SHA-256。
 `test-windows` 不下載資料包：它驗的是 Windows 上編得過、跑得動，需要資料的測試由
 `require_data!()` 判斷後 skip。
 
@@ -757,11 +758,12 @@ workflow，只產 artifact。
 
 release workflow 只能證明「建置與打包成功」，下面這些要在第一次 tag 前確認：
 
-- [ ] `HT_DATA_BUNDLE_URL` 已設定，且資料包的產品資料只含 `shipped: true` 的檔案
-      （另含不列 manifest 的測試資料 `ht-testdata/`、`build-zh-bigram/manifest.json`
-      與 `ja-src/`，CI 靠它們跑資料測試）。
-- [ ] `HT_DATA_BUNDLE_SHA256` 已設成公開 repo variable，值與 `scripts/build-data-bundle.sh`
-      印出的 SHA-256 相同；手動觸發時 log 沒有「跳過資料包雜湊檢查」警告。
+- [ ] `ci/data-bundle.env` 的 `URL=` 指向這次要發的 bundle，且資料包的產品資料只含
+      `shipped: true` 的檔案（另含不列 manifest 的測試資料 `ht-testdata/`、
+      `build-zh-bigram/manifest.json` 與 `ja-src/`，CI 靠它們跑資料測試）。
+- [ ] 同一份檔案的 `SHA256=` 與 `scripts/build-data-bundle.sh`
+      印出的 SHA-256 相同（64 位小寫十六進位）；`bash scripts/data-bundle-env.sh`
+      讀得過，手動觸發時 log 印出的「資料包 SHA-256 通過」與它一致。
 - [ ] push/tag 前用即將發佈的 bundle 跑 `HT_REQUIRE_DATA=1
       scripts/verify-data-bundle-tests.sh <bundle>`，全量測試必須全綠。
 - [ ] `scripts/check-data-bundle.sh` 通過：bundle 不含 public-core，且 payload 的

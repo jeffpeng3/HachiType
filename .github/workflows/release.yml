@@ -12,11 +12,11 @@ on:
   workflow_dispatch:
     inputs:
       data_bundle_url:
-        description: "資料包 URL（tar.zst／tar.gz／tgz／zip）；留空則讀公開 repo variable HT_DATA_BUNDLE_URL"
+        description: "資料包 URL（tar.zst／tar.gz／tgz／zip）；留空則讀 repo 內的 ci/data-bundle.env"
         required: false
         type: string
       data_bundle_sha256:
-        description: "資料包 SHA-256；留空則讀公開 repo variable HT_DATA_BUNDLE_SHA256"
+        description: "資料包 SHA-256；留空則讀 repo 內的 ci/data-bundle.env"
         required: false
         type: string
 
@@ -103,14 +103,22 @@ jobs:
       # Windows 的 Python 3.12 預設 cp1252；build.ps1 呼叫 check-payload.py 時
       # 印中文不能爆，統一用 UTF-8。
       PYTHONUTF8: "1"
-      # 單一來源：手動輸入優先，否則讀公開 repo variable。不放 secret，
-      # 讓 fork PR 也能重現同一份資料包（見 docs/release.md）。
-      DATA_BUNDLE_URL: ${{ github.event.inputs.data_bundle_url || vars.HT_DATA_BUNDLE_URL }}
-      DATA_BUNDLE_SHA256: ${{ github.event.inputs.data_bundle_sha256 || vars.HT_DATA_BUNDLE_SHA256 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+
+      # 資料包 URL／SHA256 的單一來源是 repo 內的 ci/data-bundle.env（不放
+      # secret，fork PR 也讀得到同一份）。workflow_dispatch 的輸入只是手動測試
+      # 時的覆寫：給了就蓋掉檔內的值，沒給就用檔案值；覆寫與檔案值都一樣要通過
+      # 格式檢查，缺檔或缺值直接失敗（見 scripts/data-bundle-env.sh）。
+      - name: 讀資料包設定（ci/data-bundle.env）
+        id: data-env
+        shell: bash
+        env:
+          URL_OVERRIDE: ${{ github.event.inputs.data_bundle_url }}
+          SHA256_OVERRIDE: ${{ github.event.inputs.data_bundle_sha256 }}
+        run: bash scripts/data-bundle-env.sh >> "${GITHUB_OUTPUT}"
 
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
@@ -135,9 +143,12 @@ jobs:
           cache-on-failure: "true"
 
       # build.ps1 需要資料根目錄。資料不進 git，因此由 release workflow 下載
-      # 預先打包的資料包；repo variable 或 workflow_dispatch 輸入提供 URL。
+      # 預先打包的資料包；URL 與 SHA256 由上面的步驟從 ci/data-bundle.env 讀出。
       - name: 下載並展開資料包
         shell: pwsh
+        env:
+          DATA_BUNDLE_URL: ${{ steps.data-env.outputs.url }}
+          DATA_BUNDLE_SHA256: ${{ steps.data-env.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -146,29 +157,15 @@ jobs:
           }
 
           $url = $env:DATA_BUNDLE_URL
-          if ([string]::IsNullOrWhiteSpace($url)) {
-            throw @'
-          沒有資料包 URL。setup.exe 需要資料根目錄（manifest.json 與 shipped: true 的檔案）。
-          請將資料包上傳到 runner 讀得到的位置，然後設定下列其中一個：
-            - 公開 repo variable HT_DATA_BUNDLE_URL
-            - workflow_dispatch 輸入 data_bundle_url
-          打包方式見 docs/release.md。
-          '@
-          }
-
           $bundle = Join-Path $env:RUNNER_TEMP 'hachitype-data-bundle'
           Invoke-WebRequest -Uri $url -OutFile $bundle
 
-          if (-not [string]::IsNullOrWhiteSpace($env:DATA_BUNDLE_SHA256)) {
-            $actual = (Get-FileHash -Algorithm SHA256 $bundle).Hash.ToLowerInvariant()
-            $expected = $env:DATA_BUNDLE_SHA256.Trim().ToLowerInvariant()
-            if ($actual -ne $expected) {
-              throw "資料包 SHA-256 不符：預期 $expected，實際 $actual"
-            }
-            Write-Host '資料包 SHA-256 通過'
-          } else {
-            Write-Warning '沒有設定 HT_DATA_BUNDLE_SHA256（variable／輸入皆未提供）；跳過資料包雜湊檢查（manifest 內的檔案雜湊仍會驗）'
+          $actual = (Get-FileHash -Algorithm SHA256 $bundle).Hash.ToLowerInvariant()
+          $expected = $env:DATA_BUNDLE_SHA256.Trim().ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "資料包 SHA-256 不符：預期 $expected，實際 $actual"
           }
+          Write-Host '資料包 SHA-256 通過'
 
           $root = Join-Path $env:RUNNER_TEMP 'hachitype-data'
           if (Test-Path $root) { Remove-Item $root -Recurse -Force }
