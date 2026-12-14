@@ -56,16 +56,10 @@ fn describe(item: &ht_data::download::DownloadStatus) -> String {
             "已存在      {}（{}，{} 位元組）",
             item.path, role, item.bytes
         ),
-        DownloadState::Missing => {
-            let partial = match item.partial_bytes {
-                Some(bytes) => format!("，已下載 {} 可續傳", human_bytes(bytes)),
-                None => String::new(),
-            };
-            format!(
-                "缺少        {}（{}，預期 {} 位元組{partial}）",
-                item.path, role, item.bytes
-            )
-        }
+        DownloadState::Missing => format!(
+            "缺少        {}（{}，預期 {} 位元組）",
+            item.path, role, item.bytes
+        ),
         DownloadState::SizeMismatch { expected, actual } => format!(
             "大小不符    {}（{}，manifest {expected} 位元組，實際 {actual} 位元組）",
             item.path, role
@@ -77,19 +71,6 @@ fn describe(item: &ht_data::download::DownloadStatus) -> String {
         DownloadState::Unreadable { message } => {
             format!("讀取失敗    {}（{}）：{message}", item.path, role)
         }
-    }
-}
-
-/// 以十進位單位顯示位元組，與文件中的 MB 一致。
-fn human_bytes(bytes: u64) -> String {
-    if bytes < 1_000 {
-        format!("{bytes} B")
-    } else if bytes < 1_000_000 {
-        format!("{:.1} KB", bytes as f64 / 1_000.0)
-    } else if bytes < 1_000_000_000 {
-        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
-    } else {
-        format!("{:.2} GB", bytes as f64 / 1_000_000_000.0)
     }
 }
 
@@ -166,13 +147,5 @@ mod tests {
             "{text}"
         );
         fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn human_bytes_uses_decimal_units() {
-        assert_eq!(human_bytes(999), "999 B");
-        assert_eq!(human_bytes(1_500), "1.5 KB");
-        assert_eq!(human_bytes(130_723_137), "130.7 MB");
-        assert_eq!(human_bytes(2_000_000_000), "2.00 GB");
     }
 }

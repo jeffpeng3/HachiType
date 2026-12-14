@@ -32,7 +32,8 @@ use ht_cli::zh_manifest::counts_json;
 use ht_core::lm::Compact;
 use ht_data::zh::encode::{encode_lexicon, Sample};
 use ht_data::zh::ledger::{
-    chars_origin_map, check_origins, collect_origins, parse_ledger, words_origin_map,
+    chars_origin_map, check_origins, collect_origins, parse_ledger, validate_ledger,
+    words_origin_map,
 };
 use ht_data::zh::merge::{
     base_tier, build_s2t, merge, parse_bopo_tsv, parse_mcbpmf, tier, HtEntry, MergeParams,
@@ -110,6 +111,35 @@ fn run() -> Result<(), CliError> {
         .map_err(|err| CliError::data(format!("來源帳本 {ledger_path:?}：{err}")))?;
     let ledger = parse_ledger(&ledger_text)
         .map_err(|err| CliError::data(format!("解析 {}：{err}", ledger_path.display())))?;
+    // 授權白名單／pin 非 TBD／ND 排除／BopoMola 查帳（check_origins 也會
+    // 再驗一次；這裡先擋，讓錯誤訊息指向帳本本身）。
+    validate_ledger(&ledger).map_err(|errors| {
+        let detail: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        CliError::data(format!("來源帳本驗證失敗：{}", detail.join("；")))
+    })?;
+    // BopoMola 實際來源：讀 checkout 的 commit 與輸入檔 hash，不寫死。
+    let bopo_provenance = bopo_provenance(&options.bopomola)?;
+    eprintln!("BopoMola 實際來源：{bopo_provenance}");
+    // 帳本裡 bopomola* 列的 pin 必須與實際 commit 相符（前綴比對）；
+    // 實際 commit 讀不到時只記錄 hash，不假裝對過帳。
+    if let Some(commit) = bopo_provenance_commit(&bopo_provenance) {
+        for row in ledger
+            .iter()
+            .filter(|r| r.origin.to_ascii_lowercase().starts_with("bopomola"))
+        {
+            let pin = row.pin.trim();
+            if pin.len() >= 7
+                && pin.bytes().all(|b| b.is_ascii_hexdigit())
+                && !commit.starts_with(pin)
+                && !pin.starts_with(&commit)
+            {
+                return Err(CliError::data(format!(
+                    "帳本 {} 的 pin {pin} 與 BopoMola 實際 commit {commit} 不符；先更新帳本再合併",
+                    row.origin
+                )));
+            }
+        }
+    }
     let chars_map = chars_origin_map(
         &read_file(&sources_dir.join("chars.tsv"))
             .map_err(|err| CliError::data(format!("chars.tsv：{err}")))?,
@@ -259,6 +289,21 @@ fn run() -> Result<(), CliError> {
 
     // 3. 解析 BopoMola 檔案。
     let bopo = read_bopo(&options.bopomola)?;
+    // ND 雙重排除的第二層：標籤排除在 read_bopo，帳本授權排除在
+    // validate_ledger；這裡再斷言產物裡沒有萌典補詞 origin。
+    if bopo.iter().any(|e| e.origin.contains("萌典補詞")) {
+        return Err(CliError::data(
+            "BopoMola 輸入仍含萌典補詞（CC BY-ND）詞條，拒絕合併".into(),
+        ));
+    }
+    // 每個 bopomola origin 都要能在帳本查到（查帳本）。
+    {
+        let bopo_origins: BTreeSet<String> = bopo.iter().map(|e| e.origin.clone()).collect();
+        check_origins(&bopo_origins, &ledger).map_err(|errors| {
+            let detail: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            CliError::data(format!("BopoMola origin 查帳本失敗：{}", detail.join("；")))
+        })?;
+    }
     eprintln!("BopoMola 詞條 {} 筆。", bopo.len());
 
     // 4. 合併。基底 LM（`lexicon/base/lm.bin`，無偽計數）已在步驟 1 載入。
@@ -376,6 +421,7 @@ fn run() -> Result<(), CliError> {
         options.bigram_exclude_inline_len,
         options.bigram_exclude_file.as_ref(),
         rebuilt_lm.excluded,
+        &bopo_provenance,
     )?;
 
     // 9. 衝突報告。
@@ -607,6 +653,49 @@ fn prw_for_cost(delta: i64) -> f32 {
         d += 1;
     }
     f32::from_bits(1)
+}
+
+/// BopoMola 實際來源字串：`bopomola@<實際 commit> inputs-sha256:<hash>`。
+/// commit 讀 git checkout 的 HEAD；不是 checkout 就寫明 unknown，
+/// 但輸入檔 hash 一律實算，不寫死任何 commit。
+fn bopo_provenance(bopomola: &Path) -> Result<String, CliError> {
+    let commit = std::process::Command::new("git")
+        .arg("-C")
+        .arg(bopomola)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|c| c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+    let lexicon_dir = bopomola.join("data").join("lexicon");
+    let packs_dir = bopomola.join("data").join("packs");
+    let mut digest_input = Vec::new();
+    for path in [
+        lexicon_dir.join("overlay-add.tsv"),
+        lexicon_dir.join("sandhi-add.tsv"),
+        lexicon_dir.join("names-add.tsv"),
+        packs_dir.join("acg-add.tsv"),
+        packs_dir.join("it-add.tsv"),
+        packs_dir.join("beauty-add.tsv"),
+        lexicon_dir.join("mcbpmf-data.txt"),
+    ] {
+        let bytes =
+            std::fs::read(&path).map_err(|err| CliError::data(format!("{path:?}：{err}")))?;
+        digest_input.extend_from_slice(path.to_string_lossy().as_bytes());
+        digest_input.extend_from_slice(&bytes);
+    }
+    let hash = ht_data::zh::format::sha256_hex(&digest_input);
+    Ok(match commit {
+        Some(commit) => format!("bopomola@{commit} inputs-sha256:{hash}"),
+        None => format!("bopomola@unknown-non-git-checkout inputs-sha256:{hash}"),
+    })
+}
+
+fn bopo_provenance_commit(provenance: &str) -> Option<String> {
+    let rest = provenance.strip_prefix("bopomola@")?;
+    let commit = rest.split_whitespace().next()?;
+    (commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit())).then(|| commit.to_string())
 }
 
 /// 讀 BopoMola 各檔。
@@ -868,6 +957,7 @@ fn write_manifest(
     bigram_exclude_inline_len: usize,
     bigram_exclude_file: Option<&ExcludeFile>,
     bigram_excluded: usize,
+    bopo_provenance: &str,
 ) -> Result<(), CliError> {
     // 沿用基底 pack（`lexicon/base/manifest.json`）的 0c-compile options，
     // 再加 merge／tier 註記。不讀 shipped `build-zh-bigram/`，讓 build 自足。
@@ -888,7 +978,7 @@ fn write_manifest(
     if let Some(obj) = options_value.as_object_mut() {
         obj.insert(
             "MergedFrom".to_string(),
-            serde_json::json!("bopomola@b310201（tiered shadow）"),
+            serde_json::json!(format!("{bopo_provenance}（tiered shadow）")),
         );
         obj.insert(
             "ScoreMode".to_string(),

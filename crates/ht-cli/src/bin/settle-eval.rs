@@ -31,8 +31,9 @@
 //! cargo run -p ht-cli --release --features dev --bin settle-eval -- latency
 //! ```
 //!
-//! 評測集根目錄預設 `/mnt/work/jc/eval/bopomola`（含全部 1151 題；`--root` 可
-//! 覆寫）。引擎資料根預設由 `HT_TESTDATA`／`ht_cli::data` 推導（與 `replay` 同）。
+//! 評測集根目錄預設 repo 的 `testdata/eval/bopomola`（CC0 子集）；完整
+//! 1151 題在外部評測根，用 `--root <目錄>` 或 `HT_BOPOMOLA_ROOT` 指定。
+//! 引擎資料根預設由 `HT_TESTDATA`／`ht_cli::data` 推導（與 `replay` 同）。
 //! 判準用寬鬆對照（`variants.tsv`，與 `bench`／`replay` 同）；找不到表時退回
 //! 精確比對，並在輸出標明。
 
@@ -343,7 +344,8 @@ fn run_grid(data: &EngineData, cases: &[Case], judge: &Judge, tsv: Option<&Path>
                 r.flushed
             ));
         }
-        std::fs::write(path, buf).expect("寫 TSV");
+        std::fs::write(path, buf)
+            .unwrap_or_else(|err| panic!("寫 TSV {} 失敗：{err}", path.display()));
         eprintln!("逐題明細寫到 {}", path.display());
     }
 
@@ -778,11 +780,13 @@ fn main() -> std::process::ExitCode {
         std::env::set_var(ht_engine::loader::JA_NEURAL_ENV, "off");
     }
 
-    // 評測集根目錄：預設外部評測根（含全部 1151 題）。
+    // 評測集根目錄：--root → HT_BOPOMOLA_ROOT → repo 的 CC0 子集。
+    // 完整 1151 題（含 BY-ND 集合）只在外部評測根，必須顯式指定。
     let corpus_root = args
         .root
         .clone()
-        .unwrap_or_else(|| PathBuf::from("/mnt/work/jc/eval/bopomola"));
+        .or_else(|| std::env::var_os("HT_BOPOMOLA_ROOT").map(PathBuf::from))
+        .unwrap_or_else(|| ht_testdata::repo_testdata().join("eval").join("bopomola"));
     // 引擎資料根：與 replay 同（HT_TESTDATA／ht_cli::data 推導）。
     let testdata = match ht_cli::data::testdata_dir(None) {
         Ok(dir) => dir,

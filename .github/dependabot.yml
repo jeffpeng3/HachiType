@@ -1,0 +1,19 @@
+# 相依更新：cargo 與 GitHub Actions 每週檢查。action pin SHA 後（CI-2
+# BLOCKED，待有網路查證真 SHA），dependabot 會負責 pin 的更新 PR。
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: cargo
+    directory: /installer/ht-tip-register
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

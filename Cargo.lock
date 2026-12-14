@@ -3803,7 +3803,6 @@ version = "0.4.9"
 dependencies = [
  "crc32fast",
  "ht-testdata",
- "memmap2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3905,17 +3904,11 @@ dependencies = [
  "ht-infer",
  "ht-testdata",
  "ht-zh",
- "serde_json",
 ]
 
 [[package]]
 name = "ht-platform"
 version = "0.4.9"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "ht-proto"
@@ -3947,6 +3940,7 @@ dependencies = [
  "ht-data",
  "ht-settings",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3975,7 +3969,6 @@ dependencies = [
  "ht-settings",
  "ht-transport",
  "ht-tsf-register",
- "serde",
  "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4019,7 +4012,6 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "ht-infer",
- "ht-testdata",
 ]
 
 [[package]]
