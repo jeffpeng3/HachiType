@@ -812,7 +812,7 @@ pub struct Session {
     /// 一個音節的聲調鍵打完前，`syllables`／讀音不會變；逐鍵重建時同一組
     /// 讀音會重跑最多 16 次完整解碼。快取只在讀音、詞典或模糊音設定變動時
     /// 失效，結果與重算完全相同。
-    pub(super) fuzzy_cache: RefCell<Option<((Vec<String>, Vec<(char, char)>), Vec<Candidate>)>>,
+    pub(super) fuzzy_cache: RefCell<crate::engine::FuzzyCache>,
     /// 上一次注音重建的讀音與片段；下一次只重解尾巴視窗，前面釘住。
     pub(super) zh_window: Option<ZhWindowState>,
     /// 排序資料（個人學習、忘記、反悔）的世代。

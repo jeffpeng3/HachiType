@@ -44,8 +44,8 @@ use crate::zh::keyboard::Keyboard;
 use crate::zh::select::SelectOptions;
 use crate::zh::syllable::{class_of, parse_reading, Class, Syllable};
 
-use super::zh::zh_syllable_groups;
 use super::ZhEngine;
+use super::{r#trait::FuzzyCache, zh::zh_syllable_groups};
 
 /// 注音組裝需要的 `Session` 狀態借用。
 ///
@@ -101,7 +101,7 @@ pub(crate) struct ZhAssembly<'a> {
     /// 注音視窗快取。
     pub zh_window: &'a mut Option<ZhWindowState>,
     /// 模糊音候選快取。
-    pub fuzzy_cache: &'a RefCell<Option<((Vec<String>, Vec<(char, char)>), Vec<Candidate>)>>,
+    pub fuzzy_cache: &'a RefCell<FuzzyCache>,
     /// 待套用／已套用的顯示快照。
     pub unit_override: &'a mut Option<UnitOverride>,
     // ── 可寫：組裝輸出 ──
@@ -162,7 +162,7 @@ pub(crate) struct ZhChoiceView<'a> {
     /// 目前顯示 unit（讀音反推範圍）。
     pub units: &'a [DisplayUnit],
     /// 模糊音候選快取。
-    pub fuzzy_cache: &'a RefCell<Option<((Vec<String>, Vec<(char, char)>), Vec<Candidate>)>>,
+    pub fuzzy_cache: &'a RefCell<FuzzyCache>,
     /// 設定。
     pub config: &'a SessionConfig,
     /// 學習提示（候選排序）；`prepare` 已折進 rank 鍵，引擎不再讀 personal。
@@ -1458,7 +1458,7 @@ impl ZhEngine {
     pub(crate) fn fuzzy_candidates(
         &self,
         readings: &[String],
-        fuzzy_cache: &RefCell<Option<((Vec<String>, Vec<(char, char)>), Vec<Candidate>)>>,
+        fuzzy_cache: &RefCell<FuzzyCache>,
         config: &SessionConfig,
     ) -> Vec<Candidate> {
         // PERF-5：快取鍵補 `fuzzy_pairs`——舊鍵只有讀音，設定改了模糊音

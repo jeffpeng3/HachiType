@@ -52,7 +52,7 @@ pub(crate) use prefix::prefix_variants_for_surface;
 pub(crate) use prefix::PrefixEffect;
 pub use prefix::PrefixEngine;
 pub(crate) use r#trait::{CandidateContext, CandidateOffer, SyllableKey};
-pub use r#trait::{EngineKind, LanguageEngine};
+pub use r#trait::{EngineKind, FuzzyCache, LanguageEngine};
 pub use registry::EngineRegistry;
 pub use router::{Route, Router};
 pub use span::{Span, StateToken};

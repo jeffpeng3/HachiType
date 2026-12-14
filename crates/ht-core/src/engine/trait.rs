@@ -21,6 +21,9 @@ use super::{
     StyleHint, Unit, UnitRange,
 };
 
+/// 模糊音候選快取：鍵是（讀音清單、模糊配對），值是候選。
+pub type FuzzyCache = Option<((Vec<String>, Vec<(char, char)>), Vec<Candidate>)>;
+
 /// 引擎種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineKind {
@@ -56,7 +59,7 @@ pub(crate) struct CandidateContext<'a> {
     /// 整段組字的顯示 unit；注音用它把讀音換回 `start`／`span`。
     pub units: &'a [DisplayUnit],
     /// 模糊音候選快取（與注音 lane 共用同一份）。
-    pub fuzzy_cache: &'a RefCell<Option<((Vec<String>, Vec<(char, char)>), Vec<Candidate>)>>,
+    pub fuzzy_cache: &'a RefCell<FuzzyCache>,
     /// Session 設定（學習、模糊音、候選上限）。
     pub config: &'a SessionConfig,
     /// 注音鍵盤；由 `keys` 還原讀音時使用。

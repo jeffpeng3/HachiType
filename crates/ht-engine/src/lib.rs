@@ -789,7 +789,7 @@ impl Engine {
         // 這裡再依 op 分級驗：輸入只要求同使用者同 session（AppContainer
         // 可輸入），破壞性 op 額外要求非低完整性或管理權杖。受信任本機
         // 傳輸（peer=None）直接放行。
-        if self.peer.is_some() {
+        if let Some(peer) = self.peer.as_ref() {
             let (own, expected_token) = {
                 let registry = lock(&self.shared);
                 (registry.own_identity.clone(), registry.admin_token.clone())
@@ -799,7 +799,6 @@ impl Engine {
             if let Err(reason) =
                 ht_transport::authorize(self.peer.as_ref(), &own, op_class(&request), has_token)
             {
-                let peer = self.peer.as_ref().expect("上面已確認 peer 存在");
                 log::warn!(
                     "拒絕未授權請求 op={} pid={:?} image={:?} 原因={}",
                     request_op(&request),
@@ -810,6 +809,7 @@ impl Engine {
                 return Response::error(ErrorCode::Ownership, "未授權的操作");
             }
         }
+
         match request {
             Request::Hello { protocol, client } => {
                 if protocol != PROTOCOL_VERSION {

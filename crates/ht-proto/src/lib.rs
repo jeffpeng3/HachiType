@@ -812,15 +812,16 @@ impl Response {
                 }
                 Ok(())
             }
-            Self::Committed { post_state, .. } => match post_state {
-                Some(state) => {
+            Self::Committed { post_state, .. } => {
+                if let Some(state) = post_state {
                     if !matches!(**state, Self::State { .. }) {
                         return Err("post_state 必須是 State".into());
                     }
                     state.validate()
+                } else {
+                    Ok(())
                 }
-                None => Ok(()),
-            },
+            }
             _ => Ok(()),
         }
     }

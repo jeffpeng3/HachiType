@@ -142,9 +142,11 @@ pub fn import(options: &ImportOptions) -> Result<ImportReport, ImportError> {
         mozc_dir,
         &id_table,
         &stats,
-        encoded.bytes.len() as u64,
-        &pack_sha256,
-        &payload_sha256,
+        &PackSummary {
+            bytes: encoded.bytes.len() as u64,
+            sha256: &pack_sha256,
+            payload_sha256: &payload_sha256,
+        },
         &commit,
         options.tag.as_deref(),
         &license_texts,
@@ -392,13 +394,18 @@ fn read_license_files(mozc_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportE
     Ok(out)
 }
 
+/// 產出 pack 的大小與兩層雜湊，交給 manifest 記錄。
+struct PackSummary<'a> {
+    bytes: u64,
+    sha256: &'a str,
+    payload_sha256: &'a str,
+}
+
 fn build_manifest(
     mozc_dir: &Path,
     table: &IdTable,
     stats: &ImportStats,
-    pack_bytes: u64,
-    pack_sha256: &str,
-    payload_sha256: &str,
+    pack: &PackSummary<'_>,
     commit: &str,
     tag: Option<&str>,
     license_texts: &[(String, Vec<u8>)],
@@ -473,9 +480,9 @@ fn build_manifest(
         outputs: Outputs {
             pack: PackOutput {
                 path: PACK_FILE.to_owned(),
-                bytes: pack_bytes,
-                sha256: pack_sha256.to_owned(),
-                payload_sha256: payload_sha256.to_owned(),
+                bytes: pack.bytes,
+                sha256: pack.sha256.to_owned(),
+                payload_sha256: pack.payload_sha256.to_owned(),
             },
         },
     })
