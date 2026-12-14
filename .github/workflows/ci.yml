@@ -447,6 +447,10 @@ jobs:
       - name: 注音 golden gate
         if: matrix.slice == 1
         run: cargo run -q -p ht-cli -- eval zh-golden
+      # CI-1 簽章政策是純 shell 判斷，先在本機測過再讓 publish 用。
+      - name: 簽章政策腳本測試
+        if: matrix.slice == 1
+        run: bash scripts/test-signing-policy.sh
       # nextest 不跑 doctest，另一行補齊。兩步都失敗即紅。只在 slice 1 跑。
       - name: Doctest
         if: matrix.slice == 1
@@ -1248,6 +1252,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       signed: ${{ steps.signing.outputs.signed }}
+      signing_requested: ${{ steps.signing.outputs.signing_requested }}
     env:
       # RELEASE_VERSION 是完整版本（含 -rc.1），用於檔名與 Release 標題；
       # ISO_VERSION 只有三段數字，給 setup.exe 的 VersionInfoVersion。
@@ -1442,7 +1447,10 @@ jobs:
           }
           Split-Path -Parent $iscc | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-      # 簽章接口：有 SIGNING_PFX_BASE64 才簽；沒有就跳過，不讓流程失敗。
+      # 簽章接口：有 SIGNING_PFX_BASE64 才簽，並記錄「有沒有要求簽章」。
+      # CI-1 政策：沒有 secret 可以發未簽章版（Release 說明會標明）；有 secret
+      # 但簽章或 signtool verify 失敗時，publish 由 scripts/signing-policy.sh
+      # 拒絕（build job 本身也會在簽章失敗時直接紅）。
       - name: 準備簽章憑證
         id: signing
         shell: pwsh
@@ -1453,8 +1461,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
-            Write-Warning '沒有 SIGNING_PFX_BASE64；跳過簽章，產出未簽章 setup.exe。'
+            Write-Warning '沒有 SIGNING_PFX_BASE64；跳過簽章，產出未簽章 setup.exe（Release 說明會標明）。'
             'signed=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            'signing_requested=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
             exit 0
           }
 
@@ -1482,6 +1491,7 @@ jobs:
           }
 
           'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          'signing_requested=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: 建置 setup.exe
         shell: pwsh
@@ -1512,6 +1522,20 @@ jobs:
 
           # 印出實際大小，方便之後比較體積變化（strip／LTO、payload 增減）。
           Get-Item $setup | Select-Object Name, Length | Format-Table -AutoSize
+
+      # CI-1：有 secret 時，build.ps1 已經逐檔簽章並 verify；這裡再驗一次
+      # 最終 setup.exe，確保 publish 拿到的 artifact 真的簽過。
+      - name: 驗證簽章（有 secret 時）
+        if: steps.signing.outputs.signing_requested == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path 'target\installer' "hachitype-$env:RELEASE_VERSION-x64-setup.exe"
+          & signtool.exe verify /pa /v $setup
+          if ($LASTEXITCODE -ne 0) {
+            throw "setup.exe 簽章驗證失敗：$setup"
+          }
+          Write-Host 'setup.exe 簽章驗證通過'
 
       # 可重現性檢查：比對 payload，不比 setup.exe。
       #
@@ -2269,6 +2293,15 @@ jobs:
         with:
           name: linux-tar-${{ needs.check-tag.outputs.version }}
           path: dist/linux
+
+      - name: 檢查簽章政策（CI-1）
+        shell: bash
+        env:
+          SIGNING_REQUESTED: ${{ needs.build-windows.outputs.signing_requested }}
+          SIGNED: ${{ needs.build-windows.outputs.signed }}
+        run: |
+          set -euo pipefail
+          bash scripts/signing-policy.sh "${SIGNING_REQUESTED:-false}" "${SIGNED:-false}"
 
       - name: 產生 Release 說明
         shell: bash

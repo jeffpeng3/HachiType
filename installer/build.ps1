@@ -626,7 +626,7 @@ if ($signtoolPath) {
         Invoke-SignAndVerify $signtoolPath (Join-Path $Payload $name) $name
     }
 } else {
-    Write-Warning '未指定簽章憑證：setup.exe 與執行檔維持未簽章，SmartScreen 會顯示警告；publish 會拒絕未簽章發版。'
+    Write-Warning '未指定簽章憑證：setup.exe 與執行檔維持未簽章，SmartScreen 會顯示警告；Release 說明會標明「未簽章」（CI-1）。'
 }
 
 # 找 ISCC.exe：-Iscc／HT_ISCC 優先，其次 PATH，最後是 Inno Setup 6 的預設安裝路徑。

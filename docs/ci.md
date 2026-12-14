@@ -23,7 +23,7 @@ job，`publish` 再等全部（含 `linux-lint`）。
 | `build-windows`（打包） | 下載兩邊 artifact → 組 payload、簽章、Inno → `windows-setup-<version>` | 是 | — |
 | `build-linux` | 出貨 tar.gz | 否 | `release-linux` |
 | `install-smoke` | 安裝、doctor、反安裝；`needs: [check-tag, build-windows]` | — | — |
-| `publish` | `needs: [check-tag, linux, linux-lint, windows-msvc-1, windows-msvc-2, test-windows, build-windows, build-linux, install-smoke]` | — | — |
+| `publish` | `needs: [check-tag, linux, linux-lint, windows-msvc-1, windows-msvc-2, test-windows, build-windows, build-linux, install-smoke]`；先跑 `scripts/signing-policy.sh`（CI-1：沒有 secret 可發未簽章版、有 secret 但沒簽成則拒絕） | — | — |
 
 `linux` 是矩陣 job（`matrix.slice: [1, 2]`），`needs: linux` 的 `test-compat` 會等
 兩個 slice 都完成。`test-compat` 只在 `schedule`／`workflow_dispatch` 跑。

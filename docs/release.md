@@ -261,9 +261,11 @@ SDK 的 x64 `signtool.exe` 加進 PATH，然後設定 `HT_SIGN_CERT`／`HT_SIGN_
 `ht-engine.exe`、`ht-settings-ui.exe` 等執行檔，最後再簽 setup.exe。時間戳預設用
 `http://timestamp.digicert.com`。
 
-要關閉簽章，刪掉 `SIGNING_PFX_BASE64` secret。若 secret 存在但找不到
-`signtool.exe` 或簽章失敗，流程會失敗；這是刻意的，避免把「以為簽了」的檔案
-發出去。
+要關閉簽章，刪掉 `SIGNING_PFX_BASE64` secret。沒有 secret 時允許發未簽章
+版，但 Release 說明會標「未簽章」（`scripts/release-notes.sh` 產生）。若
+secret 存在但找不到 `signtool.exe`、簽章失敗或 `signtool verify` 失敗，
+`build-windows` 直接紅，`publish` 也會由 `scripts/signing-policy.sh` 拒絕；
+這是刻意的，避免把「以為簽了」的檔案發出去。
 
 驗證簽章（Windows）：
 
