@@ -1,0 +1,50 @@
+name: CodeQL
+
+# CI-8：GitHub 的靜態分析。掃的是 workflow 本身（actions 語言），不需要編譯、
+# 不需要資料包，也不會碰發版流程。
+#
+# 為什麼沒有 rust：CodeQL 的 Rust 分析在 2026 仍是 public preview，需要
+# build-mode 與 nightly 等級的 toolchain 支援，在 4 核 runner 上還要多一輪
+# 全量編譯。這裡先只掃 actions；Rust 依賴面由 ci.yml 的 security-audit
+# （cargo audit）與 clippy 覆蓋，缺口寫在 docs/ci.md 的 BLOCKED。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # 每週一 04:00 UTC，錯開 ci.yml 的 03:00 排程。
+    - cron: '0 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    name: analyze（actions）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      # CodeQL 需要上傳 SARIF；其餘一律只讀。
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: 初始化 CodeQL
+        uses: github/codeql-action/init@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3
+        with:
+          languages: actions
+          build-mode: none
+
+      - name: 分析
+        uses: github/codeql-action/analyze@bd1677e6543e453c6fa94c1e3b3227af5a7d69d6 # v3
+        with:
+          category: "/language:actions"

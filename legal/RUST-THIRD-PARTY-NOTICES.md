@@ -201,7 +201,7 @@
 | `font-types` | 0.12.7 | MIT OR Apache-2.0 | §169、§309 |
 | `fontconfig-parser` | 0.5.8 | MIT | §320 |
 | `fontdb` | 0.23.0 | MIT | §125 |
-| `form_urlencoded` | 1.2.2 | MIT OR Apache-2.0 | §55、§223 |
+| `form_urlencoded` | 1.2.3 | MIT OR Apache-2.0 | §55、§223 |
 | `freetype-sys` | 0.20.1 | MIT | §104 |
 | `futf` | 0.1.5 | MIT / Apache-2.0 | §133、§223 |
 | `futures` | 0.3.34 | MIT OR Apache-2.0 | §66、§142 |
@@ -483,7 +483,7 @@
 | `serde_bytes` | 0.11.19 | MIT OR Apache-2.0 | §60、§137 |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 | §60、§137 |
 | `serde_derive_internals` | 0.30.0 | MIT OR Apache-2.0 | §60、§137 |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 | §60、§137 |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | §60、§137 |
 | `serde_plain` | 1.0.2 | MIT/Apache-2.0 | §139、§223 |
 | `serde_spanned` | 0.6.9 | MIT OR Apache-2.0 | §154、§245 |
 | `serde_urlencoded` | 0.7.1 | MIT/Apache-2.0 | §137、§253 |
@@ -570,7 +570,7 @@
 | `unicode-vo` | 0.1.0 | MIT/Apache-2.0 | §30、§223 |
 | `unicode-width` | 0.2.3 | MIT OR Apache-2.0 | §170、§223 |
 | `unicode_categories` | 0.1.1 | MIT OR Apache-2.0 | §211、§245 |
-| `url` | 2.5.8 | MIT OR Apache-2.0 | §223、§243 |
+| `url` | 2.5.9 | MIT OR Apache-2.0 | §223、§243 |
 | `usvg` | 0.45.1 | Apache-2.0 OR MIT | §225、§323 |
 | `usvg` | 0.46.0 | Apache-2.0 OR MIT | §225、§323 |
 | `utf-8` | 0.7.6 | MIT OR Apache-2.0 | §60、§137 |
@@ -3705,7 +3705,7 @@ SOFTWARE.
 
 ### §55 Copyright (c) 2013-2016 The rust-url developers
 
-使用這個全文的 crate（1 個）：`form_urlencoded` 1.2.2
+使用這個全文的 crate（1 個）：`form_urlencoded` 1.2.3
 
 ```text
 Copyright (c) 2013-2016 The rust-url developers
@@ -4057,7 +4057,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### §60 Permission is hereby granted, free of charge, to any
 
-使用這個全文的 crate（70 個）：`adler2` 2.0.1、`allocator-api2` 0.2.21、`anyhow` 1.0.104、`async-channel` 2.5.0、`async-executor` 1.14.1、`async-fs` 2.2.0、`async-io` 2.6.0、`async-lock` 3.5.0、`async-net` 2.0.0、`async-process` 2.5.0、`async-signal` 0.2.14、`async-task` 4.7.1、`atomic-waker` 1.1.2、`blocking` 1.7.0、`borsh` 1.8.1、`c-enum` 0.2.3、`concurrent-queue` 2.5.0、`daachorse` 3.0.3、`dary_heap` 0.3.9、`dyn-clone` 1.0.20、`endi` 1.1.1、`event-listener` 5.4.2、`event-listener-strategy` 0.5.4、`fastrand` 2.5.0、`flume` 0.12.0、`futures-lite` 2.6.1、`glow` 0.17.0、`inventory` 0.3.25、`itoa` 1.0.19、`khronos-egl` 6.0.0、`lazy_static` 1.5.1、`linux-raw-sys` 0.12.1、`minimal-lexical` 0.2.1、`monostate` 0.1.18、`once_cell` 1.21.4、`ordered-stream` 0.2.0、`parking` 2.2.1、`perf-event-data` 0.1.8、`pin-project` 1.2.0、`pin-project-lite` 0.2.17、`piper` 0.2.5、`polling` 3.11.0、`proc-macro-crate` 3.5.0、`proc-macro2` 1.0.107、`quote` 1.0.47、`ref-cast` 1.0.27、`rustc-hash` 1.1.0、`rustc-hash` 2.1.3、`rustix` 1.1.6、`serde` 1.0.229、`serde-saphyr` 1.3.0、`serde_bytes` 0.11.19、`serde_core` 1.0.229、`serde_derive_internals` 0.30.0、`serde_json` 1.0.154、`smol` 2.0.2、`smol_str` 0.3.7、`syn` 2.0.119、`syn` 3.0.10、`thiserror` 1.0.69、`thiserror` 2.0.21、`typed-path` 0.13.0、`unicode-ident` 1.0.27、`utf-8` 0.7.6、`waker-fn` 1.2.0、`x11` 2.21.0、`zbus-lockstep` 0.5.2、`zed-font-kit` 0.14.1-zed、`zmij` 1.0.23、`zvariant_utils` 4.2.0
+使用這個全文的 crate（70 個）：`adler2` 2.0.1、`allocator-api2` 0.2.21、`anyhow` 1.0.104、`async-channel` 2.5.0、`async-executor` 1.14.1、`async-fs` 2.2.0、`async-io` 2.6.0、`async-lock` 3.5.0、`async-net` 2.0.0、`async-process` 2.5.0、`async-signal` 0.2.14、`async-task` 4.7.1、`atomic-waker` 1.1.2、`blocking` 1.7.0、`borsh` 1.8.1、`c-enum` 0.2.3、`concurrent-queue` 2.5.0、`daachorse` 3.0.3、`dary_heap` 0.3.9、`dyn-clone` 1.0.20、`endi` 1.1.1、`event-listener` 5.4.2、`event-listener-strategy` 0.5.4、`fastrand` 2.5.0、`flume` 0.12.0、`futures-lite` 2.6.1、`glow` 0.17.0、`inventory` 0.3.25、`itoa` 1.0.19、`khronos-egl` 6.0.0、`lazy_static` 1.5.1、`linux-raw-sys` 0.12.1、`minimal-lexical` 0.2.1、`monostate` 0.1.18、`once_cell` 1.21.4、`ordered-stream` 0.2.0、`parking` 2.2.1、`perf-event-data` 0.1.8、`pin-project` 1.2.0、`pin-project-lite` 0.2.17、`piper` 0.2.5、`polling` 3.11.0、`proc-macro-crate` 3.5.0、`proc-macro2` 1.0.107、`quote` 1.0.47、`ref-cast` 1.0.27、`rustc-hash` 1.1.0、`rustc-hash` 2.1.3、`rustix` 1.1.6、`serde` 1.0.229、`serde-saphyr` 1.3.0、`serde_bytes` 0.11.19、`serde_core` 1.0.229、`serde_derive_internals` 0.30.0、`serde_json` 1.0.157、`smol` 2.0.2、`smol_str` 0.3.7、`syn` 2.0.119、`syn` 3.0.10、`thiserror` 1.0.69、`thiserror` 2.0.21、`typed-path` 0.13.0、`unicode-ident` 1.0.27、`utf-8` 0.7.6、`waker-fn` 1.2.0、`x11` 2.21.0、`zbus-lockstep` 0.5.2、`zed-font-kit` 0.14.1-zed、`zmij` 1.0.23、`zvariant_utils` 4.2.0
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -8644,7 +8644,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### §137 Apache License
 
-使用這個全文的 crate（31 個）：`allocator-api2` 0.2.21、`anyhow` 1.0.104、`constant_time_eq` 0.6.1、`daachorse` 3.0.3、`dary_heap` 0.3.9、`dyn-clone` 1.0.20、`inventory` 0.3.25、`itoa` 1.0.19、`libc` 0.2.191、`litrs` 1.0.1、`monostate` 0.1.18、`proc-macro2` 1.0.107、`quote` 1.0.47、`ref-cast` 1.0.27、`rustc-hash` 2.1.3、`ryu` 1.0.23、`serde` 1.0.229、`serde-saphyr` 1.3.0、`serde_bytes` 0.11.19、`serde_core` 1.0.229、`serde_derive_internals` 0.30.0、`serde_json` 1.0.154、`serde_urlencoded` 0.7.1、`syn` 2.0.119、`syn` 3.0.10、`thiserror` 1.0.69、`thiserror` 2.0.21、`typed-path` 0.13.0、`unicode-ident` 1.0.27、`utf-8` 0.7.6、`utf8parse` 0.2.2
+使用這個全文的 crate（31 個）：`allocator-api2` 0.2.21、`anyhow` 1.0.104、`constant_time_eq` 0.6.1、`daachorse` 3.0.3、`dary_heap` 0.3.9、`dyn-clone` 1.0.20、`inventory` 0.3.25、`itoa` 1.0.19、`libc` 0.2.191、`litrs` 1.0.1、`monostate` 0.1.18、`proc-macro2` 1.0.107、`quote` 1.0.47、`ref-cast` 1.0.27、`rustc-hash` 2.1.3、`ryu` 1.0.23、`serde` 1.0.229、`serde-saphyr` 1.3.0、`serde_bytes` 0.11.19、`serde_core` 1.0.229、`serde_derive_internals` 0.30.0、`serde_json` 1.0.157、`serde_urlencoded` 0.7.1、`syn` 2.0.119、`syn` 3.0.10、`thiserror` 1.0.69、`thiserror` 2.0.21、`typed-path` 0.13.0、`unicode-ident` 1.0.27、`utf-8` 0.7.6、`utf8parse` 0.2.2
 
 ```text
                               Apache License
@@ -13649,7 +13649,7 @@ express Statement of Purpose.
 
 ### §223 Apache License
 
-使用這個全文的 crate（185 個）：`accesskit` 0.24.1、`accesskit_atspi_common` 0.19.1、`accesskit_consumer` 0.38.0、`accesskit_unix` 0.22.1、`accesskit_windows` 0.34.0、`addr2line` 0.27.1、`ahash` 0.8.12、`aligned` 0.4.3、`anes` 0.1.6、`arc-swap` 1.9.5、`arrayvec` 0.7.8、`as-slice` 0.2.1、`async-channel` 2.5.0、`async-executor` 1.14.1、`async-fs` 2.2.0、`async-io` 2.6.0、`async-lock` 3.5.0、`async-net` 2.0.0、`async-process` 2.5.0、`async-signal` 0.2.14、`async-task` 4.7.1、`atomic` 0.5.3、`atomic-waker` 1.1.2、`backtrace` 0.3.77、`base64` 0.13.1、`base64` 0.22.1、`base64` 0.23.1、`bitflags` 1.3.2、`bitflags` 2.13.2、`bitstream-io` 4.10.0、`blocking` 1.7.0、`bstr` 1.14.0、`bumpalo` 3.20.4、`c-enum` 0.2.3、`candle-nn` 0.11.1、`candle-transformers` 0.11.1、`cast` 0.3.0、`cfg-if` 1.0.5、`concurrent-queue` 2.5.0、`const-random` 0.1.18、`core_detect` 1.0.0、`criterion` 0.8.2、`criterion-plot` 0.8.2、`crossbeam-deque` 0.8.8、`crossbeam-epoch` 0.9.21、`crossbeam-queue` 0.3.14、`crossbeam-utils` 0.8.23、`data-url` 0.3.2、`either` 1.19.0、`encoding_rs_io` 0.1.8、`equivalent` 1.0.3、`errno` 0.3.15、`euclid` 0.22.14、`event-listener` 5.4.2、`event-listener-strategy` 0.5.4、`fastrand` 2.5.0、`fixedbitset` 0.5.9、`flate2` 1.1.11、`fnv` 1.0.7、`form_urlencoded` 1.2.2、`futf` 0.1.5、`futures-lite` 2.6.1、`gethostname` 1.1.0、`gif` 0.13.3、`gif` 0.14.2、`gimli` 0.34.0、`glob` 0.3.4、`glow` 0.17.0、`gpui-kit` 0.10.0、`hash32` 0.3.1、`hashbrown` 0.14.5、`hashbrown` 0.16.1、`hashbrown` 0.17.1、`heapless` 0.9.4、`heck` 0.5.0、`html5ever` 0.27.0、`idna` 1.1.0、`idna_adapter` 1.2.2、`indexmap` 2.14.2、`itertools` 0.11.0、`itertools` 0.13.0、`itertools` 0.14.0、`khronos-egl` 6.0.0、`lazy_static` 1.5.1、`linux-raw-sys` 0.12.1、`lock_api` 0.4.14、`log` 0.4.35、`lyon` 1.0.19、`lyon_algorithms` 1.0.22、`lyon_geom` 1.0.20、`lyon_path` 1.0.19、`lyon_tessellation` 1.0.23、`markup5ever` 0.12.1、`markup5ever_rcdom` 0.3.0、`mime` 0.3.18、`num` 0.4.3、`num-bigint` 0.4.8、`num-bigint-dig` 0.9.1、`num-complex` 0.4.6、`num-integer` 0.1.47、`num-iter` 0.1.46、`num-rational` 0.4.2、`num-traits` 0.2.19、`num_cpus` 1.17.0、`object` 0.40.0、`once_cell` 1.21.4、`ordered-stream` 0.2.0、`page_size` 0.6.0、`parking` 2.2.1、`parking_lot` 0.12.5、`parking_lot_core` 0.9.12、`pathfinder_simd` 0.5.6、`percent-encoding` 2.3.2、`perf-event-data` 0.1.8、`perf-event-open-sys2` 5.0.6、`perf-event2` 0.7.4、`piper` 0.2.5、`png` 0.17.16、`png` 0.18.1、`polling` 3.11.0、`pollster` 0.2.5、`pollster` 0.4.0、`profiling` 1.0.18、`proptest` 1.12.0、`prost` 0.14.4、`rayon` 1.12.0、`rayon-cond` 0.4.0、`rayon-core` 1.13.0、`regex` 1.13.2、`regex-automata` 0.4.19、`regex-syntax` 0.8.12、`renderdoc-sys` 1.1.0、`roxmltree` 0.20.0、`roxmltree` 0.21.2、`rustc-demangle` 0.1.28、`rustc-hash` 1.1.0、`rustix` 1.1.6、`rusty-fork` 0.3.1、`scoped-tls` 1.0.1、`scopeguard` 1.2.0、`serde_plain` 1.0.2、`shellexpand` 3.1.2、`signal-hook-registry` 1.4.8、`similar` 2.7.0、`simplecss` 0.2.2、`smallvec` 1.16.5、`smol` 2.0.2、`smol_str` 0.3.7、`socket2` 0.6.5、`spirv` 0.4.0+sdk-1.4.341.0、`stable_deref_trait` 1.2.1、`string_cache` 0.8.9、`svgtypes` 0.15.3、`svgtypes` 0.16.2、`swash` 0.2.10、`tempfile` 3.27.0、`tendril` 0.4.3、`tinytemplate` 1.2.1、`ttf-parser` 0.25.1、`unicase` 2.10.0、`unicode-bidi` 0.3.18、`unicode-bidi-mirroring` 0.4.0、`unicode-ccc` 0.4.0、`unicode-id` 0.3.7、`unicode-normalization` 0.1.26、`unicode-normalization-alignments` 0.1.12、`unicode-properties` 0.1.5、`unicode-segmentation` 1.13.3、`unicode-vo` 0.1.0、`unicode-width` 0.2.3、`url` 2.5.8、`uuid` 1.29.3、`wait-timeout` 0.2.1、`waker-fn` 1.2.0、`wasm-bindgen` 0.2.130、`wasm-bindgen-macro-support` 0.2.130、`wasm-bindgen-shared` 0.2.130、`weezl` 0.1.12、`xml5ever` 0.18.1、`yazi` 0.2.2、`zed-font-kit` 0.14.1-zed、`zeno` 0.3.3、`zune-core` 0.4.12、`zune-inflate` 0.2.54、`zune-jpeg` 0.4.21
+使用這個全文的 crate（185 個）：`accesskit` 0.24.1、`accesskit_atspi_common` 0.19.1、`accesskit_consumer` 0.38.0、`accesskit_unix` 0.22.1、`accesskit_windows` 0.34.0、`addr2line` 0.27.1、`ahash` 0.8.12、`aligned` 0.4.3、`anes` 0.1.6、`arc-swap` 1.9.5、`arrayvec` 0.7.8、`as-slice` 0.2.1、`async-channel` 2.5.0、`async-executor` 1.14.1、`async-fs` 2.2.0、`async-io` 2.6.0、`async-lock` 3.5.0、`async-net` 2.0.0、`async-process` 2.5.0、`async-signal` 0.2.14、`async-task` 4.7.1、`atomic` 0.5.3、`atomic-waker` 1.1.2、`backtrace` 0.3.77、`base64` 0.13.1、`base64` 0.22.1、`base64` 0.23.1、`bitflags` 1.3.2、`bitflags` 2.13.2、`bitstream-io` 4.10.0、`blocking` 1.7.0、`bstr` 1.14.0、`bumpalo` 3.20.4、`c-enum` 0.2.3、`candle-nn` 0.11.1、`candle-transformers` 0.11.1、`cast` 0.3.0、`cfg-if` 1.0.5、`concurrent-queue` 2.5.0、`const-random` 0.1.18、`core_detect` 1.0.0、`criterion` 0.8.2、`criterion-plot` 0.8.2、`crossbeam-deque` 0.8.8、`crossbeam-epoch` 0.9.21、`crossbeam-queue` 0.3.14、`crossbeam-utils` 0.8.23、`data-url` 0.3.2、`either` 1.19.0、`encoding_rs_io` 0.1.8、`equivalent` 1.0.3、`errno` 0.3.15、`euclid` 0.22.14、`event-listener` 5.4.2、`event-listener-strategy` 0.5.4、`fastrand` 2.5.0、`fixedbitset` 0.5.9、`flate2` 1.1.11、`fnv` 1.0.7、`form_urlencoded` 1.2.3、`futf` 0.1.5、`futures-lite` 2.6.1、`gethostname` 1.1.0、`gif` 0.13.3、`gif` 0.14.2、`gimli` 0.34.0、`glob` 0.3.4、`glow` 0.17.0、`gpui-kit` 0.10.0、`hash32` 0.3.1、`hashbrown` 0.14.5、`hashbrown` 0.16.1、`hashbrown` 0.17.1、`heapless` 0.9.4、`heck` 0.5.0、`html5ever` 0.27.0、`idna` 1.1.0、`idna_adapter` 1.2.2、`indexmap` 2.14.2、`itertools` 0.11.0、`itertools` 0.13.0、`itertools` 0.14.0、`khronos-egl` 6.0.0、`lazy_static` 1.5.1、`linux-raw-sys` 0.12.1、`lock_api` 0.4.14、`log` 0.4.35、`lyon` 1.0.19、`lyon_algorithms` 1.0.22、`lyon_geom` 1.0.20、`lyon_path` 1.0.19、`lyon_tessellation` 1.0.23、`markup5ever` 0.12.1、`markup5ever_rcdom` 0.3.0、`mime` 0.3.18、`num` 0.4.3、`num-bigint` 0.4.8、`num-bigint-dig` 0.9.1、`num-complex` 0.4.6、`num-integer` 0.1.47、`num-iter` 0.1.46、`num-rational` 0.4.2、`num-traits` 0.2.19、`num_cpus` 1.17.0、`object` 0.40.0、`once_cell` 1.21.4、`ordered-stream` 0.2.0、`page_size` 0.6.0、`parking` 2.2.1、`parking_lot` 0.12.5、`parking_lot_core` 0.9.12、`pathfinder_simd` 0.5.6、`percent-encoding` 2.3.2、`perf-event-data` 0.1.8、`perf-event-open-sys2` 5.0.6、`perf-event2` 0.7.4、`piper` 0.2.5、`png` 0.17.16、`png` 0.18.1、`polling` 3.11.0、`pollster` 0.2.5、`pollster` 0.4.0、`profiling` 1.0.18、`proptest` 1.12.0、`prost` 0.14.4、`rayon` 1.12.0、`rayon-cond` 0.4.0、`rayon-core` 1.13.0、`regex` 1.13.2、`regex-automata` 0.4.19、`regex-syntax` 0.8.12、`renderdoc-sys` 1.1.0、`roxmltree` 0.20.0、`roxmltree` 0.21.2、`rustc-demangle` 0.1.28、`rustc-hash` 1.1.0、`rustix` 1.1.6、`rusty-fork` 0.3.1、`scoped-tls` 1.0.1、`scopeguard` 1.2.0、`serde_plain` 1.0.2、`shellexpand` 3.1.2、`signal-hook-registry` 1.4.8、`similar` 2.7.0、`simplecss` 0.2.2、`smallvec` 1.16.5、`smol` 2.0.2、`smol_str` 0.3.7、`socket2` 0.6.5、`spirv` 0.4.0+sdk-1.4.341.0、`stable_deref_trait` 1.2.1、`string_cache` 0.8.9、`svgtypes` 0.15.3、`svgtypes` 0.16.2、`swash` 0.2.10、`tempfile` 3.27.0、`tendril` 0.4.3、`tinytemplate` 1.2.1、`ttf-parser` 0.25.1、`unicase` 2.10.0、`unicode-bidi` 0.3.18、`unicode-bidi-mirroring` 0.4.0、`unicode-ccc` 0.4.0、`unicode-id` 0.3.7、`unicode-normalization` 0.1.26、`unicode-normalization-alignments` 0.1.12、`unicode-properties` 0.1.5、`unicode-segmentation` 1.13.3、`unicode-vo` 0.1.0、`unicode-width` 0.2.3、`url` 2.5.9、`uuid` 1.29.3、`wait-timeout` 0.2.1、`waker-fn` 1.2.0、`wasm-bindgen` 0.2.130、`wasm-bindgen-macro-support` 0.2.130、`wasm-bindgen-shared` 0.2.130、`weezl` 0.1.12、`xml5ever` 0.18.1、`yazi` 0.2.2、`zed-font-kit` 0.14.1-zed、`zeno` 0.3.3、`zune-core` 0.4.12、`zune-inflate` 0.2.54、`zune-jpeg` 0.4.21
 
 ```text
                               Apache License
@@ -15084,7 +15084,7 @@ THIS SOFTWARE.
 
 ### §243 Copyright (c) 2013-2025 The rust-url developers
 
-使用這個全文的 crate（4 個）：`data-url` 0.3.2、`idna` 1.1.0、`percent-encoding` 2.3.2、`url` 2.5.8
+使用這個全文的 crate（4 個）：`data-url` 0.3.2、`idna` 1.1.0、`percent-encoding` 2.3.2、`url` 2.5.9
 
 ```text
 Copyright (c) 2013-2025 The rust-url developers
