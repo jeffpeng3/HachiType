@@ -97,7 +97,7 @@ manifest 的 `shipped` 決定，不靠人工比對：
 | 資料包（`scripts/data-bundle.sh`） | 資料根目錄 `manifest.json` 的 `shipped: true` 項目與 `manifest.json` | `ht-data::manifest::CATALOG` |
 | 安裝包 payload（`installer/build.ps1`） | `--bin` 清單的 5 支執行檔、2 份 `ht-tsf` DLL、`ht-tip-register.exe`、`post-install-doctor.ps1`、`data/` 的 `shipped` 檔、授權文件 | 同左（`$shippedBins` 是單一來源） |
 | Linux tar.gz（`build-linux`） | `ht-engine`、`ht-cli`、`ht-settings-ui`、`LICENSE`、`NOTICE`、`legal/`、`docs/install.md` | 同左（`--bin` 清單） |
-| 開發工具（不進任何出貨產物） | `candle-zh-check`、`ja-cost`、`ja-eval`、`jinen-eval`、`jinen-gate`、`zh-calibrate`、`zh-lexmerge`、`ht-jadic`、`ht-englishpack` | 各自 Cargo.toml 的 `[[bin]]` `required-features = ["dev"]` |
+| 開發工具（不進任何出貨產物） | `candle-zh-check`、`ja-cost`、`ja-eval`、`jinen-eval`、`jinen-gate`、`settle-eval`、`zh-calibrate`、`zh-lexmerge`、`ht-jadic`、`ht-englishpack` | 各自 Cargo.toml 的 `[[bin]]` `required-features = ["dev"]` |
 
 - `cargo build --release --workspace` 不建開發工具；`--features dev` 才建。
   `crates/ht-cli/tests/bin_features.rs` 用 `cargo metadata` 鎖住這份分界：漏標
@@ -119,7 +119,7 @@ manifest 的 `shipped` 決定，不靠人工比對：
 
 ### 1. 資料包（必要）
 
-資料與模型不進 git，Windows runner 也沒有 `/mnt/work/jc/hachitype-data`。setup.exe 需要
+資料與模型不進 git，Windows runner 也沒有本機資料根。setup.exe 需要
 資料根目錄，因此 build job 會下載一個預先打包的資料包。沒有資料包 URL
 時 `windows` job 會直接失敗，不會產出缺資料的安裝程式。
 
@@ -156,7 +156,7 @@ bundle 可以帶 test-only 資料（`ht-testdata/`、`ja-src/`、`build-zh-bigra
 會比對 manifest 與 `installer/hachitype.iss` 的 `data/` 條目，避免兩邊走鐘。
 
 `linux` job 另外跑一次 `cargo run -q -p ht-cli -- eval zh-golden` 當注音
-golden gate：案例數必須是 45 且全部通過，否則 `ht-cli` 以非零 exit 結束，
+golden gate：案例數必須是 43 且全部通過，否則 `ht-cli` 以非零 exit 結束，
 CI 就紅。
 
 解開後約 240 MB，因此 `linux`、兩個 `windows-msvc-*`、`build-windows` 都用
@@ -179,12 +179,12 @@ ONNX 與中間的 safetensors 會被刪掉；`zh-punct` 已於 2026-11-21 從 ca
 
 ```sh
 # 1. 轉檔並重算 manifest（需要 ht-cli；ONNX 缺席時腳本會抓並驗 SHA-256）。
-scripts/prepare-zh-select.sh /mnt/work/jc/hachitype-data
+scripts/prepare-zh-select.sh <資料根>
 
 # 2. 打包。腳本只收 manifest 的 shipped: true 項目與 manifest.json。
-HT_DATA_MANIFEST=/mnt/work/jc/hachitype-data/manifest.json \
+HT_DATA_MANIFEST=<資料根>/manifest.json \
 OUT_DIR=/tmp/opencode \
-scripts/build-data-bundle.sh /mnt/work/jc/hachitype-data
+scripts/build-data-bundle.sh <資料根>
 ```
 
 catalog 目前沒有 `shipped: false` 的下載項。`scripts/verify-bundle.py` 會把 GGUF、
@@ -551,7 +551,7 @@ bump 版本會改 `Cargo.lock`，精確 key 末段的 hash 跟著變。
 
 | 檔案 | 內容 |
 |---|---|
-| `hachitype-<version>-x64-setup.exe` | per-machine Inno 安裝程式：七個程式、資料 manifest 與 13 個 shipped 資料檔、`LICENSE`／`NOTICE`／兩份第三方聲明與 17 份授權全文；AppId 固定，升級靠它 |
+| `hachitype-<version>-x64-setup.exe` | per-machine Inno 安裝程式：七個程式、資料 manifest 與 15 個 shipped 資料檔、`LICENSE`／`NOTICE`／兩份第三方聲明與 17 份授權全文；AppId 固定，升級靠它 |
 | `hachitype-<version>-x64-setup.exe.sha256` | setup.exe 的 SHA-256 |
 | `data-manifest.json` | 安裝包內資料 manifest 的副本，publish 用它填 Release 的資料版本 |
 
@@ -559,7 +559,7 @@ setup.exe 的完整建置、簽章與安裝／升級／反安裝只能在 Window
 Linux 沒有 ISCC，能做的只有 `.iss`、payload 與 manifest 的靜態一致性檢查：
 
 ```sh
-HT_DATA_ROOT=/mnt/work/jc/hachitype-data bash installer/validate-linux.sh
+HT_DATA_ROOT=<資料根> bash installer/validate-linux.sh
 ```
 
 這支腳本會比對 `[Files]` 的 Source、`build.ps1` 的 staging、manifest 的
@@ -690,7 +690,7 @@ scripts/release-notes.sh <版本> <iso版本> <true|false> <資料根目錄> <CH
 改說明內容或要確認資料檔齊全時，先跑檢查模式：
 
 ```sh
-scripts/release-notes.sh --check /mnt/work/jc/hachitype-data
+scripts/release-notes.sh --check <資料根>
 ```
 
 `--check` 驗證說明引用的資料檔都存在，至少包含 `build-zh-bigram/lm.bin`、
@@ -783,9 +783,9 @@ python3 -c "import yaml;[yaml.safe_load(open(p)) for p in ['.github/workflows/ci
 bash -n scripts/build-data-bundle.sh
 bash -n installer/validate-linux.sh
 bash scripts/test-verify-bundle.sh              # Python 與 ht-cli 六情境比對
-python3 scripts/verify-bundle.py /mnt/work/jc/hachitype-data
-cargo run -q -p ht-cli -- data verify /mnt/work/jc/hachitype-data
-HT_DATA_ROOT=/mnt/work/jc/hachitype-data bash installer/validate-linux.sh
+python3 scripts/verify-bundle.py <資料根>
+cargo run -q -p ht-cli -- data verify <資料根>
+HT_DATA_ROOT=<資料根> bash installer/validate-linux.sh
 cargo build --release -p ht-engine -p ht-cli
 
 # 版本推導乾跑：完整版本可含 pre-release，VersionInfoVersion 補上 rc 序號

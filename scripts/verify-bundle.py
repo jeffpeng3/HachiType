@@ -13,7 +13,7 @@ crates/ht-cli/src/manifest_cmd.rs。CI 的 scripts/test-verify-bundle.sh 會逐�
 - 任何已存在檔案的大小或雜湊不符都算錯誤。
 - 人讀輸出略過缺席的下載項，摘要也只算顯示出來的檢查；`--json` 輸出完整 report。
 
-不等價範圍：VerifyLevel::Startup（只看大小）、`data manifest` 產生、下載項 URL
+不等價範圍：`data manifest` 產生、下載項 URL（Startup 現在也驗 SHA-256，與 Full 等價）
 與授權內容檢查、installer/check-payload.py 的 payload 檢查；這些仍由各自的工具負責。
 """
 

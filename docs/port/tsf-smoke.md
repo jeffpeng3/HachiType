@@ -567,7 +567,7 @@ HachiType 安裝診斷（HachiType）
 
 ## 移植對照
 
-Go 參考實作（`/mnt/work/jc/ref/0c-ime`）沒有 TSF 外殼、沒有 Windows 平台層，
+Go 參考實作（`<參考根>/0c-ime`，外部參照）沒有 TSF 外殼、沒有 Windows 平台層，
 所以這個 task 幾乎全部是 n/a；實際沿用到的只有既有的按鍵定義與協定。
 
 | Go 檔案 | Rust 檔案 | 狀態 |

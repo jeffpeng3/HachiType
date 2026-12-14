@@ -53,8 +53,8 @@ cargo build -p ht-proto
 shim，直接呼叫 rustup 的 cargo 絕對路徑：
 
 ```sh
-/home/jeff/.cargo/bin/cargo nextest run -p ht-core
-/home/jeff/.cargo/bin/cargo build -p ht-engine
+$HOME/.cargo/bin/cargo nextest run -p ht-core
+$HOME/.cargo/bin/cargo build -p ht-engine
 ```
 
 ### `HT_NO_MBX=1` 與真 cargo 絕對路徑
@@ -126,7 +126,7 @@ mbx 把 store 的物件 hard link 進各 worktree 的 `target/`。如果在 `tar
 請先：
 
 ```sh
-/home/jeff/.cargo/bin/cargo build ...
+$HOME/.cargo/bin/cargo build ...
 ```
 
 或先複製到別的位置再改。`HT_NO_MBX=1` 只涵蓋 `scripts/check.sh`，不是通用的

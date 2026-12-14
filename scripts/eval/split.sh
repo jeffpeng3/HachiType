@@ -2,7 +2,7 @@
 # 產生（並驗證可重現）BopoMola 的 tune／holdout 切分清單。
 #
 # 切分規則由 `ht-cli bench --write-split` 實作：固定 seed=20261212，
-# 每個集合對 case id 做 FNV-1a hash 排序，取前 20%（四捨五入）為 holdout。
+# 每個集合對 case id 做 FNV-1a hash 再過 splitmix64 混雜排序，取前 20%（四捨五入）為 holdout。
 # CC0 集合的清單進版控（testdata/eval/bopomola/split/holdout.txt）；
 # moedict／sw 是 CC BY-ND，清單只寫到評測根的 split/holdout-nd.txt，不進版控。
 #

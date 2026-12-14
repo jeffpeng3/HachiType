@@ -1,4 +1,13 @@
-# 注音 golden baseline（T01）
+# 注音 golden baseline
+
+> 現行入口：`cargo run -p ht-cli --release -- eval zh-golden`（43 例，CI gate）。
+> 比對範圍：commit 串接全比，另驗候選相對順序。expected 是前身快照，
+> preedit／cursor／候選集合已漂移（見 `compare_golden_steps` 說明），
+> 不逐步全比；現行候選順序由 `zh_golden_candidate_order_is_locked`
+> 測試鎖住。
+> 下方 Go 指令與 `engine.Handle`／`proto.Snapshot` 敘述是前身 `0c-ime`
+> 的歷史紀錄，本 repo 沒有 Go 程式、不可執行；expected JSONL 仍是那時
+> 錄下的協定快照（`revision`／`mode`／`handled` 不比）。
 
 這份 baseline 凍結注音輸入的協定層級行為：`cases.json` 的按鍵／請求序列經由正式引擎
 （`engine.Handle` → `session.Handle`）執行，`expected/<case>.jsonl` 是每一步的 `proto.Snapshot` JSON。
@@ -11,10 +20,11 @@ T10 與 T20 重構後必須讓這裡的 diff 只剩預期的欄位變動。
   所以資料包改版不會讓行為 baseline 失敗；反過來說，這裡只證明行為沒變，不證明選詞品質。
 - `expected/`：baseline 本體，`-update` 產生。
 
-## 執行
+## 執行（歷史，前身 Go 版）
 
 ```sh
-go run ./cmd/0c-golden            # 只比對（CI 跑這個）
+# 以下為前身紀錄，本 repo 不可執行；現行用 ht-cli eval zh-golden。
+go run ./cmd/0c-golden            # 只比對（當時 CI 跑這個）
 go run ./cmd/0c-golden -update    # 以目前行為重寫 expected
 go test ./internal/golden/        # 同一份比對，含案例數與決定性檢查
 ```

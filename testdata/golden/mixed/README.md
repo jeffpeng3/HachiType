@@ -1,4 +1,9 @@
-# 混合語言 fixtures（P2-03）
+# 混合語言 fixtures
+
+> 現行入口：`cargo run -p ht-cli --release -- eval mixed`。這 6 個案例是
+> 回歸案例（鎖住分段與輸出不退步），不是泛化正確率的量測。下方 Go 指令
+> 與 `internal/golden`／P2 階段敘述是前身 `0c-ime` 的歷史紀錄，本 repo
+> 沒有 Go 程式、不可執行。
 
 這裡凍結 Phase 2 混合輸入的期望結果：同一串輸入要切成哪些帶語言標籤的片段、
 每段用哪個輸出變體、最後組出什麼文字。`zh/` 的注音 golden 不變，仍然驅動正式
@@ -10,9 +15,10 @@ P2-13（session 片段）與 P2-14（輸出組裝）完成後，同一份資料�
 - `cases.json`：混合案例。`internal/golden` 的 `LoadMixed` 會驗證整份檔案。
 - 固定資料：無。混合案例只用契約型別，不需要詞庫或語言模型。
 
-## 執行
+## 執行（歷史，前身 Go 版）
 
 ```sh
+# 以下為前身紀錄，本 repo 不可執行；現行用 ht-cli eval mixed。
 go test ./internal/golden/ -run 'TestMixed'
 ```
 

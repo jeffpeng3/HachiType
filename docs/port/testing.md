@@ -160,7 +160,11 @@ load 又升高……在門檻附近反覆震盪。而且 `loadavg` 是過去 1 �
 CI 的 `linux` nextest 與 `test-compat` 都設 `HT_REQUIRE_DATA=1`，所以缺資料
 不會被跳過。`linux` job 另外跑 `cargo run -q -p ht-cli -- eval zh-golden` 當
 注音 golden gate：案例數必須是 43，且全部通過；未達 43/43 或案例數不是 43
-時 `ht-cli` 以非零 exit 結束，CI 就紅。
+時 `ht-cli` 以非零 exit 結束，CI 就紅。比對範圍：commit 串接全比，另驗候選相對順序。expected 是前身協定
+快照，preedit／cursor／候選集合已漂移（候選模式 cursor 停片段起點、
+候選混入 Mixed 解讀、`max_candidates` 較小），逐步全比只會誤報；
+現行候選順序由 `zh_golden_candidate_order_is_locked` 鎖住。
+`revision`／`mode`／`handled` 是前身協定欄位不比。
 
 注音 golden 與 mixed golden 已進版控，放在 repo 的 `testdata/golden/`。
 `eval zh-golden` 未指定 `--testdata` 時優先讀這一份，不需要 `HT_TESTDATA`；
@@ -193,6 +197,10 @@ commit；只重新上傳資料包不算完成。
   不要混用。
 - 排名用另一個 `max_candidates = 32` 的 session 重播同一串按鍵算出來，**不改變**
   快照記錄的 10 個候選與選字結果；改動只影響 `oracle` 欄位。
+- CI 必須比滿 31 案：bopomola 讀音缺席走 `report_missing`，`HT_REQUIRE_DATA=1`
+  時直接 panic，且比對結束斷言實際比了 31 案；本機／`test-windows` 無資料
+  且未設 `HT_REQUIRE_DATA` 時整支跳過，不 panic。bless 前也斷言湊滿 31 案，
+  缺讀音不會寫出殘缺 fixture。
 - 重新產生：`HT_BLESS=1 cargo nextest run -p ht-core --test candidate_golden`。
   `GOLDEN_VERSION` 是 2；格式再改就再 +1，舊 fixture 直接重 bless、不向後相容。
 - 測試 `renaming_the_goal_candidate_flips_only_oracle` 把目標句的那個候選改名，
@@ -305,7 +313,7 @@ scripts/test.sh -p ht-core -E 'test(/session::mixed/)'
 
 `cargo`、`cargo nextest`、`mbx` 都直接在 PATH 上，指令不需要再包一層。
 `~/.local/bin/cargo` 目前是 mbx 的 shim；test 子命令會直接通過，要確定走
-真正的 cargo 時用 `/home/jeff/.cargo/bin/cargo`（或 `$CARGO`）。clippy／check
+真正的 cargo 時用 `$HOME/.cargo/bin/cargo`（或 `$CARGO`）。clippy／check
 走 `scripts/check.sh` 才用得到 mbx 快取。
 
 輸出範例：
@@ -325,7 +333,7 @@ scripts/test.sh -p ht-core -E 'test(/session::mixed/)'
 完整句輸入延遲的入口是 `crates/ht-engine/benches/input_latency.rs`：
 
 ```sh
-HT_TESTDATA=/mnt/work/jc/hachitype-data \
+HT_TESTDATA=<資料根> \
   cargo bench -p ht-engine --bench input_latency
 ```
 
@@ -370,7 +378,13 @@ CPU time**：unix 走 `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`，Windows 走
   斷言（3x、2x、p50 成長）維持相對語意，不改成絕對值。時間斷言只在
   release 生效，debug gate 不受影響。
 - 時間斷言只在 release 生效的測試，debug 建置只驗正確性；驗收數字以 release
-  為準。
+  為準。已確認的現況（2026-12-14）：`long_run_mixed_latency`、
+  `zh_long_latency` 與 `long_run_latency` 的 200 鍵預算以
+  `#[cfg(not(debug_assertions))]` 限 release；例外是 debug 也斷言的寬鬆
+  預算——`long_run_latency` 1600 鍵 debug 50ms（release 5ms）、`tone7`
+  `KEY_BUDGET` 50ms（debug／release 相同）。這些寬鬆值是防災難性退化的
+  網，不是延遲門檻；不要為了讓 debug 過而放寬 release 預算。release
+  延遲 CI job 屬 C 區，本文件只記錄現況、不新增 job。
 - `ht-engine` 的 IPC／子行程測試（`hardening`、`socket`、`client`）量的是
   wall：round-trip 本質是 wall，這些測試不在 CPU time 遷移範圍。`prewarm`
   量程序 CPU time：release 門檻是載入 4s、預熱 2s，可用

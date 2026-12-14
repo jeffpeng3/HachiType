@@ -84,13 +84,23 @@ TSF 在 `Ready` 取得 bindings，取得焦點時刷新，按鍵路徑最多每 
 | `simplified-hotkey` | 外殼行為；引擎不投影、也不放進 `--print-settings` |
 | `preview-0-2` | hidden spec 的相容 no-op：只接受 `on`、`keys()` 不列、不寫回 |
 
-### 已退休（19）
+### 已退休（26）
 
-`candidate-cursor`、`candidate-layout`、`advance-after-select`、
-`emoji-equals-first`、`ja-ambiguous`、`ja-symbols`、`ja-model`、`ja-rerank`、
-`model-mode`、`model-residency-mb`、`allow-placeholders`、`style-tab`、`style-up`、
+`RETIRED_KEYS`（`crates/ht-settings/src/settings.rs`）共 26 個 top-level 鍵：
+`preview_0_2`、`language_memory`、`language_hotkey`、`english_profile`、
+`mixed_input`、`caps_lock_english`、`fuzzy`、`candidate_parallel`、
+`keyboard_layout`、`candidate_enter`、`mode_memory`、`ja_input_method`、
+`english_autocomplete`、`space_selects`、`advance_after_select`、
+`candidate_cursor`、`candidate_layout`、`emoji_equals_first`、`ja_ambiguous`、
+`ja_symbols`、`ja_model`、`model_mode`、`model_residency_mb`、
+`allow_placeholders`、`ja_rerank`、`toneless`。
+
+另外 `input_profile.values` 的退休鍵（`style-tab`、`style-up`、
 `style-candidate-tab`、`style-candidate-space`、`style-page-size`、
-`style-shift-delete`、`style-candidate-navigation`、`space-selects`。
+`style-shift-delete`、`style-candidate-navigation` 等）與 `Rules` 退休欄位
+（`candidate_navigation`、`shift_delete`、`up`、`candidate_tab`、
+`candidate_page_size`、`tab`、`candidate_space`）在讀取時清掉或補回預設；
+舊規則值 `0c`（含未退休的 `punctuation`）映射到 `hachitype`，不鎖唯讀。
 
 舊 `settings.json` 或舊 `input_profile` 帶這些鍵時：可載入、不唯讀、不警告，
 存檔不寫回；`values` 與 `rules` 兩層都清。`Rules` 的退休欄位在讀取時補回 HachiType
@@ -111,8 +121,8 @@ TSF 在 `Ready` 取得 bindings，取得焦點時刷新，按鍵路徑最多每 
 
 每個開關與下拉都有說明文字與預設值標記；頁面有「重設全部」按鈕，快捷鍵欄位另有
 逐項「重設為預設」。快捷鍵欄位即時驗證 chord，存檔後由引擎熱重載接手。已退休的
-設定項不再顯示，JSON 欄位也不再寫回；alias 只保留給舊檔遷移。模型頁依 `ht-data`
-的 catalog 解析路徑，只列仍使用或隨安裝包散布的角色；缺檔顯示「需下載」。
+設定項不再顯示，JSON 欄位也不再寫回；alias 只保留給舊檔遷移。資料頁依 `ht-data`
+的 catalog 列全部 7 個角色與候選路徑；缺檔顯示「缺少（0/n）」。
 
 第一次啟動就建立 `settings.json`，之後每次變更立即存檔。寫入走
 `ht_settings::atomic_file`：在目的目錄建唯一暫存檔（檔名含 pid、奈秒時間與序號，

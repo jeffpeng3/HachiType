@@ -46,7 +46,8 @@ use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr,
     ITfInputProcessorProfileMgr, ITfInputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
 };
 
 use crate::guids::{
@@ -61,8 +62,8 @@ use crate::log;
 /// 有效可讀、長度 0，等於「沒有圖示」。
 static NO_ICON: [u16; 1] = [0];
 
-/// 註冊的六個分類；順序與日誌名稱一起固定在這裡。
-const CATEGORIES: [(&str, GUID); 6] = [
+/// 註冊的七個分類；順序與日誌名稱一起固定在這裡。
+const CATEGORIES: [(&str, GUID); 7] = [
     // 沒有這個分類，Windows 8 之後的輸入法設定頁不會列出「HachiType」。
     ("GUID_TFCAT_TIP_KEYBOARD", GUID_TFCAT_TIP_KEYBOARD),
     // 沒有這個能力分類，Windows 不會接受 ITfUIElementMgr::BeginUIElement。
@@ -90,6 +91,8 @@ const CATEGORIES: [(&str, GUID); 6] = [
         "GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER",
         GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     ),
+    // secure desktop／登入畫面（DOC-7，與 ht-tsf-register 同步）。
+    ("GUID_TFCAT_TIPCAP_SECUREMODE", GUID_TFCAT_TIPCAP_SECUREMODE),
 ];
 
 /// 輔助程式可能回報的錯誤。
@@ -768,7 +771,7 @@ mod tests {
     /// 六個分類都要有，而且互不相同；少一個就少一項 Windows 功能。
     #[test]
     fn categories_are_six_distinct_guids() {
-        assert_eq!(CATEGORIES.len(), 6);
+        assert_eq!(CATEGORIES.len(), 7);
         for (index, (label, category)) in CATEGORIES.iter().enumerate() {
             assert!(!label.is_empty());
             assert_ne!(*category, GUID::zeroed());

@@ -88,7 +88,7 @@ list_args=(--workspace --message-format json -E "${filter}")
 if [[ -z ${from_log} ]]; then
     list_args+=("${nextest_args[@]}")
 fi
-if ! cargo nextest list "${list_args[@]}" >"${list_json}"; then
+if ! cargo nextest list --locked "${list_args[@]}" >"${list_json}"; then
     echo "::error::列出真實資料測試失敗" >&2
     exit 1
 fi
@@ -98,7 +98,7 @@ fi
 # 的真實資料測試取交集，才是本輪該跑、必須在 log 裡留下 PASS 行的那一批。
 if [[ -n ${from_log} ]]; then
     scope_json=$(mktemp)
-    if ! cargo nextest list --workspace --message-format json "${nextest_args[@]}" >"${scope_json}"; then
+    if ! cargo nextest list --locked --workspace --message-format json "${nextest_args[@]}" >"${scope_json}"; then
         echo "::error::列出本輪測試範圍失敗（參數：${nextest_args[*]:-無}）" >&2
         exit 1
     fi
@@ -214,7 +214,7 @@ fi
 
 # nextest 的 human 輸出留給 CI log；同時保存一份用來讀 Summary。
 set +e
-cargo nextest run --workspace --no-fail-fast --color never -E "${filter}" "${nextest_args[@]}" 2>&1 | tee "${run_log}"
+cargo nextest run --locked --workspace --no-fail-fast --color never -E "${filter}" "${nextest_args[@]}" 2>&1 | tee "${run_log}"
 status=${PIPESTATUS[0]}
 set -e
 

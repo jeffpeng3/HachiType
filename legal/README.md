@@ -17,7 +17,8 @@
 | 日文詞典 pack（Mozc v2）、注音詞典／語言模型、英文詞表、OpenCC 字典 | 是 | 以資料包或安裝包散布；權重與二進位資料不進 git。public-core pack 只是備援，不在 manifest |
 | 日文神經轉換模型（Jinen v2 small） | 是 | 隨安裝包散布，manifest 標 `shipped: true`；權重不進 git |
 | 日文標點模型 | 否 | 自 2026-11-20 起不再載入；權重留在資料目錄供回溯，manifest 未列為隨附。日文 reranker 已於 2026-12-11 整條移除 |
-| 注音選字／標點模型（Funmula） | **否** | 第三方模型，僅由使用者另外下載，本專案不轉散布 |
+| 注音選字模型（Funmula zh-select） | **是** | MIT 全文允許 distribute（保留 copyright＋授權全文）；隨安裝包散布 Q8_0 GGUF，原始 ONNX 不散布 |
+| 注音標點模型（Funmula zh-punct） | **否** | 不隨本專案散布；2026-11-20 起不再載入 |
 | GPUI Kit／GPUI（設定程式 UI） | 是 | Apache-2.0，連進 `ht-settings-ui` 執行檔；附授權全文與聲明 |
 | `scripts/eval/stats.py`（評測統計工具） | 是 | 衍生自 BopoMola `tools/evalstats.py`（Apache-2.0，commit `b310201`）；已修改，附授權全文與聲明（L-35） |
 | `ht-testdata` 題庫 | 否 | 僅供內部評測，不隨產品散布 |
@@ -36,7 +37,7 @@ repo 內的檔案相對於本 repo 根目錄。同一個資料包目錄的 `mani
 | `crates/**`、`scripts/**`、`docs/**`、`Cargo.toml`、`Cargo.lock`（下列第三方檔案除外） | L-00 |
 | `crates/ht-core/data/opencc/*.txt`、`crates/ht-core/data/opencc/LICENSE` | L-07 |
 | `scripts/eval/stats.py` | L-35（Apache-2.0；衍生自 BopoMola `tools/evalstats.py`，已修改） |
-| `crates/ht-core/data/big5/big5.bin` | L-32（PSF-2.0；全文待補，見待確認） |
+| `crates/ht-core/data/big5/big5.bin` | L-32（PSF-2.0；全文見 `licenses/PSF-2.0.txt`） |
 | `testdata/eval/bopomola/**` | L-34（CC0，逐字取自上游） |
 | `installer/languages/ChineseTraditional.isl` | L-33（只在建置時讀取，不隨安裝包散布） |
 | `legal/**`、`NOTICE`、`README.md` | L-00 |
@@ -192,7 +193,7 @@ Public Domain，`ja/ajimee_200.json` 是 CC-BY-SA-3.0。若要隨產品散布題
 | L-29 | Mozkey（上游 `koyasi777/mozkey`，<https://github.com/koyasi777/mozkey>，Mozc 的 fork） | 行為對照，未鎖 commit；引用點見 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) 第 18 節 | BSD-3-Clause（上游 `LICENSE`，Copyright 2010-2018 Google Inc. 與 contributors） | rollback window、弱負向訊號、feedback 最短長度、神經輸出的驗證順序與預算 | 否（僅行為參考，未複製程式碼） | `crates/ht-core/src/personal/`、`crates/ht-core/src/session/neural.rs`、`crates/ht-cli/src/bin/jinen-gate.rs` |
 | L-30 | vChewing／唯音（前身「威注音」，<https://github.com/vChewing/vChewing-macOS>） | 行為對照，未鎖 commit | 產品 MulanPSL-2.0；核心引擎模組 LGPL-3.0（上游 README 的授權段） | 符號選單的分頁概念、組字中加詞至少兩個字 | 否（僅行為參考，未複製程式碼） | `crates/ht-core/src/symbols.rs`、`crates/ht-core/src/session/misc.rs` |
 | L-31 | RIME `rime-prelude`（<https://github.com/rime/rime-prelude> 的 `symbols.yaml`） | 行為與符號順序對照，未鎖 commit | LGPL-3.0 | 符號選單分類與序列；注音 42 個中 37 個出自 `/zy`、5 個聲調出自 `/sd`；編號 62 個分散在 5 個分類，是否照抄待確認（數法見 NOTICES 第 19 節） | 否（僅參考；若確認照抄需另處理） | `crates/ht-core/src/symbols.rs` |
-| L-32 | CPython 3.12 `big5` codec（<https://github.com/python/cpython/tree/3.12/Modules/cjkcodecs>） | 資料：產生 Big5 → Unicode 查表 | PSF-2.0（全文未附，待法務確認） | `big5.bin` 的 13,710 筆映射；其中 7 個碼位沿用 CP950 映射 | **是（`include_bytes!` 編進 `ht-core`）** | `crates/ht-core/data/big5/big5.bin`、`scripts/gen-big5-table.py` |
+| L-32 | CPython 3.12 `big5` codec（<https://github.com/python/cpython/tree/3.12/Modules/cjkcodecs>） | 資料：產生 Big5 → Unicode 查表 | PSF-2.0（全文已附 `licenses/PSF-2.0.txt`，取自本機 CPython 3.12 `LICENSE.txt`；是否足夠待法務確認，見待確認表） | `big5.bin` 的 13,710 筆映射；其中 7 個碼位沿用 CP950 映射 | **是（`include_bytes!` 編進 `ht-core`）** | `crates/ht-core/data/big5/big5.bin`、`scripts/gen-big5-table.py` |
 | L-33 | Inno Setup 繁體中文翻譯檔（<https://github.com/jrsoftware/issrc>，GoneTone 維護，6.5.0+） | 建置資源 | Inno Setup license（待法務確認） | `setup.exe` 的繁中介面字串 | 否（只在建置時讀取，不隨安裝包散布） | `installer/languages/ChineseTraditional.isl` |
 | L-34 | BopoMola 評測 fixture（`Nanako0129/BopoMola` 的 `eval/` 子集） | 資料：逐字複製進 repo 的 9 個檔案、845 行 | CC0（上游 `LICENSES/data.md`：`eval/sets/{trap,daily}.txt`、`eval/dev/*.txt`、`eval/learn/cases.tsv`、`eval/probe/s2r-probe.txt` 都是 CC0） | 注音 baseline 的 dev／learn／probe／sets | 否（僅評測，不隨產品散布） | `testdata/eval/bopomola/` |
 | L-35 | BopoMola `tools/evalstats.py`（<https://github.com/Nanako0129/BopoMola>） | commit `b310201fa2c3395e9a5d63eb7ac32b8faf3c872b`（2026-12-06） | Apache-2.0 | 評測配對統計（compare／mde；衍生程式碼） | 是（衍生程式碼，已修改） | `scripts/eval/stats.py`；[`licenses/Apache-2.0.txt`](licenses/Apache-2.0.txt) |
@@ -206,12 +207,12 @@ L-29～L-31 只在程式註解與行為對照中出現，未取用程式碼或�
 ## 與資料 manifest 的散布對照
 
 對應 [`crates/ht-data/src/manifest.rs`](../crates/ht-data/src/manifest.rs) 的 `CATALOG`：
-`schema` `0c.data-pack/1`，12 筆全是 `shipped: true`，沒有下載項。
+`schema` `0c.data-pack/1`，15 筆全是 `shipped: true`，沒有下載項。
 
 | manifest 路徑 | role | 帳本條目 | 散布 |
 |---|---|---|---|
-| `packs/ja-lexicon-mozc-v2.pack` | `ja_lexicon` | L-01 | 是 |
-| `build-zh/lexicon.bin`、`build-zh/lm.bin` | `zh_lexicon`、`zh_lm` | L-04～L-06、L-13～L-17、L-28 | 是 |
+| `packs/ja-lexicon-mozc-v2.pack`、`packs/ja-lexicon-mozc-v2.manifest.json` | `ja_lexicon` | L-01 | 是 |
+| `build-zh/lexicon.bin`、`build-zh/manifest.json`、`build-zh-bigram/lm.bin`、`build-zh-bigram/manifest.json` | `zh_lexicon`、`zh_lm` | L-04～L-06、L-13～L-17、L-28 | 是 |
 | `english/words.bin`、`english/manifest.json`、`english/NOTICE.txt` | `english` | L-08 | 是 |
 | `models/external/jinen-v2-small/jinen-v2-small-Q4_K_M.gguf` | `ja_neural` | L-21 | 是 |
 | `models/quant/jinen-v2-xsmall/tokenizer.json` | `ja_tokenizer` | L-21 | 是 |
@@ -234,7 +235,23 @@ L-29～L-31 只在程式註解與行為對照中出現，未取用程式碼或�
    再更新對應資料包的 manifest／NOTICE。
 2. 每個散布檔案都必須能在「散布檔案 → 授權條目」找到條目；找不到就不可散布。
 3. 不可把 Mozc 整體改標成單一 BSD-3-Clause，也不可把 UniDic 的 BSD 分支改寫成其他授權。
-4. 第三方模型若要改為隨產品散布，必須先取得對應授權與完整 notice；Funmula 兩個模型目前
-   只允許下載，不允許放進本專案的 release、安裝包或 git。
+4. 第三方模型若要改為隨產品散布，必須先取得對應授權與完整 notice。Funmula
+   zh-select 依 MIT 全文允許散布（保留 copyright＋全文），已隨安裝包散布
+   Q8_0 GGUF；zh-punct 不散布。權重不進 git。
 5. 資料根目錄 `manifest.json` 的 `shipped` 是本帳本「是否散布」的唯一依據。改 manifest 時
    同步改本表；兩邊不一致就不可出貨。
+
+## 待確認表（BLOCKED 逐項，owner／期限待指派）
+
+以下項目無法由程式碼或本機檔案得出結論，不造假；確認前維持現況並在
+發版說明照實揭露。owner 與期限欄位待專案負責人填寫。
+
+| # | 項目 | 現況證據 | 待確認 | Owner | 期限 |
+|---|---|---|---|---|---|
+| 1 | L-32 CPython big5／PSF-2.0 | 全文已附 `licenses/PSF-2.0.txt`（本機 CPython 3.12 `LICENSE.txt`，SHA-256 見 licenses 索引）；7 個 CP950 特例碼位來源未明 | 附全文是否滿足散布條件；CP950 特例是否需改用 Unicode BIG5.TXT 重做 | 待指派 | 待指派 |
+| 2 | Unicode 15.0 Han 區段（`han.rs`） | 事實性區段頭尾；未附 Unicode-3.0 全文 | 是否需在 `licenses/` 補 Unicode 著作權聲明／全文 | 待指派 | 待指派 |
+| 3 | L-28 BopoMola 合併層 | 逐檔授權已列（CC-BY-SA-4.0／MIT／BSD-3-Clause／政府開放／CC0）；ledger 已加白名單與 ND 雙重排除 | 整體散布的法務結論（share-alike 範圍） | 待指派 | 待指派 |
+| 4 | L-31 RIME symbols 序列 | 數法見 THIRD-PARTY-NOTICES 第 19 節；未鎖 commit | 序列是否屬照抄；若是，需處理 LGPL-3.0 或重排 | 待指派 | 待指派 |
+| 5 | L-33 Inno Setup 繁中翻譯 | 只在建置時讀取，字串進 setup.exe | Inno 授權是否要求建置產物署名 | 待指派 | 待指派 |
+| 6 | L-29／L-30 Mozkey／vChewing 行為參考 | 未複製程式碼；未鎖 commit | 行為參考是否需補 commit pin 以利稽核 | 待指派 | 待指派 |
+| 7 | Funmula zh-select 散布（SEC-3） | MIT 全文允許 distribute，條件保留 copyright＋全文；NOTICE／installer 已一致 | 無（已依授權原文處理）；法務抽查即可 | 待指派 | 待指派 |

@@ -53,8 +53,8 @@ testdata/eval/bopomola/
 
 ```sh
 # 參考 repo（本機參考，不進 ht repo）
-git clone <bopomola> /mnt/work/jc/ref/bopomola
-cd /mnt/work/jc/ref/bopomola
+git clone <bopomola> <參考根>/bopomola
+cd <參考根>/bopomola
 git checkout b310201   # 本任務固定的 commit
 ```
 
@@ -91,7 +91,7 @@ cp "$REF/eval/probe/colloq-probe-words.tsv" testdata/eval/bopomola/probe/
 ```sh
 python3 scripts/eval/bopomola-readings.py          # 產生到 testdata/eval/bopomola/generated/
 python3 scripts/eval/bopomola-readings.py --check  # 只驗證可讀性，不寫檔
-python3 scripts/eval/bopomola-readings.py --out /mnt/work/jc/eval/bopomola/generated  # 指定輸出目錄
+python3 scripts/eval/bopomola-readings.py --out <評測根>/generated  # 指定輸出目錄
 ```
 
 `--out` 預設維持 `testdata/eval/bopomola/generated/`（既有用法不變）；共用根請用
@@ -142,8 +142,8 @@ scripts/eval/prepare-root.sh --out /tmp/eval-root-test  # 或指定目錄
 ```sh
 scripts/eval/prepare-root.sh
 cargo run --release -p ht-cli -- bench \
-  --root /mnt/work/jc/eval/bopomola \
-  --data /mnt/work/jc/hachitype-data/build-zh-merged-b --top 32
+  --root <評測根> \
+  --data <資料根>/build-zh-merged-b --top 32
 ```
 
 期望輸出（`--exact`，即改動前的精確比對）：**n=1151、top-1 848、top-5 1088、top-10 1105、oracle@32 1128、OOV 23**
@@ -167,7 +167,10 @@ pseudo-low）都看過全部題目。現在把題目切成兩半：
 ### 切分規則
 
 - 固定種子 `20261212`；對 case id（`集合/列號`，例如 `dev/existing/7`）做
-  FNV-1a 64 hash（種子前端混入），排序後取前 20%（四捨五入）為 holdout。
+  FNV-1a 64 hash（種子前端混入）再過 splitmix64 混雜，排序後取前 20%
+  （四捨五入）為 holdout。2026-12-14 前只用 FNV-1a，連號 id 的 hash 群聚
+  （daily 的 holdout 恰好是 1–9、moedict 有 59 連號），不是隨機切分；
+  splitmix64 把低位元打散後重切，分配題數不變、成員改變。
 - **按集合分層**：11 個集合各自切，不會有某個集合整批落在同一邊。
 - 不看檔案順序或時間；同一份題庫＋同一 seed 產生逐位元組相同的清單
   （`scripts/eval/split.sh` 每次都會再產生一次到暫存目錄比對）。
@@ -232,6 +235,14 @@ scripts/eval/holdout.sh --root <root> --out /tmp/after --before /tmp/before --la
 沒有 `--before` 時只輸出本次數字；`--before` 指到改動前同一 root、同一 split
 的輸出目錄（要有 `tune.rowstats`／`holdout.rowstats`），腳本會對兩邊各呼叫
 `stats.py compare`。
+
+### 重切後的數字（BLOCKED）
+
+重切前量到的 holdout 數字（例如 top1 74.0%）是舊切分的成員、且已用於
+調參觀察，**不是盲測**，也不能與新切分直接比較。新切分的 bench 數字
+需要完整評測根（含 BY-ND 集合與產生讀音）才能重跑；目前無資料根，
+**bench 重跑 BLOCKED**，待取得評測根後用 `--split tune|holdout` 各跑
+一次並更新本頁與 `docs/port/decoder.md`／`docs/lm-rebuild.md` 的數字。
 
 ### 流程規則
 
@@ -312,13 +323,13 @@ v1 的排名不同：`dev/user-reported/35` 的正解只排第 2（top-1 是「�
 cargo run -p ht-cli -- bench            # 表格輸出（預設寬鬆對照，判準 v1）
 cargo run -p ht-cli -- bench --exact    # 改動前的精確比對
 cargo run -p ht-cli -- bench --judge v2 # 寬鬆對照＋合法寫法表（forms.tsv）
-cargo run -p ht-cli -- bench --accept /mnt/work/jc/ref/bopomola/eval/accept
+cargo run -p ht-cli -- bench --accept <參考根>/bopomola/eval/accept
 cargo run -p ht-cli -- bench --json     # JSON 輸出
 cargo run -p ht-cli -- bench --top 32   # oracle@N 的深度（預設 32）
 cargo run -p ht-cli -- bench --split tune      # 調參：只看 tune 切分
 cargo run -p ht-cli -- bench --split holdout   # 驗收：holdout 切分
 cargo run -p ht-cli -- bench --rowstats /tmp/bopomola.rowstats  # 逐列統計
-cargo run -p ht-cli -- bench --data /mnt/work/jc/hachitype-data/build-zh  # 指定資料包
+cargo run -p ht-cli -- bench --data <資料根>/build-zh  # 指定資料包
 ```
 
 引擎資料預設用資料根目錄的 `build-zh`（完整詞庫）＋`build-zh-bigram/lm.bin`；缺少時
@@ -350,14 +361,14 @@ cargo run -p ht-cli -- bench --data /mnt/work/jc/hachitype-data/build-zh  # 指�
 ```sh
 # 目前的資料根；1151 題（release 約 45 秒）
 cargo run --release -p ht-cli -- replay \
-  --root /mnt/work/jc/eval/bopomola \
+  --root <評測根> \
   --per-case /tmp/replay.percase.tsv \
   --rowstats /tmp/replay.rowstats
 
 # 對照舊 lm（只換 lm，詞典用目前 build-zh；會用舊 lm 的 unigram 重建詞典成本）
 cargo run --release -p ht-cli -- replay \
-  --root /mnt/work/jc/eval/bopomola \
-  --lm /mnt/work/jc/attic/lm-before-exclude/build-zh-bigram/lm.bin
+  --root <評測根> \
+  --lm <舊資料根>/build-zh-bigram/lm.bin
 ```
 
 `replay` 預設重用同一個 `Session`（每題 `Session::reset()`；不送出、不寫學習，

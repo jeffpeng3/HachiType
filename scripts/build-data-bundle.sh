@@ -8,7 +8,9 @@
 #   build-zh/lexicon.bin           詞典
 #   build-zh/manifest.json         詞典驗證用 manifest
 #   build-zh-bigram/lm.bin         bigram 語言模型（不再收 build-zh/lm.bin）
-# 另外收 english/、models/、packs/ 的 shipped 檔案。
+#   build-zh-bigram/manifest.json  LM open_verified 用 manifest（shipped）
+#   packs/ja-lexicon-mozc-v2.manifest.json  JA pack 啟動驗證（shipped）
+# 另外收 english/、models/、packs/ 的 shipped 檔案（共 15 筆）。
 #
 # 另外把測試資料 ht-testdata/ 原路徑放進 bundle（fuzzy／eval／ja fixtures，
 # 約 1.1 MB）。CI 的 ht-testdata 從資料根目錄讀 ht-testdata/，少了它所有
@@ -19,26 +21,14 @@
 # 保留原路徑（而不是另開 testdata/）是為了讓解開後的資料根目錄直接能當
 # HT_TESTDATA 用，不必再搬一層。
 #
-# 另外把測試會直接讀、但不在 shipped 清單的檔案原路徑放進 bundle（約 90 KB）：
-#   build-zh-bigram/manifest.json  注音 bigram 資料包的 manifest；
-#                                  ht_data::zh::Manifest 用它驗 lexicon.bin 的
-#                                  size／SHA-256，測試沒有它就直接失敗
-#   ja-src/                        日文策展詞典來源（connection.tsv、
-#                                  lexicon/words.tsv、symbols/…）
-# 少了這兩個，第一次真的跑資料測試的 CI 會紅（run 46264317161 的 7 條）。
-# 出貨成本可以忽略，因此跟 ht-testdata/ 走同一條「測試支援」路徑：只放進 tar，
-# 不列進根 manifest。build-zh-bigram/manifest.json 是整包 bigram 的索引，
-# 不是引擎啟動時驗證的路徑（ZhLm::open 驗檔內 magic／CRC32），所以不需要
-# 把整個 build-zh-bigram/ 收進來。
+# 另外把測試會直接讀、但不在 shipped 清單的 ja-src/ 原路徑放進 bundle。
+# build-zh-bigram/manifest.json 現在是 shipped（LM 走 open_verified），
+# 不再走測試支援路徑，也不在 support 清單重複放。
 #
 # 測試只用生產環境的 shipped 資料：packs/ja-lexicon-public-core.pack 與
 # opencc/ 都不放進 bundle。日文測試改用 shipped 的 packs/ja-lexicon-mozc-v2.pack；
 # 繁體轉簡體用編進 ht-core 的 tw2s 字典，不讀資料根目錄的 opencc/。
-#
-# 為什麼 bigram 不用同目錄 manifest.json：引擎用 `ZhLm::open` 直接讀
-# build-zh-bigram/lm.bin，驗證檔內 magic、版本、CRC32 與索引版面；這個檔案
-# 沒有與 lexicon 共用的 manifest 驗證。root manifest.json 由本腳本產生，
-# 引擎啟動時的 check_data_manifest 會驗它。
+# root manifest.json 由本腳本產生，引擎啟動時逐檔驗 SHA-256。
 #
 # 環境：
 #   HT_CLI_BIN         已編好的 ht-cli；未設定時用 cargo run -p ht-cli
@@ -116,7 +106,7 @@ cli=()
 if [[ -n ${HT_CLI_BIN:-} ]]; then
     cli=("${HT_CLI_BIN}")
 else
-    cli=(cargo run -q -p ht-cli --)
+    cli=(cargo run --locked -q -p ht-cli --)
 fi
 
 echo "產生 root manifest：${stage}/manifest.json"
@@ -222,13 +212,6 @@ for source in sorted(p for p in testdata.rglob("*") if p.is_file()):
 # 測試直接讀、但不在 shipped 清單的資料。跟 ht-testdata/ 一樣只放進 tar，
 # 不列根 manifest：這些是測試支援檔，不是引擎啟動時要驗的產品資料。
 support = []
-bigram_manifest = root / "build-zh-bigram" / "manifest.json"
-if not bigram_manifest.is_file():
-    raise SystemExit(
-        f"缺少 build-zh-bigram/manifest.json：{bigram_manifest}；"
-        "ht_data::zh::Manifest 讀它驗 lexicon.bin，資料測試會失敗"
-    )
-support.append((PurePosixPath("build-zh-bigram/manifest.json"), bigram_manifest))
 
 ja_src = root / "ja-src"
 if not ja_src.is_dir():

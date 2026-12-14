@@ -120,19 +120,19 @@ cores=$(detect_cores) || die "偵測不到核心數（nproc／getconf／sysctl �
 
 case "$mode" in
   core)
-    cargo_args=(run -p ht-core)
+    cargo_args=(run --locked -p ht-core)
     desc=core
     ;;
   engine)
-    cargo_args=(run -p ht-engine)
+    cargo_args=(run --locked -p ht-engine)
     desc=engine
     ;;
   workspace)
-    cargo_args=(run --workspace)
+    cargo_args=(run --locked --workspace)
     desc=workspace
     ;;
   *)
-    cargo_args=(run "${args[@]}")
+    cargo_args=(run --locked "${args[@]}")
     desc='自訂（--）'
     ;;
 esac

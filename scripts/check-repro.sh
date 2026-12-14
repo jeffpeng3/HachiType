@@ -64,7 +64,7 @@ compare() {
 
 case $mode in
 linux)
-    build=(cargo build --release -p ht-engine -p ht-cli -p ht-settings-ui
+    build=(cargo build --locked --release -p ht-engine -p ht-cli -p ht-settings-ui
         --bin ht-engine --bin ht-cli --bin ht-settings-ui)
     export MBX_DISABLE=1
 
@@ -81,7 +81,7 @@ linux)
     ;;
 xwin)
     target=x86_64-pc-windows-msvc
-    build=(cargo xwin build --release --target "$target"
+    build=(cargo xwin build --locked --release --target "$target"
         -p ht-tsf-dll -p ht-engine --lib --bin ht-engine)
     export MBX_DISABLE=1
 

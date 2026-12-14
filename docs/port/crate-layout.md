@@ -1,5 +1,13 @@
 # crate 切分與命名 review
 
+> 2026-12-14 更新：下方的「現況表」與「語言 → crate 對照表」已對齊
+> 0.4.9（22 個 workspace 成員）。原 review 的建議中，`ht-model` 拆成
+> `ht-infer`／`ht-ja`／`ht-zh`、`ht-windows` 改名 `ht-transport`、刪
+> `ht-linux`／`ht-mac` 空殼都已落地；仍待處理的是 `ht-proto -> ht-core`、
+> `ht-settings -> ht-core`、`ht-platform` 無消費者、`ht-cli` 產品／dev
+> 分家與 `ht-tsf-smoke` 改名。後半的「問題清單／重組建議」保留為當時
+> review 紀錄，提到已不存在的 crate 時以本段與現況表為準。
+
 ## 結論摘要
 
 - `ht-model` 應該消失。共用推論 primitive 改成薄的 `ht-infer`，日文模型搬到
@@ -45,19 +53,20 @@
 
 | crate | 職責 | 主要依賴 | 被誰依賴 | 是否出貨 |
 |---|---|---|---|---|
-| `ht-core` | 注音、日文、Mixed 解碼，候選詞格建構、`Session`、候選、個人化；內含語言專屬實作 | `ht-data`、`ht-model`、`serde`、`unicode-*` | `ht-proto`、`ht-settings`、`ht-engine`、`ht-cli`、`ht-englishpack` | lib，隨 engine／cli／settings-ui 建置圖 |
-| `ht-data` | `0CJADIC` pack、注音 `lexicon.bin`／`lm.bin` 的 mmap 讀取、manifest 驗證 | `memmap2`、`sha2`、`serde` | `ht-core`、`ht-engine`、`ht-cli`、`ht-settings-ui` | lib，隨上述執行檔 |
-| `ht-model` | 共用名稱，實際同時有日文 reranker／Jinen、中文注音選字與 candle primitive | `candle-*`、`tokenizers`、`prost` | `ht-core`、`ht-engine`、`ht-cli` | lib，隨 engine／cli |
-| `ht-proto` | v3 訊框、請求／回應、握手、錯誤碼、候選明細；直接轉出 `ht-core` 的 `Key`、`Mode`、`Snapshot` | `ht-core`、`serde_json` | `ht-engine`、`ht-windows`、`ht-tsf`、`ht-tsf-smoke`、`ht-linux`、`ht-mac` | lib，隨 engine／TSF／doctor |
+| `ht-core` | 注音、日文、Mixed 解碼，候選詞格建構、`Session`、候選、個人化；內含語言專屬實作 | `ht-data`、`ht-infer`、`ht-ja`、`ht-zh`、`serde`、`unicode-*` | `ht-proto`、`ht-settings`、`ht-engine`、`ht-cli`、`ht-englishpack` | lib，隨 engine／cli／settings-ui 建置圖 |
+| `ht-data` | `HTJADIC` pack、注音 `lexicon.bin`／`lm.bin` 的 mmap 讀取、manifest 驗證 | `memmap2`、`sha2`、`serde` | `ht-core`、`ht-engine`、`ht-cli`、`ht-settings-ui` | lib，隨上述執行檔 |
+| `ht-infer` | 共用推論 primitive：GGUF 載入、量化矩陣乘法、張量 helper | `candle-*` | `ht-core`、`ht-ja`、`ht-zh`、`ht-modelgen` | lib，隨 engine／cli |
+| `ht-ja` | 日文模型：Jinen、SentencePiece tokenizer、模型 manifest | `ht-infer`、`candle-*` | `ht-core`、`ht-engine`、`ht-cli` | lib，隨 engine／cli |
+| `ht-zh` | 中文注音選字模型（Q8_0）forward 與權重載入 | `ht-infer`、`candle-*` | `ht-core`、`ht-engine`、`ht-cli` | lib，隨 engine／cli |
+| `ht-modelgen` | 建置期轉檔：ONNX → safetensors → GGUF 量化 | `ht-infer` | `ht-cli`（dev feature） | 否 |
+| `ht-proto` | v7 訊框、請求／回應、握手、錯誤碼、候選明細；直接轉出 `ht-core` 的 `Key`、`Mode`、`Snapshot` | `ht-core`、`serde_json` | `ht-engine`、`ht-transport`、`ht-tsf`、`ht-tsf-smoke` | lib，隨 engine／TSF／doctor |
 | `ht-platform` | `InputHost`、`HostEvent`、`Clock`、`Scheduler` 契約與測試宿主 | `serde` | 沒有正常依賴者；只有自己的 `tests/contract.rs` 使用 | 否 |
 | `ht-eval` | 題庫 loader、top-1／top-10／邊界／延遲指標、`Report`、gate | `serde` | `ht-cli` | 否 |
-| `ht-testdata` | 測試資料根目錄解析、`require_data!`；缺資料本機跳過，CI 嚴格模式失敗 | 無 | `ht-cli` 的正常依賴；`ht-core`、`ht-data`、`ht-model`、`ht-engine`、`ht-eval`、`ht-englishpack` 的 dev 依賴 | 否；但會進 `ht-cli` 的建置圖與授權清單 |
-| `ht-engine` | 引擎行程、請求迴圈、握手、資料與模型載入、設定、個人檔 flush、`--supervise` | `ht-core`、`ht-data`、`ht-model`、`ht-proto`、`ht-settings`、`ht-windows`、`interprocess` | `ht-cli` | `ht-engine.exe` |
+| `ht-testdata` | 測試資料根目錄解析、`require_data!`；缺資料本機跳過，CI 嚴格模式失敗 | 無 | `ht-cli` 的正常依賴；`ht-core`、`ht-data`、`ht-engine`、`ht-eval`、`ht-englishpack` 的 dev 依賴 | 否；但會進 `ht-cli` 的建置圖與授權清單 |
+| `ht-engine` | 引擎行程、請求迴圈、握手、資料與模型載入、設定、個人檔 flush、`--supervise` | `ht-core`、`ht-data`、`ht-ja`、`ht-proto`、`ht-settings`、`ht-transport`、`interprocess` | `ht-cli` | `ht-engine.exe` |
 | `ht-engine-launcher` | 登入自動啟動用的無視窗啟動器；轉交原始命令列給 `ht-engine.exe` | `windows-sys`（只有 Windows target） | 無 | `ht-engine-launcher.exe` |
-| `ht-windows` | 跨平台 local socket client、握手、逾時與重連、pipe 名稱解析；Unix 也走同一份 `LocalSocket` | `ht-proto`、`interprocess`、`windows-sys` | `ht-engine`、`ht-tsf-smoke` | lib，隨 engine／doctor |
-| `ht-linux` | Unix socket client 佔位，所有入口回 `Unsupported` | `ht-proto` | 無 | 否 |
-| `ht-mac` | Unix socket／launchd client 佔位，所有入口回 `Unsupported` | `ht-proto` | 無 | 否 |
-| `ht-cli` | 開發入口：`eval`、`convert`、`bench`、`bench-perf`、`tokenize ja`、`data`，另有多個開發 bin | `ht-core`、`ht-data`、`ht-engine`、`ht-eval`、`ht-model`、`ht-testdata` | 無 | `ht-cli.exe`；其他 bin 不進安裝包 |
+| `ht-transport` | 跨平台 local socket client、握手、逾時與重連、pipe 名稱解析；Unix 也走同一份 `LocalSocket` | `ht-proto`、`interprocess`、`windows-sys` | `ht-engine`、`ht-tsf-smoke` | lib，隨 engine／doctor |
+| `ht-cli` | 開發入口：`eval`、`convert`、`bench`、`bench-perf`、`tokenize ja`、`data`，另有 8 個開發 bin（含 `settle-eval`） | `ht-core`、`ht-data`、`ht-engine`、`ht-eval`、`ht-ja`、`ht-zh`、`ht-testdata` | 無 | `ht-cli.exe`；其他 bin 不進安裝包 |
 | `ht-jadic` | Mozc `dictionary_oss` 匯入、pack v2 與 manifest 寫出 | `serde`、`serde_json`、`sha2` | 無 | 否 |
 | `ht-englishpack` | ESDB／SCOWL 與產品詞表轉成 `0cEN` 資料包 | `ht-core` | 無 | 否 |
 | `ht-settings` | 設定與模型包的資料模型、驗證、原子寫檔；不含 UI | `ht-core`（只用 inputstyle）、`sha2` | `ht-engine`、`ht-settings-ui` | lib，隨 engine／settings-ui |
@@ -65,11 +74,9 @@
 | `ht-tsf-dll` | COM 外殼與 DLL 進入點（`DllGetClassObject`／`DllCanUnloadNow`／註冊與反註冊）；只產 cdylib | `ht-tsf`、`ht-tsf-register`、`windows`、`windows-core` | 無 | `ht-tsf.dll`（x64／x86） |
 | `ht-tsf-register` | 共用的 COM／TSF 註冊常式；只有 rlib，不提供 COM 匯出 | `windows`（只有 Windows target） | `ht-tsf`、`ht-tsf-dll` | lib，連結進 `ht-tsf.dll` |
 | `ht-settings-ui` | GPUI Kit 設定程式，讀寫 `settings.json` | `ht-data`、`ht-settings`、`gpui-kit` | 無 | `ht-settings-ui.exe` |
-| `ht-tsf-smoke` | 安裝診斷工具（doctor），輸出 `hachitype-doctor/1` JSON，13 項檢查 | `ht-proto`、`ht-windows`、`windows` | 無 | `ht-tsf-smoke.exe` |
+| `ht-tsf-smoke` | 安裝診斷工具（doctor），輸出 `hachitype-doctor/1` JSON，13 項檢查 | `ht-proto`、`ht-transport`、`windows` | 無 | `ht-tsf-smoke.exe` |
 
-workspace 目前有 22 個成員。`docs/architecture.md` 寫 19 個，漏了
-`ht-engine-launcher`；`README.md` 的 crate 表也漏了 `ht-engine-launcher` 與
-`ht-tsf-register`。這是文件漂移，不是 Cargo 設定錯誤。
+workspace 目前有 22 個成員（0.4.9）。
 
 ## 語言 → crate 對照表
 
@@ -77,8 +84,8 @@ workspace 目前有 22 個成員。`docs/architecture.md` 寫 19 個，漏了
 
 | 語言 | 執行期程式 | 資料格式／讀取 | 模型 | 建置工具 | 名稱現況 |
 |---|---|---|---|---|---|
-| 中文（注音） | `ht-core::zh` 的 `syllable`、`keyboard`、`input`、`select`、`fuzzy`、`han`、`pinyin`；`ht-core::engine::zh`；`ht-core::session` 的注音分支；`ht-core::big5`、`ht-core::zhconv` | `ht-data::zh` 的 `lexicon.bin`、`lm.bin`、manifest | `ht-model::candle::zh` 與 `ht-core::zh::select` 的輸入組裝 | 沒有專屬 crate；`ht-cli` 的 `data` 子命令與 `scripts/*` 產生詞典／bigram；`candle-zh-check` 產生量化模型 | 沒有 `ht-zh`，名稱最不對稱 |
-| 日文 | `ht-core::ja` 的 `input`、`lexicon`、`lm`、`decode`、`live`、`rerank`、`personal`、`rewrite`；`ht-core::engine::ja`；session 的日文分支 | `ht-data::ja` 的 `0CJADIC` pack | `ht-model::{rerank, layout, spm, tokenizer}`、`ht-model::candle::jinen` | `ht-jadic` 匯入 Mozc 詞典並寫 pack v2 | 沒有 `ht-ja`；`ht-jadic` 是資料匯入器，不是執行期 crate |
+| 中文（注音） | `ht-core::zh` 的 `syllable`、`keyboard`、`input`、`select`、`fuzzy`、`han`、`pinyin`；`ht-core::engine::zh`；`ht-core::session` 的注音分支；`ht-core::big5`、`ht-core::zhconv` | `ht-data::zh` 的 `lexicon.bin`、`lm.bin`、manifest | `ht-zh`（選字模型）與 `ht-core::zh::select` 的輸入組裝 | `ht-cli` 的 `data` 子命令與 `scripts/*` 產生詞典／bigram；`candle-zh-check` 產生量化模型 | 有 `ht-zh`（模型），執行期解碼仍在 core |
+| 日文 | `ht-core::ja` 的 `input`、`lexicon`、`lm`、`decode`、`live`、`personal`、`rewrite`；`ht-core::engine::ja`；session 的日文分支 | `ht-data::ja` 的 `HTJADIC` pack | `ht-ja`（Jinen、tokenizer） | `ht-jadic` 匯入 Mozc 詞典並寫 pack v2 | 有 `ht-ja`（模型）；`ht-jadic` 是資料匯入器，不是執行期 crate |
 | 英文 | `ht-core::mixed_latin`、`ht-core::engine::ascii`、`ht-core::personal::english`、`ht-core::mixed` 的英文詞表 | `ht-core::mixed` 的 `words.bin` 讀取 | 無 | `ht-englishpack` 建置並打包英文詞表 | 沒有 `ht-en`；`ht-englishpack` 是建置器，不是執行期 crate |
 | Mixed | `ht-core::mixed`、`ht-core::session::mixed`、`ht-core::engine::router` | 無獨立格式 | 無 | 無 | 沒有獨立 crate，全部在 core |
 
