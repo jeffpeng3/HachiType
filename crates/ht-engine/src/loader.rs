@@ -1197,13 +1197,34 @@ mod tests {
         assert_eq!(bigram.ctx.bigram_mu, 0.7);
     }
 
-    /// 最小合法 unigram-only `lm.bin`；退役檔案不再出貨，測試自己產生。
-    fn unigram_only_lm() -> std::path::PathBuf {
+    /// 最小合法 unigram-only `lm.bin` 與它旁邊的 manifest；退役檔案不再出貨，
+    /// 測試自己產生。
+    ///
+    /// 回傳 `(lm.bin, 目錄)`。`lm.bin` 旁邊刻意放一份內容正確的 `manifest.json`
+    /// （DATA-4：安裝器的每個 LM 都要有 manifest），讓載入先通過 manifest 驗證，
+    /// 才會在解析時撞到「必須有 bigram」。
+    fn unigram_only_lm() -> (std::path::PathBuf, std::path::PathBuf) {
         let bytes = ht_data::zh::encode::encode_lm(&[("我", 0.5)], &[]);
-        let path =
-            std::env::temp_dir().join(format!("ht-engine-unigram-only-{}.bin", std::process::id()));
-        std::fs::write(&path, bytes).expect("寫入 unigram-only lm.bin");
-        path
+        let dir =
+            std::env::temp_dir().join(format!("ht-engine-unigram-only-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建立 unigram-only lm 目錄");
+        let path = dir.join("lm.bin");
+        std::fs::write(&path, &bytes).expect("寫入 unigram-only lm.bin");
+        let manifest = serde_json::json!({
+            "format": 1,
+            "files": {
+                "lm.bin": {
+                    "sha256": ht_data::zh::format::sha256_hex(&bytes),
+                    "size": bytes.len(),
+                },
+            },
+        });
+        std::fs::write(
+            dir.join(MANIFEST_FILE),
+            serde_json::to_vec_pretty(&manifest).expect("序列化 manifest"),
+        )
+        .expect("寫入 manifest.json");
+        (path, dir)
     }
 
     #[test]
@@ -1212,13 +1233,13 @@ mod tests {
             ht_testdata::report_missing(&format!("缺少測試資料：{ZH_DIR}"));
             return;
         };
-        let lm = unigram_only_lm();
+        let (lm, work) = unigram_only_lm();
         let err = load_zh_bin_resources_with_lm(&plain, Some(&lm)).unwrap_err();
         assert!(
             err.to_string().contains("bigram"),
             "unigram-only 資料包要回報必須有 bigram：{err}"
         );
-        std::fs::remove_file(lm).ok();
+        std::fs::remove_dir_all(work).ok();
         // 詞典本身仍可單獨載入，供 bigram 缺席時降級。
         let lexicon_only = load_zh_bin_lexicon_resources(&plain).unwrap();
         assert!(lexicon_only.lm.is_none());
