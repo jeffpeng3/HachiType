@@ -1,6 +1,6 @@
 //! 出貨 bin 與 dev 工具的界線：`required-features = ["dev"]`。
 //!
-//! `cargo build --release --workspace` 不帶 feature 時只建出貨的 bin；七個
+//! `cargo build --release --workspace` 不帶 feature 時只建出貨的 bin；八個
 //! ht-cli 開發工具、`ht-jadic` 與 `ht-englishpack` 要 `--features dev` 才建。
 //! 這個分界只寫在 Cargo.toml，漏標或誤標不會讓其他測試紅，卻會讓安裝包少檔
 //! 或多出開發工具，所以在這裡用 `cargo metadata` 把它鎖住。
@@ -19,6 +19,7 @@ const DEV_BINS: &[(&str, &str)] = &[
     ("ht-cli", "jinen-gate"),
     ("ht-cli", "zh-calibrate"),
     ("ht-cli", "zh-lexmerge"),
+    ("ht-cli", "settle-eval"),
     // 資料建置器：同樣只在不帶 dev feature 時不建。
     ("ht-jadic", "ht-jadic"),
     ("ht-englishpack", "ht-englishpack"),

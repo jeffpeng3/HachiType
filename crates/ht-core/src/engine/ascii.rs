@@ -337,7 +337,7 @@ impl LanguageEngine for AsciiEngine {
         }
     }
 
-    // `apply()`／`delete()`／`on_idle()` 用 trait 的 Phase 3a 骨架預設：
+    // 選字／刪除／idle 走 Session 既有路徑（trait 骨架已刪，PERF-2）：
     // 選字與刪除尚未接引擎，Phase 4 才實作。
 
     fn commit_unit(&self) -> CommitUnit {

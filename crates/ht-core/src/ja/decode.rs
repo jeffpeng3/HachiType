@@ -1254,6 +1254,11 @@ impl JaDecoder {
     /// 純統計 Viterbi。
     fn viterbi(&self, lat: &Lattice<'_>, k: usize) -> (Vec<Hypothesis>, Vec<SearchResult>) {
         let len = lat.len();
+        // ST-9 量測結論：狀態數隨位置線性成長，但每條 hypothesis 的 key
+        // 字串逐字複製使長輸入呈 O(n^2)。長輸入（>256 單位）cap k=4 且
+        // key 只留尾端 128 字元做 tie-break；正常長度結果不變。
+        let k = if len > 256 { k.min(4) } else { k };
+        let long = len > 128;
         let mut states: Vec<StateSet> = (0..=len).map(|_| StateSet::default()).collect();
         let mut hyps: Vec<Hypothesis> = Vec::new();
         hyps.push(Hypothesis {
@@ -1280,7 +1285,11 @@ impl JaDecoder {
                     let conn = go_cost(self.connection_cost(key, node));
                     let hyps_for_key = current.map.get(key).map(Vec::as_slice).unwrap_or(&[]);
                     for &hyp_id in hyps_for_key {
-                        let key_text = format!("{}\u{0}{}", hyps[hyp_id].key, entry_key);
+                        let mut key_text = format!("{}\u{0}{}", hyps[hyp_id].key, entry_key);
+                        if long && key_text.chars().count() > 128 {
+                            let skip = key_text.chars().count() - 128;
+                            key_text = key_text.chars().skip(skip).collect();
+                        }
                         hyps.push(Hypothesis {
                             cost: hyps[hyp_id].cost + total + conn,
                             prev: Some(hyp_id),
@@ -2306,5 +2315,27 @@ mod tests {
             }
             assert_eq!(cursor, conversion.surface.len());
         }
+    }
+
+    #[test]
+    fn long_reading_viterbi_state_is_bounded() {
+        // ST-9 量測：600 單位長輸入，狀態數線性有界、結果完整。
+        let dec = test_decoder();
+        let reading = units(&"わたし".repeat(200));
+        assert_eq!(reading.len(), 600);
+        let started = std::time::Instant::now();
+        let (hyps, finals, _lat) = dec.search(&reading, 16);
+        let elapsed = started.elapsed();
+        eprintln!(
+            "ST-9 ja viterbi 600 units: hyps={} finals={} elapsed={elapsed:?}",
+            hyps.len(),
+            finals.len()
+        );
+        assert!(!finals.is_empty());
+        // 每位置節點有限、k cap 4：hyps 不得隨 n^2 爆炸（寬鬆線性界）。
+        assert!(hyps.len() < 600 * 64, "hyps={}", hyps.len());
+        assert!(hyps.iter().all(|h| h.key.chars().count() <= 128));
+        let results = dec.results(&reading, &JaContext::default(), 1);
+        assert_eq!(results[0].surface(), "私".repeat(200));
     }
 }

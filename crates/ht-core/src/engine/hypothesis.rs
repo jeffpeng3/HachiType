@@ -46,30 +46,6 @@ pub enum StyleHint {
     Prefix,
 }
 
-/// 引擎主動把先前吃掉的按鍵交回 router。
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // P1 只保留型別；P2 的 release() 才會建構。
-pub struct Released {
-    /// 要重播的按鍵。
-    pub keys: String,
-    /// 這些按鍵原本在按鍵流的位置。
-    pub span: Span,
-    /// 放手的原因。
-    pub reason: ReleaseReason,
-}
-
-/// 引擎放手的原因。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // P2 的 release() 才會使用。
-pub enum ReleaseReason {
-    /// 語言邊界：前面的按鍵要交給下一個引擎重算。
-    Handoff,
-    /// 使用者取消。
-    Cancelled,
-    /// 語法錯誤，照字面留下。
-    Invalid,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

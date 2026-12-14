@@ -635,7 +635,7 @@ impl LanguageEngine for ZhEngine {
         }
     }
 
-    // `apply()`／`delete()`／`on_idle()` 用 trait 的預設骨架：Unit 不可變、
+    // 選字／刪除／idle 走 Session 既有路徑（trait 骨架已刪，PERF-2）：Unit 不可變、
     // apply 是 delete + insert，但選字與刪除的接線留到 Phase 4（重點 #2）。
     // 候選組裝已在 P4 搬進引擎（詞庫／ctx／zh_lm 由引擎擁有，Session 狀態
     // 經 `ZhAssembly` 借用）；組字畫面的所有權仍由 `Session` 持有。

@@ -78,6 +78,24 @@ pub struct Rules {
 }
 
 impl Rules {
+    /// 把舊版規則值 `0c` 映射到現行值 `hachitype`（五個欄位）。
+    ///
+    /// 只映射舊值，其他值原樣保留，交給 [`Rules::validate`] 判定；讀取舊
+    /// 設定檔時先呼叫這個，避免舊值被判無效而把設定鎖成唯讀。
+    pub fn migrate_legacy_values(&mut self) {
+        for value in [
+            &mut self.candidate_navigation,
+            &mut self.shift_delete,
+            &mut self.up,
+            &mut self.punctuation,
+            &mut self.tab,
+        ] {
+            if value == LEGACY_BUILTIN_ID {
+                *value = BUILTIN_ID.to_string();
+            }
+        }
+    }
+
     /// 驗證規則；全零的規則視為合法。
     pub fn validate(&self) -> Result<(), InputStyleError> {
         if *self == Rules::default() {
@@ -93,10 +111,10 @@ impl Rules {
             (
                 "candidate_navigation",
                 &self.candidate_navigation,
-                &["0c", "horizontal"],
+                &["hachitype", "horizontal"],
             ),
-            ("shift_delete", &self.shift_delete, &["0c", "tone"]),
-            ("up", &self.up, &["0c", "cycle"]),
+            ("shift_delete", &self.shift_delete, &["hachitype", "tone"]),
+            ("up", &self.up, &["hachitype", "cycle"]),
             (
                 "candidate_tab",
                 &self.candidate_tab,
@@ -105,14 +123,14 @@ impl Rules {
             (
                 "punctuation",
                 &self.punctuation,
-                &["0c", "microsoft", "standard", "chewing"],
+                &["hachitype", "microsoft", "standard", "chewing"],
             ),
             (
                 "shift_space",
                 &self.shift_space,
                 &["disabled", "fullwidth", "space", "single"],
             ),
-            ("tab", &self.tab, &["0c", "cycle", "segment"]),
+            ("tab", &self.tab, &["hachitype", "cycle", "segment"]),
             (
                 "candidate_space",
                 &self.candidate_space,
@@ -228,14 +246,14 @@ pub fn get_for_platform(id: &str, goos: &str) -> Option<Preset> {
     }
     let rules = Rules {
         version: VERSION,
-        candidate_navigation: "0c".to_string(),
-        shift_delete: "0c".to_string(),
-        up: "0c".to_string(),
+        candidate_navigation: "hachitype".to_string(),
+        shift_delete: "hachitype".to_string(),
+        up: "hachitype".to_string(),
         candidate_tab: "length".to_string(),
         candidate_page_size: 10,
-        punctuation: "0c".to_string(),
+        punctuation: "hachitype".to_string(),
         shift_space: "disabled".to_string(),
-        tab: "0c".to_string(),
+        tab: "hachitype".to_string(),
         candidate_space: "page".to_string(),
         shift_letter: "inline".to_string(),
     };
@@ -342,6 +360,28 @@ mod tests {
             assert!(rules.validate().is_err(), "不合法規則被接受：{rules:?}");
         }
         assert!((Rules::default()).validate().is_ok(), "全零規則沿用舊行為");
+    }
+
+    #[test]
+    fn test_legacy_rule_values_migrate_to_hachitype() {
+        let mut rules = get(BUILTIN_ID).expect("內建預設存在").rules;
+        rules.candidate_navigation = "0c".to_string();
+        rules.shift_delete = "0c".to_string();
+        rules.up = "0c".to_string();
+        rules.punctuation = "0c".to_string();
+        rules.tab = "0c".to_string();
+        assert!(rules.validate().is_err(), "舊值本身不再是現行合法值");
+        rules.migrate_legacy_values();
+        assert_eq!(rules.candidate_navigation, "hachitype");
+        assert_eq!(rules.shift_delete, "hachitype");
+        assert_eq!(rules.up, "hachitype");
+        assert_eq!(rules.punctuation, "hachitype");
+        assert_eq!(rules.tab, "hachitype");
+        rules.validate().expect("映射後應合法");
+        // 非舊值不被改動。
+        rules.punctuation = "microsoft".to_string();
+        rules.migrate_legacy_values();
+        assert_eq!(rules.punctuation, "microsoft");
     }
 
     #[test]

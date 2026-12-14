@@ -60,8 +60,9 @@ pub struct GoldenOptions {
 
 /// 注音 golden 的 43 個案例。
 ///
-/// 直接從 `cases.json` 載入，逐題跑按鍵序列，最後比對 `expected/*.jsonl`
-/// 的所有 commit 串接結果。任何一題失敗都不影響其他題。
+/// 直接從 `cases.json` 載入，逐題跑按鍵序列，比對 `expected/*.jsonl`
+/// 的 commit 串接與候選相對順序（見 `compare_golden_steps` 為什麼不逐步
+/// 全比 preedit／cursor）。任何一題失敗都不影響其他題。
 ///
 /// 預設用 golden 自帶的 TSV 詞庫（沒有 bigram），因此基準分數不變；
 /// `data` 改用二進位資料包（同層有 `<資料包>-bigram/lm.bin` 時一併接上），
@@ -147,22 +148,34 @@ pub fn zh_golden(options: GoldenOptions, out: &mut dyn Write) -> Result<(), CliE
                 .join("expected")
                 .join(format!("{}.jsonl", case.name)),
         );
-        let (actual, supported) = match outcome {
-            Ok(commits) => (commits.concat(), true),
+        let expected_steps = read_expected_steps(
+            &golden_dir
+                .join("expected")
+                .join(format!("{}.jsonl", case.name)),
+        );
+        let (actual, supported, step_mismatch) = match outcome {
+            Ok(drive) => {
+                let mismatch = compare_golden_steps(&drive.steps, &expected_steps);
+                (drive.commits.concat(), true, mismatch)
+            }
             Err(message) => {
                 failures.push((
                     case.name.clone(),
                     expected.clone(),
                     format!("未支援：{message}"),
                 ));
-                (String::new(), false)
+                (String::new(), false, None)
             }
         };
-        let exact = supported && actual == expected;
+        let exact = supported && actual == expected && step_mismatch.is_none();
         if exact {
             passed += 1;
         } else if supported {
-            failures.push((case.name.clone(), expected.clone(), actual.clone()));
+            let detail = match &step_mismatch {
+                Some(message) => format!("{actual}（步驟比對失敗：{message}）"),
+                None => actual.clone(),
+            };
+            failures.push((case.name.clone(), expected.clone(), detail));
         }
         durations.push(duration_ms);
         items.push(CaseResult {
@@ -238,7 +251,7 @@ pub fn zh_golden(options: GoldenOptions, out: &mut dyn Write) -> Result<(), CliE
     gate.map_or(Ok(()), |message| Err(CliError::eval(message)))
 }
 
-/// golden 驗收門檻：案例數必須是 45，且每一題都要通過。
+/// golden 驗收門檻：案例數必須是 43，且每一題都要通過。
 fn golden_gate(passed: usize, n: usize) -> Option<String> {
     const EXPECTED_CASES: usize = 43;
     if n != EXPECTED_CASES {
@@ -1107,18 +1120,45 @@ fn file_sha256(path: &Path) -> String {
     ht_eval::sha256_hex(&raw)
 }
 
-/// 跑一個 golden 案例，回傳依序的 commit 字串。
-fn drive_case(session: &mut Session, actions: &[GoldenAction]) -> Result<Vec<String>, String> {
+/// 一個 golden 步驟結束時的候選清單（顯示順序）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GoldenStep {
+    candidates: Vec<String>,
+}
+
+fn capture_step(session: &Session) -> GoldenStep {
+    GoldenStep {
+        candidates: session
+            .snapshot()
+            .candidates
+            .iter()
+            .map(|candidate| candidate.surface.clone())
+            .collect(),
+    }
+}
+
+/// 跑完一個 golden 案例的結果：commit 串接與每一步的畫面狀態。
+struct DriveOutcome {
+    commits: Vec<String>,
+    steps: Vec<GoldenStep>,
+}
+
+/// 跑一個 golden 案例，回傳依序的 commit 與每一步狀態。步驟切分與
+/// expected JSONL 相同：`syllables` 每個音節一步，其餘 action 一步。
+fn drive_case(session: &mut Session, actions: &[GoldenAction]) -> Result<DriveOutcome, String> {
     let mut commits = Vec::new();
+    let mut steps = Vec::new();
     for action in actions {
         if !action.syllables.is_empty() {
-            type_syllables(session, &action.syllables)?;
+            type_syllables(session, &action.syllables, &mut steps)?;
         } else if !action.bare.is_empty() {
             type_bare(session, &action.bare)?;
+            steps.push(capture_step(session));
         } else if !action.keys.is_empty() {
             for ch in action.keys.chars() {
                 session.press(Key::char(ch, false));
             }
+            steps.push(capture_step(session));
         } else if !action.key.is_empty() {
             if let Some(key) = named_key(&action.key)? {
                 session.press(key);
@@ -1129,14 +1169,20 @@ fn drive_case(session: &mut Session, actions: &[GoldenAction]) -> Result<Vec<Str
                     }
                 }
             }
+            steps.push(capture_step(session));
         } else if let Some(request) = &action.request {
             apply_request(session, request)?;
+            steps.push(capture_step(session));
         }
     }
-    Ok(commits)
+    Ok(DriveOutcome { commits, steps })
 }
 
-fn type_syllables(session: &mut Session, reading: &str) -> Result<(), String> {
+fn type_syllables(
+    session: &mut Session,
+    reading: &str,
+    steps: &mut Vec<GoldenStep>,
+) -> Result<(), String> {
     let keyboard = Keyboard::standard();
     for syllable in ht_core::zh::syllable::parse_reading(reading) {
         let keys = keyboard
@@ -1145,6 +1191,7 @@ fn type_syllables(session: &mut Session, reading: &str) -> Result<(), String> {
         for ch in keys.chars() {
             session.press(Key::char(ch, false));
         }
+        steps.push(capture_step(session));
     }
     Ok(())
 }
@@ -1293,6 +1340,102 @@ fn read_expected(path: &Path) -> String {
     out
 }
 
+/// expected JSONL 的一步：候選順序（`None` 表示這一步沒記錄候選窗）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExpectedStep {
+    candidates: Option<Vec<String>>,
+}
+
+/// 讀 `expected/*.jsonl` 的每一步候選順序（略過 `#` 註解行）。
+fn read_expected_steps(path: &Path) -> Vec<ExpectedStep> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut steps = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let candidates = value.get("candidates").map(|candidates| {
+            candidates
+                .get("items")
+                .and_then(|items| items.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.get("text").and_then(|text| text.as_str()))
+                        .map(str::to_string)
+                        .collect::<Vec<String>>()
+                })
+                .unwrap_or_default()
+        });
+        steps.push(ExpectedStep { candidates });
+    }
+    steps
+}
+
+/// 比對候選相對順序；回傳第一個不一致的說明。
+///
+/// expected JSONL 是前身錄下的協定快照，preedit／cursor／候選集合已有
+/// 已知漂移，不適合逐步全比：候選模式的 cursor 現在停在片段起點
+/// （expected 記片段結尾）、`tone-refused-bell` 的 preedit 含聲調、
+/// `shift-punct` 的 preedit 是實際送出的 `<`；候選集合現在混入 Mixed
+/// 的英文／日文解讀（例如 `ru`、`る`），且預設 `max_candidates` 比
+/// expected 的一頁 10 項少。這些是現行刻意行為，不是退步。
+/// 因此這裡鎖「相對順序」：expected 候選中實際出現的那些，在實際候選
+/// 裡的先後必須與 expected 相同，且至少要出現一個。步數對齊時逐步比；
+/// 步數不對齊的少數案例（前身錄製折疊連續 Down 等）驗 expected 的每一
+/// 組候選順序都在實際驅動的某一步成立。精確的現行候選清單另外由
+/// `zh_golden_candidate_order_is_locked` 測試鎖住。commit 串接仍全比。
+/// `revision`／`mode`／`handled` 是前身協定欄位，不比。
+fn compare_golden_steps(actual: &[GoldenStep], expected: &[ExpectedStep]) -> Option<String> {
+    fn order_ok(got: &[String], want: &[String]) -> bool {
+        let present: Vec<&String> = want.iter().filter(|item| got.contains(item)).collect();
+        if present.is_empty() {
+            return false;
+        }
+        let positions: Vec<usize> = present
+            .iter()
+            .map(|item| got.iter().position(|candidate| candidate == *item).unwrap())
+            .collect();
+        positions.windows(2).all(|pair| pair[0] < pair[1])
+    }
+    if actual.len() == expected.len() {
+        for (index, (got, want)) in actual.iter().zip(expected).enumerate() {
+            if let Some(want_candidates) = &want.candidates {
+                if !order_ok(&got.candidates, want_candidates) {
+                    return Some(format!(
+                        "第 {} 步候選相對順序應為 {want_candidates:?} 的子序列，實際 {:?}",
+                        index + 1,
+                        got.candidates
+                    ));
+                }
+            }
+        }
+        return None;
+    }
+    for (index, want) in expected.iter().enumerate() {
+        if let Some(want_candidates) = &want.candidates {
+            if !actual
+                .iter()
+                .any(|got| order_ok(&got.candidates, want_candidates))
+            {
+                return Some(format!(
+                    "expected 第 {} 步的候選相對順序 {want_candidates:?} 沒有在實際驅動中成立（步數 {} 對 {}）",
+                    index + 1,
+                    actual.len(),
+                    expected.len()
+                ));
+            }
+        }
+    }
+    None
+}
+
 fn case_reading(actions: &[GoldenAction]) -> String {
     for action in actions {
         if !action.syllables.is_empty() {
@@ -1427,6 +1570,62 @@ mod tests {
         assert!(short.contains("42/43"), "{short}");
         let wrong_count = golden_gate(42, 42).expect("案例數不是 43 要失敗");
         assert!(wrong_count.contains("43"), "{wrong_count}");
+    }
+
+    /// 鎖住現行注音候選相對順序與第一名；expected JSONL 的歷史候選頁
+    /// 只驗相對順序，現行值在這裡再鎖一次。
+    #[test]
+    fn zh_golden_candidate_order_is_locked() {
+        let dir = data::golden_testdata_dir(None).expect("golden 目錄");
+        let golden_dir = dir.join("golden/zh");
+        let suite = load_golden_zh(&golden_dir).expect("載入 zh golden");
+        let resources =
+            data::load_zh_resources(&golden_dir.join("data")).expect("載入 golden 詞庫");
+        data::disable_select_model();
+        let drive_named = |name: &str| -> Vec<Vec<String>> {
+            let case = suite
+                .cases()
+                .iter()
+                .find(|case| case.name == name)
+                .unwrap_or_else(|| panic!("找不到案例 {name}"));
+            let mut config = data::zh_session_config(Mode::Mixed, &resources);
+            apply_options(&mut config, &case.options, false, None);
+            apply_seed(&mut config, case.seed.as_ref());
+            let mut session = Session::new(config);
+            session.set_output_simplified(case.options.simplified);
+            let outcome = drive_case(&mut session, &case.actions).expect("驅動案例");
+            outcome
+                .steps
+                .into_iter()
+                .map(|step| step.candidates)
+                .filter(|candidates| !candidates.is_empty())
+                .collect()
+        };
+        // 選字模型是全域狀態、與其他測試並行時清單長度可能不同；鎖的是
+        // 注音候選的相對順序與第一名，不鎖 Mixed 混入項的精確位置。
+        let assert_order = |name: &str, want: &[&str]| {
+            let got = &drive_named(name)[0];
+            assert_eq!(
+                got.first().map(String::as_str),
+                want.first().copied(),
+                "{name} 第一名：{got:?}"
+            );
+            let positions: Vec<usize> = want
+                .iter()
+                .map(|item| {
+                    got.iter()
+                        .position(|candidate| candidate == item)
+                        .unwrap_or_else(|| panic!("{name} 候選應含 {item}：{got:?}"))
+                })
+                .collect();
+            assert!(
+                positions.windows(2).all(|pair| pair[0] < pair[1]),
+                "{name} 候選相對順序應為 {want:?}：{got:?}"
+            );
+        };
+        assert_order("candidates-first-tone", &["機", "基", "積", "雞"]);
+        assert_order("fuzzy-select", &["宗", "中", "ㄗㄨㄥ"]);
+        assert_order("learning-select-preference", &["景", "井", "警", "ㄐㄧㄥˇ"]);
     }
 
     #[test]

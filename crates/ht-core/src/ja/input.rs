@@ -8,7 +8,7 @@
 //! 前身的規則；直接かな輸入另外支援濁點、半濁點與小書きかな。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::key::{Key, KeyCode};
 use crate::reading::Unit;
@@ -336,6 +336,15 @@ pub fn default_romaji_table() -> &'static Table {
     })
 }
 
+/// 內建對照表的共享 handle；與 [`default_romaji_table`] 同一份內容，
+/// clone 只加引用計數（PERF-4⑤）。
+pub fn default_romaji_table_shared() -> Arc<Table> {
+    static TABLE: OnceLock<Arc<Table>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| Arc::new(default_romaji_table().clone()))
+        .clone()
+}
+
 /// 羅馬字組字狀態機。
 ///
 /// 未完成的按鍵保留在 pending，例如 `k`；下一個按鍵完成かな後才放進
@@ -345,7 +354,9 @@ pub fn default_romaji_table() -> &'static Table {
 /// [`flush`]: RomajiInput::flush
 #[derive(Debug, Clone)]
 pub struct RomajiInput {
-    table: Table,
+    /// 共享對照表（PERF-4⑤）：預設表是 `&'static` 單例，舊版每建一個
+    /// `RomajiInput` 就深複製整張 HashMap；改 `Arc` 後 clone 是 O(1)。
+    table: Arc<Table>,
     units: Vec<Unit>,
     /// 每個已完成單位對應的原始按鍵（羅馬字）。
     ///
@@ -361,11 +372,16 @@ pub struct RomajiInput {
 impl RomajiInput {
     /// 建立使用內建對照表的羅馬字組字器。
     pub fn new() -> Self {
-        Self::with_table(default_romaji_table().clone())
+        Self::with_shared_table(default_romaji_table_shared())
     }
 
     /// 建立使用自訂對照表的羅馬字組字器。
     pub fn with_table(table: Table) -> Self {
+        Self::with_shared_table(Arc::new(table))
+    }
+
+    /// 建立使用共享對照表的羅馬字組字器。
+    pub fn with_shared_table(table: Arc<Table>) -> Self {
         Self {
             table,
             units: Vec::new(),
@@ -1396,6 +1412,14 @@ mod tests {
         assert_eq!(input.cursor(), 2);
         assert_eq!(input.segments().len(), 2);
         assert!(input.segments()[1].pending);
+    }
+
+    #[test]
+    fn default_romaji_table_is_arc_shared() {
+        // PERF-4⑤：兩個 RomajiInput 共用同一張表（指標相同），clone O(1)。
+        let a = RomajiInput::new();
+        let b = RomajiInput::new();
+        assert!(Arc::ptr_eq(&a.table, &b.table));
     }
 
     #[test]

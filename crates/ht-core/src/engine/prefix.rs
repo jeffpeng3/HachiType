@@ -410,7 +410,7 @@ impl LanguageEngine for PrefixEngine {
         })
     }
 
-    // `candidates()`／`apply()` 用 trait 的 Phase 3a 骨架預設：標點變體仍由
+    // `candidates()` 是契約／測試面：標點變體仍由
     // `Session::open_prefix_variants()` 產生，選字尚未接引擎。
 
     fn commit_unit(&self) -> CommitUnit {

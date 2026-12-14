@@ -1227,4 +1227,48 @@ mod tests {
         assert_eq!(fingerprint_after(0, &seg), fingerprint_after(0, &seg));
         assert_ne!(fingerprint_after(0, &seg), fingerprint_after(1, &seg));
     }
+
+    #[test]
+    fn sentinel_and_three_path_ordering_measure() {
+        // ST-6 量測：BOS 連接成本 0，UNKNOWN 之後照常收 fallback；
+        // 兩者 sentinel 分開後「未知＋詞」不再免連接成本。
+        use crate::score::Scorer;
+        let mut ctx = plain_ctx();
+        ctx.connection = crate::score::ConnectionMatrix::with_fallback(700);
+        assert_eq!(
+            ctx.arc_cost(None, BOS, 100, 1, "甲", CandidateSource::Lexicon),
+            100
+        );
+        assert_eq!(
+            ctx.arc_cost(
+                Some("?"),
+                crate::lattice::UNKNOWN_POS,
+                100,
+                1,
+                "甲",
+                CandidateSource::Lexicon
+            ),
+            800,
+            "未知邊之後要收連接成本"
+        );
+        // ST-7 量測：三路徑排序意圖不同，不擅自統一——
+        // candidates() 只看邊成本；candidates_in_context() 看含左右文的
+        // 總成本；decode() 看整條路徑。構造左文連接成本讓兩者排序相反。
+        let mut lex = InMemoryLexicon::new();
+        lex.push(LexEntry::new("甲", "ㄐㄧㄚˇ", 0, 1));
+        lex.push(LexEntry::new("乙", "ㄐㄧㄚˇ", 100, 2));
+        lex.push(LexEntry::new("丙", "ㄅㄧㄥˇ", 0, 3));
+        let mut ctx = plain_ctx();
+        ctx.unknown_cost = 10_000;
+        ctx.connection = crate::score::ConnectionMatrix::with_fallback(0);
+        ctx.connection.set(1, 3, 5000);
+        ctx.connection.set(2, 3, 0);
+        let d = Decoder::new(&lex, &ctx);
+        let lat = build(&["ㄐㄧㄚˇ", "ㄅㄧㄥˇ"], &lex, &ctx);
+        let plain = d.candidates(&lat, 0, 1, None);
+        assert_eq!(plain[0].surface, "甲", "邊成本路徑：甲便宜");
+        let in_ctx = d.candidates_in_context(&lat, 0, 1, &Locks::new(), None);
+        assert_eq!(in_ctx[0].surface, "乙", "含右文連接成本：乙勝");
+        assert_eq!(text(&d.decode(&lat, &Locks::new(), false)), "乙丙");
+    }
 }
