@@ -184,11 +184,11 @@ mod tests {
 
     #[test]
     fn test_marker_sits_beside_settings() {
-        let path = Path::new("/data/0c/settings.json");
+        let path = Path::new("/data/hachitype/settings.json");
         assert_eq!(
             both_shift_marker(path),
-            PathBuf::from("/data/0c/update/toggle-key-both")
+            PathBuf::from("/data/hachitype/update/toggle-key-both")
         );
-        assert_eq!(settings_file(Path::new("/data/0c")), path);
+        assert_eq!(settings_file(Path::new("/data/hachitype")), path);
     }
 }

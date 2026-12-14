@@ -123,12 +123,15 @@ fn default_data_root() -> Result<PathBuf, String> {
     }
     if let Some(value) = std::env::var_os("XDG_DATA_HOME") {
         if !value.is_empty() {
-            return Ok(PathBuf::from(value).join("0c"));
+            return Ok(PathBuf::from(value).join("hachitype"));
         }
     }
     if let Some(home) = std::env::var_os("HOME") {
         if !home.is_empty() {
-            return Ok(PathBuf::from(home).join(".local").join("share").join("0c"));
+            return Ok(PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("hachitype"));
         }
     }
     Err("找不到資料根目錄；請用 --data 指定，或設定 HT_DATA".to_string())
@@ -157,14 +160,14 @@ fn default_settings_path(data_root: &Path) -> Result<PathBuf, String> {
 fn usage() -> &'static str {
     "用法：ht-settings-ui [--data <資料根目錄>] [--settings <設定檔>]\n\
      \n\
-     \x20 --data <dir>       資料根目錄；預設讀 HT_DATA，再退回 XDG 資料目錄的 0c\n\
+     \x20 --data <dir>       資料根目錄；預設讀 HT_DATA，再退回 XDG 資料目錄的 hachitype\n\
      \x20 --settings <path>  直接指定 settings.json\n\
      \x20 -h, --help         顯示這份說明"
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_args;
+    use super::{default_data_root, parse_args};
     use std::path::PathBuf;
 
     fn args<'a>(values: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
@@ -198,6 +201,51 @@ mod tests {
             fallback
         };
         assert_eq!(options.settings_path, expected);
+    }
+
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: Option<&str>) -> Self {
+            let previous = std::env::var_os(key);
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn test_default_data_root_is_local_share_hachitype() {
+        {
+            let _xdg = EnvGuard::set("XDG_DATA_HOME", Some("/tmp/ht-xdg-root"));
+            assert_eq!(
+                default_data_root().expect("XDG 資料目錄"),
+                PathBuf::from("/tmp/ht-xdg-root/hachitype")
+            );
+        }
+        {
+            let _xdg = EnvGuard::set("XDG_DATA_HOME", None);
+            let _home = EnvGuard::set("HOME", Some("/tmp/ht-home"));
+            assert_eq!(
+                default_data_root().expect("HOME 資料目錄"),
+                PathBuf::from("/tmp/ht-home/.local/share/hachitype")
+            );
+        }
     }
 
     #[test]

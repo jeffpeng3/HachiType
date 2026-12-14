@@ -1067,33 +1067,52 @@ fn test_retired_keyboard_layout_is_rejected() {
 }
 
 #[test]
-fn test_linux_settings_fallback_then_save_to_new_path() {
-    let dir = tmpdir("linux-fallback");
+fn test_linux_settings_path_is_data_root() {
+    let dir = tmpdir("linux-root");
     let share = dir.join(".local/share");
-    let path = share.join("0c/settings.json");
-    let old = share.join("zuin/settings.json");
-    let user = share.join("zuin/user.json");
-    assert_eq!(crate::settings_path_for_store(&user), path);
 
-    let body = r#"{"schema":1,"selection":"statistical","punctuation":true,"future":{"x":1},"candidate_layout":"future-layout"}"#;
+    // reset：設定檔一律在資料根目錄；舊的 zuin／0c 目錄不再特別處理，也不遷移。
+    for name in ["hachitype", "0c", "zuin"] {
+        let root = share.join(name);
+        assert_eq!(
+            crate::settings_path(&root),
+            root.join("settings.json"),
+            "{name}"
+        );
+        assert_eq!(
+            crate::settings_path_for_store(&root.join("user.json")),
+            root.join("settings.json"),
+            "{name}"
+        );
+    }
+
+    let root = share.join("hachitype");
+    let old = share.join("0c/settings.json");
+    let body = r#"{"selection":"statistical","punctuation":true}"#;
     write_settings(&old, body);
+    let report = read(&root.join("settings.json"), "linux");
+    assert_eq!(report.state, FileState::Missing, "舊目錄不得被讀取");
+    assert_eq!(report.path, root.join("settings.json"));
+    assert_ne!(report.settings.selection, crate::STATISTICAL);
+    assert_eq!(read_text(&old), body, "舊檔不得被改寫");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_linux_settings_standard_dir_save_and_permissions() {
+    let dir = tmpdir("linux-standard");
+    let share = dir.join(".local/share/hachitype");
+    let path = share.join("settings.json");
     let report = read(&path, "linux");
     assert!(report.error.is_none(), "{:?}", report.error);
-    assert_eq!(report.state, FileState::Ok);
-    assert_eq!(report.path, old);
-    assert_eq!(report.settings.selection, crate::STATISTICAL);
-    assert!(report.settings.punctuation);
-    assert!(!share.join("0c").exists(), "讀取不得建立新目錄");
+    assert_eq!(report.state, FileState::Missing);
+    assert_eq!(report.path, path);
 
     let mut settings = report.settings;
     settings
         .set("document-context", "off", "linux")
         .expect("設定");
     save(&path, &settings).expect("存檔");
-    assert_eq!(read_text(&old), body, "舊檔不得被改寫");
-    let text = read_text(&path);
-    assert!(!text.contains("future-layout"), "退休鍵不寫回：{text}");
-    assert!(text.contains("\"x\": 1"), "{text}");
 
     #[cfg(unix)]
     {
@@ -1107,15 +1126,10 @@ fn test_linux_settings_fallback_then_save_to_new_path() {
         assert_eq!(mode & 0o777, 0o700, "目錄權限");
     }
 
-    write_settings(
-        &old,
-        r#"{"selection":"neural","document_context":true,"punctuation":false}"#,
-    );
     let report = read(&path, "linux");
-    assert_eq!(report.path, path, "新檔要優先");
-    assert_eq!(report.settings.selection, crate::STATISTICAL);
+    assert_eq!(report.path, path);
+    assert_eq!(report.state, FileState::Ok);
     assert!(!report.settings.document_context);
-    assert!(report.settings.punctuation);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1131,7 +1145,11 @@ fn test_linux_settings_fresh_install_and_custom_paths() {
     save(&path, &report.settings).expect("存檔");
     assert_eq!(read(&path, "linux").state, FileState::Ok);
 
-    for custom in [dir.join("a"), dir.join("b/zuin"), dir.join("c/share/zuin")] {
+    for custom in [
+        dir.join("a"),
+        dir.join("b/hachitype"),
+        dir.join("c/share/hachitype"),
+    ] {
         let want = custom.join("settings.json");
         assert_eq!(
             crate::settings_path_for_store(&custom.join("user.json")),
@@ -1139,22 +1157,20 @@ fn test_linux_settings_fresh_install_and_custom_paths() {
         );
     }
     let custom = path.with_file_name("custom.json");
-    write_settings(&dir.join("zuin/custom.json"), "{}");
+    write_settings(&dir.join("hachitype/custom.json"), "{}");
     let report = read(&custom, "linux");
-    assert_eq!(report.state, FileState::Missing, "自訂檔名不得退回舊路徑");
+    assert_eq!(report.state, FileState::Missing, "自訂檔名不讀旁邊的檔案");
     assert_eq!(report.path, custom);
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn test_linux_settings_existing_new_file_never_falls_back() {
-    let dir = tmpdir("linux-existing");
-    let share = dir.join(".local/share");
-    let path = share.join("0c/settings.json");
-    let old = share.join("zuin/settings.json");
+fn test_linux_settings_standard_dir_file_states() {
+    let dir = tmpdir("linux-states");
+    let share = dir.join(".local/share/hachitype");
+    let path = share.join("settings.json");
     for kind in ["corrupt", "unreadable", "newer", "valid"] {
         let _ = fs::remove_dir_all(&share);
-        write_settings(&old, r#"{"selection":"statistical","punctuation":true}"#);
         let mut expected = FileState::Ok;
         match kind {
             "unreadable" => {
@@ -1181,55 +1197,22 @@ fn test_linux_settings_existing_new_file_never_falls_back() {
 }
 
 #[test]
-fn test_linux_settings_legacy_errors_and_write_failures_preserve_files() {
-    let dir = tmpdir("linux-legacy-errors");
+fn test_linux_settings_write_failure_creates_nothing() {
+    let dir = tmpdir("linux-write-failure");
     let share = dir.join(".local/share");
-    let path = share.join("0c/settings.json");
-    let old = share.join("zuin/settings.json");
-    for kind in ["corrupt", "unreadable", "newer", "write-failure"] {
-        let _ = fs::remove_dir_all(&share);
-        let mut body = r#"{"selection":"statistical","punctuation":true}"#.to_string();
-        match kind {
-            "unreadable" => fs::create_dir_all(&old).expect("建立目錄"),
-            "corrupt" => {
-                body = "{broken".to_string();
-                write_settings(&old, &body);
-            }
-            "newer" => {
-                body = r#"{"schema":9,"selection":"statistical"}"#.to_string();
-                write_settings(&old, &body);
-            }
-            _ => write_settings(&old, &body),
-        }
-        let report = read(&path, "linux");
-        assert_eq!(report.path, old, "{kind}：要回報舊檔來源");
-        match kind {
-            "corrupt" => {
-                assert!(matches!(report.error, Some(SettingsError::Corrupt { .. })));
-                assert_eq!(report.state, FileState::Corrupt);
-            }
-            "unreadable" => {
-                assert!(report.error.is_some());
-                assert_eq!(report.state, FileState::Unreadable);
-            }
-            "newer" => {
-                assert!(report.error.is_none());
-                assert!(report.read_only);
-                assert!(matches!(
-                    save(&path, &report.settings),
-                    Err(SettingsError::ReadOnly)
-                ));
-            }
-            _ => {
-                assert!(report.error.is_none());
-                write_settings(path.parent().expect("資料根目錄"), "blocks mkdir");
-                assert!(save(&path, &report.settings).is_err(), "目的被擋住時要失敗");
-            }
-        }
-        if kind != "unreadable" {
-            assert_eq!(read_text(&old), body, "{kind}：舊檔不得被改寫");
-        }
-    }
+    let root = share.join("hachitype");
+    fs::create_dir_all(&share).expect("建立目錄");
+    // 資料根目錄的位置被檔案佔住：讀不到設定檔，存檔也建不了目錄。
+    write_settings(&root, "blocks mkdir");
+    let path = root.join("settings.json");
+    let report = read(&path, "linux");
+    assert_eq!(report.state, FileState::Unreadable);
+    assert!(
+        save(&path, &Settings::default()).is_err(),
+        "目的被擋住時要失敗"
+    );
+    assert_eq!(read_text(&root), "blocks mkdir", "佔位檔不得被改寫");
+    assert!(!path.exists(), "失敗不得留下設定檔");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1239,29 +1222,19 @@ fn test_linux_settings_dangling_symlink_is_unreadable() {
     use std::os::unix::fs::symlink;
 
     let dir = tmpdir("linux-symlink");
-    let share = dir.join(".local/share");
-    let path = share.join("0c/settings.json");
-    let old = share.join("zuin/settings.json");
-    for broken_new in [true, false] {
-        let _ = fs::remove_dir_all(&share);
-        let broken = if broken_new {
-            write_settings(&old, r#"{"selection":"statistical","punctuation":true}"#);
-            path.clone()
-        } else {
-            old.clone()
-        };
-        fs::create_dir_all(broken.parent().expect("目錄")).expect("建立目錄");
-        symlink("missing-settings.json", &broken).expect("建立符號連結");
-        let report = read(&path, "linux");
-        assert!(report.error.is_some(), "目標遺失的符號連結要回報讀不到");
-        assert_eq!(report.state, FileState::Unreadable);
-        assert_eq!(report.path, broken);
-        assert_eq!(report.settings, Settings::default());
-        assert_eq!(
-            fs::read_link(&broken).expect("連結仍在").to_string_lossy(),
-            "missing-settings.json"
-        );
-    }
+    let share = dir.join(".local/share/hachitype");
+    let path = share.join("settings.json");
+    fs::create_dir_all(&share).expect("建立目錄");
+    symlink("missing-settings.json", &path).expect("建立符號連結");
+    let report = read(&path, "linux");
+    assert!(report.error.is_some(), "目標遺失的符號連結要回報讀不到");
+    assert_eq!(report.state, FileState::Unreadable);
+    assert_eq!(report.path, path);
+    assert_eq!(report.settings, Settings::default());
+    assert_eq!(
+        fs::read_link(&path).expect("連結仍在").to_string_lossy(),
+        "missing-settings.json"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
