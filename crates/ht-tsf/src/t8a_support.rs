@@ -6,19 +6,25 @@ use super::*;
 use std::collections::VecDeque;
 
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, S_OK};
-use windows::Win32::System::Com::IDataObject;
+use windows::Win32::System::Com::{CoTaskMemAlloc, IDataObject};
 use windows::Win32::UI::TextServices::{
-    IEnumITfCompositionView, IEnumTfContextViews, IEnumTfProperties, ITfCompositionSink_Impl,
-    ITfCompositionView, ITfComposition_Impl, ITfContextComposition, ITfContextComposition_Impl,
-    ITfContextView, ITfContextView_Impl, ITfContext_Impl, ITfDocumentMgr, ITfEditSession,
-    ITfInsertAtSelection, ITfInsertAtSelection_Impl, ITfProperty, ITfRange, ITfRangeBackup,
-    ITfRange_Impl, ITfReadOnlyProperty, TfAnchor, TfGravity, TfShiftDir,
-    INSERT_TEXT_AT_SELECTION_FLAGS, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_SYNC,
-    TF_E_SYNCHRONOUS, TF_HALTCOND, TF_SELECTION, TF_S_ASYNC, TS_E_NOLAYOUT, TS_STATUS,
+    IEnumITfCompositionView, IEnumTfContextViews, IEnumTfProperties, IEnumTfRanges,
+    ITfCompositionSink_Impl, ITfCompositionView, ITfComposition_Impl, ITfContextComposition,
+    ITfContextComposition_Impl, ITfContextView, ITfContextView_Impl, ITfContext_Impl,
+    ITfDocumentMgr, ITfEditSession, ITfInputScope, ITfInputScope_Impl, ITfInsertAtSelection,
+    ITfInsertAtSelection_Impl, ITfProperty, ITfRange, ITfRangeBackup, ITfRange_Impl,
+    ITfReadOnlyProperty, ITfReadOnlyProperty_Impl, InputScope, TfAnchor, TfGravity, TfShiftDir,
+    GUID_PROP_INPUTSCOPE, INSERT_TEXT_AT_SELECTION_FLAGS, IS_DEFAULT, TF_ANCHOR_START,
+    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_E_SYNCHRONOUS,
+    TF_HALTCOND, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC, TS_E_NOLAYOUT, TS_STATUS,
 };
-use windows_core::{AsImpl, IUnknown, Ref, BOOL, GUID, HRESULT, PCWSTR, PWSTR};
+use windows_core::{AsImpl, IUnknown, OutRef, Ref, BOOL, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
 
-/// 宿主怎麼處理同步（TF_ES_SYNC）的 edit session。
+/// 宿主怎麼處理 edit session。
+///
+/// 唯讀的 edit session（欄位政策 probe、版面重查）一律照這個模式處理：假宿主沒有事件
+/// 迴圈，按鍵 callback 需要當下的欄位判定，不能把 probe 排進佇列。只有讀寫的
+/// （提交 fallback、候選點選）才在 TF_ES_SYNC 以外排隊。
 #[derive(Clone, Copy)]
 pub(crate) enum Sync {
     /// 照常執行，回傳 DoEditSession 的結果。
@@ -320,7 +326,11 @@ impl ITfContext_Impl for FakeContext_Impl {
         flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     ) -> windows_core::Result<HRESULT> {
         let session = session.ok()?.clone();
-        if flags.0 & TF_ES_SYNC.0 == 0 {
+        // 唯讀的 edit session（欄位政策 probe、版面重查）即使宿主允許非同步，也直接依
+        // `sync` 模式執行：假宿主沒有事件迴圈可以稍後跑，而欄位政策要在按鍵 callback
+        // 內拿到當下的判定。讀寫的（提交 fallback、候選點選）照舊排隊。
+        let read_only = flags.0 & TF_ES_READWRITE.0 == TF_ES_READ.0;
+        if flags.0 & TF_ES_SYNC.0 == 0 && !read_only {
             self.doc.queued.borrow_mut().push_back(session);
             return Ok(TF_S_ASYNC);
         }
@@ -343,12 +353,26 @@ impl ITfContext_Impl for FakeContext_Impl {
         &self,
         _: u32,
         _: u32,
-        _: u32,
-        _: *mut TF_SELECTION,
-        _: *mut u32,
+        count: u32,
+        selection: *mut TF_SELECTION,
+        fetched: *mut u32,
     ) -> windows_core::Result<()> {
         self.doc.selections.set(self.doc.selections.get() + 1);
-        Err(E_NOTIMPL.into())
+        if count == 0 {
+            return Err(E_NOTIMPL.into());
+        }
+        // 插入點是空範圍；欄位政策的 probe 只需要一個範圍去查 InputScope，
+        // 版面重查也只看這個範圍的位置。
+        let at = self.doc.caret.get();
+        let range = range(&self.doc, span(at, at));
+        unsafe {
+            selection.write(TF_SELECTION {
+                range: std::mem::ManuallyDrop::new(Some(range)),
+                style: TF_SELECTIONSTYLE::default(),
+            });
+            fetched.write(1);
+        }
+        Ok(())
     }
     fn SetSelection(
         &self,
@@ -391,8 +415,13 @@ impl ITfContext_Impl for FakeContext_Impl {
     fn GetProperty(&self, _: *const GUID) -> windows_core::Result<ITfProperty> {
         Err(E_NOTIMPL.into())
     }
-    fn GetAppProperty(&self, _: *const GUID) -> windows_core::Result<ITfReadOnlyProperty> {
-        Err(E_NOTIMPL.into())
+    fn GetAppProperty(&self, guid: *const GUID) -> windows_core::Result<ITfReadOnlyProperty> {
+        // 欄位政策會問 GUID_PROP_INPUTSCOPE。假宿主明確回「一般文字欄位」（IS_DEFAULT），
+        // 不能讓它失敗：讀不到是不確定，fail-closed 會把第一鍵擋下。
+        if unsafe { *guid } != GUID_PROP_INPUTSCOPE {
+            return Err(E_NOTIMPL.into());
+        }
+        Ok(ComObject::new(FakeInputScopeProperty).into_interface())
     }
     fn TrackProperties(
         &self,
@@ -468,6 +497,66 @@ impl ITfContextComposition_Impl for FakeContext_Impl {
         _: Ref<ITfCompositionView>,
         _: Ref<ITfCompositionSink>,
     ) -> windows_core::Result<ITfComposition> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+/// 假宿主的 InputScope 屬性：明確回報「一般可編輯欄位」（[`IS_DEFAULT`]），
+/// 讓欄位政策 probe 得到 [`crate::privacy::Field::Open`]，而不是讀不到就 fail-closed。
+#[implement(ITfReadOnlyProperty)]
+struct FakeInputScopeProperty;
+
+impl ITfReadOnlyProperty_Impl for FakeInputScopeProperty_Impl {
+    fn GetType(&self) -> windows_core::Result<GUID> {
+        Ok(GUID_PROP_INPUTSCOPE)
+    }
+    fn EnumRanges(
+        &self,
+        _: u32,
+        _: OutRef<IEnumTfRanges>,
+        _: Ref<ITfRange>,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetValue(&self, _: u32, _: Ref<ITfRange>) -> windows_core::Result<VARIANT> {
+        let scope: IUnknown = ComObject::new(FakeInputScope).into_interface();
+        Ok(VARIANT::from(scope))
+    }
+    fn GetContext(&self) -> windows_core::Result<ITfContext> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+/// 假宿主的 InputScope 清單：只有 [`IS_DEFAULT`]，不是密碼／PIN，也不是 IS_PRIVATE。
+#[implement(ITfInputScope)]
+struct FakeInputScope;
+
+impl ITfInputScope_Impl for FakeInputScope_Impl {
+    fn GetInputScopes(
+        &self,
+        out: *mut *mut InputScope,
+        count: *mut u32,
+    ) -> windows_core::Result<()> {
+        let scopes = [IS_DEFAULT];
+        unsafe {
+            // 與真正的 TSF 一樣用 CoTaskMem；欄位政策查完會 CoTaskMemFree。
+            let buf = CoTaskMemAlloc(std::mem::size_of_val(&scopes)).cast::<InputScope>();
+            std::ptr::copy_nonoverlapping(scopes.as_ptr(), buf, scopes.len());
+            out.write(buf);
+            count.write(scopes.len() as u32);
+        }
+        Ok(())
+    }
+    fn GetPhrase(&self, _: *mut *mut BSTR, _: *mut u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetRegularExpression(&self) -> windows_core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetSRGS(&self) -> windows_core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetXML(&self) -> windows_core::Result<BSTR> {
         Err(E_NOTIMPL.into())
     }
 }
@@ -814,4 +903,28 @@ pub(crate) fn failing_literal_session() -> Session {
 /// 沒有引擎的 client：模擬「引擎沒有回應」（#66 的 dead engine 案例）。
 pub(crate) fn dead_client() -> Client {
     Client::new()
+}
+
+/// 假宿主必須明確表達「這是普通可編輯欄位」：欄位政策讀得到 InputScope（IS_DEFAULT），
+/// 回 [`crate::privacy::Field::Open`]，不能因為讀不到而 fail-closed 擋下第一鍵。
+/// 讀寫的 async edit session 仍照舊排隊，這條只驗欄位政策走的唯讀 probe。
+#[test]
+fn host_context_reports_an_explicit_open_field() {
+    let _serial = crate::host_test_lock::serial();
+    // 欄位快取是行程全域；新 context 前先清空，避免指標重用命中上一支測試的結果。
+    crate::privacy::invalidate();
+    let (doc, ctx) = host(Sync::Run);
+    let before = doc.selections.get();
+    assert_eq!(
+        crate::privacy::field(Some(&ctx), 1, false),
+        crate::privacy::Field::Open,
+        "假宿主是一般文字欄位"
+    );
+    assert_eq!(
+        crate::privacy::field(Some(&ctx), 1, false),
+        crate::privacy::Field::Open,
+        "第二鍵也一樣，不會降級成 Private"
+    );
+    // 每次 probe 都會拿一次選取範圍去查 InputScope（Open 不快取）。
+    assert_eq!(doc.selections.get() - before, 2, "每次按鍵各查一次選取");
 }
