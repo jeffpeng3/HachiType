@@ -804,10 +804,13 @@ mod tests {
     /// 2026-12-13 Windows 實機 fixture（sanitized，compact）：`schema` 等於
     /// 本版，但 top-level 與風格快照的 `values` 都還有已退休的 `toneless`。
     /// 不得顯示「設定檔來自較新版本，本版只讀不寫」，必須可寫入。
+    ///
+    /// 快照的 id／名稱／`punctuation` 用現行內建值（舊品牌字串不留在程式與
+    /// 測試，這條測的是退休的 `toneless`）。
     #[test]
     fn test_current_schema_with_retired_toneless_is_editable() {
         let fixture = format!(
-            r#"{{"schema":{},"toneless":false,"input_profile":{{"active":"0c","items":[{{"id":"0c","name":"靈犀注音","builtin":true,"source":"0c","version":1,"values":{{"toggle-key":"both","esc-clear":"on","selection-keys":"1234567890","emoji-shortcut":"equals","ctrl-punctuation":"on","toneless":"off"}},"rules":{{"version":1,"punctuation":"0c","shift_space":"disabled","shift_letter":"inline"}}}}]}}}}"#,
+            r#"{{"schema":{},"toneless":false,"input_profile":{{"active":"hachitype","items":[{{"id":"hachitype","name":"HachiType","builtin":true,"source":"hachitype","version":1,"values":{{"toggle-key":"both","esc-clear":"on","selection-keys":"1234567890","emoji-shortcut":"equals","ctrl-punctuation":"on","toneless":"off"}},"rules":{{"version":1,"punctuation":"hachitype","shift_space":"disabled","shift_letter":"inline"}}}}]}}}}"#,
             ht_settings::SCHEMA_VERSION
         );
         let dir = TempDir::new("toneless-fixture");

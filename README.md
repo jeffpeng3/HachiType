@@ -129,7 +129,11 @@ cargo run -p ht-jadic --release --features dev -- import \
 ```
 
 輸出 `ja-lexicon-mozc-v2.pack` 與 `.manifest.json`。目前實測為 1,220,427 筆
-詞條、983,412 個 surfaces、2,672 個 context。
+詞條、983,412 個 surfaces、2,672 個 context。出貨版就是這條路徑從
+`mozc-3.35.6354/` 重建的 `HTJADIC` pack：85,508,727 bytes、檔案 SHA-256
+`f5ab81b01036cf884450b07ecfc36454ed27e4d5d4f31c6653b0eb558ba814b6`
+（payload `584f43fc…`），manifest 4,479 bytes；核對用
+`ht-cli data verify <資料根>`，帳本條目見 [`legal/README.md`](legal/README.md)。
 
 ## 測試
 
@@ -172,11 +176,11 @@ expected 是前身快照，13 個案例已於 EVAL-2 依現行刻意行為重 bl
 - 題庫與注音資料：來自前身 `0c-ime` 的 release／testdata；golden 與 CC0
   評測子集已進 repo（`testdata/golden/`、`testdata/eval/bopomola/`），
   其餘題庫只在本機資料根。
-- 日文詞典：Mozc 上游 `dictionary_oss` 下載後用 `ht-jadic` 匯入（見上
-  「產生日文詞典」），產出 `HTJADIC` pack v2 與 manifest。**注意**：pack
-  magic 已由舊 `0CJADIC` 改為 `HTJADIC`，舊 pack 會被明確拒絕並要求重建；
-  目前手邊沒有 Mozc 來源與完整資料根，**pack 重建 BLOCKED**，待取得
-  `dictionary_oss` 後用 `ht-jadic import` 重新產生並更新 manifest 雜湊。
+- 日文詞典：Mozc 上游 `dictionary_oss` 3.35.6354 放進 `<資料根>/mozc-3.35.6354/`
+  後用 `ht-jadic import` 重建（指令見上「產生日文詞典」），產出 `HTJADIC`
+  pack v2 與 manifest；出貨版已用這條路徑重建，大小與 SHA-256 記在上一節。
+  舊 `0CJADIC` pack 會被明確拒絕，照同一條指令重建即可；注音 LM 與 shadow
+  資料包的配方另見 [`docs/lm-rebuild.md`](docs/lm-rebuild.md)。
 - 注音 bigram：`scripts/fetch_chewing_bigram.sh`（固定 commit 並驗 SHA-256）。
 - 模型：Hugging Face 下載後記下 revision 與 SHA-256（見 `docs/models.md`）。
 - 每個檔案都要能對回大小與雜湊；`ht-cli data verify <資料根>` 可驗證。

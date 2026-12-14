@@ -9,11 +9,8 @@ use thiserror::Error;
 /// `Rules` 的格式版本。
 pub const VERSION: i32 = 1;
 
-/// 現行內建風格的代號。舊版用 `0c`，由 `ht-settings` 讀取舊設定檔時映射。
+/// 現行內建風格的代號。
 pub const BUILTIN_ID: &str = "hachitype";
-
-/// 舊版內建風格的代號；只用於映射舊設定檔，不是現行有效的風格。
-pub const LEGACY_BUILTIN_ID: &str = "0c";
 
 /// 現行內建風格的顯示名稱。
 pub const BUILTIN_NAME: &str = "HachiType";
@@ -78,24 +75,6 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// 把舊版規則值 `0c` 映射到現行值 `hachitype`（五個欄位）。
-    ///
-    /// 只映射舊值，其他值原樣保留，交給 [`Rules::validate`] 判定；讀取舊
-    /// 設定檔時先呼叫這個，避免舊值被判無效而把設定鎖成唯讀。
-    pub fn migrate_legacy_values(&mut self) {
-        for value in [
-            &mut self.candidate_navigation,
-            &mut self.shift_delete,
-            &mut self.up,
-            &mut self.punctuation,
-            &mut self.tab,
-        ] {
-            if value == LEGACY_BUILTIN_ID {
-                *value = BUILTIN_ID.to_string();
-            }
-        }
-    }
-
     /// 驗證規則；全零的規則視為合法。
     pub fn validate(&self) -> Result<(), InputStyleError> {
         if *self == Rules::default() {
@@ -360,28 +339,6 @@ mod tests {
             assert!(rules.validate().is_err(), "不合法規則被接受：{rules:?}");
         }
         assert!((Rules::default()).validate().is_ok(), "全零規則沿用舊行為");
-    }
-
-    #[test]
-    fn test_legacy_rule_values_migrate_to_hachitype() {
-        let mut rules = get(BUILTIN_ID).expect("內建預設存在").rules;
-        rules.candidate_navigation = "0c".to_string();
-        rules.shift_delete = "0c".to_string();
-        rules.up = "0c".to_string();
-        rules.punctuation = "0c".to_string();
-        rules.tab = "0c".to_string();
-        assert!(rules.validate().is_err(), "舊值本身不再是現行合法值");
-        rules.migrate_legacy_values();
-        assert_eq!(rules.candidate_navigation, "hachitype");
-        assert_eq!(rules.shift_delete, "hachitype");
-        assert_eq!(rules.up, "hachitype");
-        assert_eq!(rules.punctuation, "hachitype");
-        assert_eq!(rules.tab, "hachitype");
-        rules.validate().expect("映射後應合法");
-        // 非舊值不被改動。
-        rules.punctuation = "microsoft".to_string();
-        rules.migrate_legacy_values();
-        assert_eq!(rules.punctuation, "microsoft");
     }
 
     #[test]

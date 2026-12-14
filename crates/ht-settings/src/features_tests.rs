@@ -1066,7 +1066,7 @@ fn test_retired_surface_keys_load_and_are_not_written_back() {
                         "candidate_tab": "grid",
                         "candidate_page_size": 9,
                         "version": 1,
-                        "punctuation": "0c",
+                        "punctuation": "hachitype",
                         "shift_space": "disabled",
                         "tab": "cycle",
                         "candidate_space": "select",
