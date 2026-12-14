@@ -34,7 +34,7 @@ TSF 前端完成，x64 的 Inno Setup `setup.exe` 可安裝；M6 的設定程式
 | Crate | 內容 |
 |---|---|
 | `ht-core` | 鍵序列、注音音節與鍵盤、候選詞格與解碼、注音解碼、日文輸入與解碼、Mixed 路由、session、神經 runtime、輸出 |
-| `ht-data` | 日文 `HTJADIC` pack v1／v2 與注音 `lexicon.bin`／`lm.bin` 的讀取（read-to-memory，DATA-5）、manifest 驗證 |
+| `ht-data` | 日文 `HTJADIC` pack v1／v2 與注音 `lexicon.bin`／`lm.bin` 的讀取（mmap＋開檔持鎖，DATA-5）、manifest 驗證 |
 | `ht-infer` | 共用推論 primitive：錯誤型別、量化矩陣乘法、GGUF 載入與張量 helper |
 | `ht-ja` | 日文模型：Jinen、SentencePiece tokenizer 與模型 manifest |
 | `ht-modelgen` | 建置期轉檔：ONNX → fp32 safetensors → GGUF 量化；不進推論 runtime |

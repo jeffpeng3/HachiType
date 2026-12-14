@@ -1,10 +1,11 @@
-//! 詞典與語言模型的二進位格式。整份讀入記憶體後零拷貝切片（不用 mmap，見 ja::pack 檔頭），格式版本明確。
+//! 詞典與語言模型的二進位格式。零拷貝讀取（mmap），格式版本明確。
 //!
 //! 目前是骨架：先固定「一個資料集 = manifest + 多個 section」的介面，
 //! 實際格式在 M1／M2 依注音詞典與 Mozc 詞典的需求定義。
 
 pub mod download;
 pub mod ja;
+mod locked_map;
 pub mod manifest;
 pub mod neural;
 pub mod zh;

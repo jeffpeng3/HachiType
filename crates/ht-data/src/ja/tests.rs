@@ -719,6 +719,25 @@ fn test_capabilities_v1_has_no_context_costs() {
     assert!(!caps.connection_matrix);
 }
 
+/// DATA-5：mmap 的前提是檔案在 Pack 存活期間不被替換；Linux 用共享鎖擋合作
+/// 寫入端（更新器）的專用鎖。Windows 的拒寫 share mode 在 Windows CI／實機驗。
+#[cfg(unix)]
+#[test]
+fn pack_open_holds_shared_flock_until_drop() {
+    use std::os::unix::io::AsRawFd;
+
+    let path = temp_file("flock", &sample_pack());
+    let pack = Pack::open(&path).expect("開啟 pack");
+    let other = std::fs::File::open(&path).expect("另開 handle");
+    // SAFETY: fd 由 other 持有，呼叫期間有效。
+    let conflicted = unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_ne!(conflicted, 0, "Pack 開啟期間不得能拿專用鎖（更新器要被拒）");
+    drop(pack);
+    // SAFETY: 同上；Pack 已釋放共享鎖。
+    let acquired = unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(acquired, 0, "Pack 關閉後專用鎖應可用");
+}
+
 #[test]
 fn test_parse_rejects_structural_corruption() {
     let base = sample_pack();
@@ -1265,7 +1284,9 @@ fn test_manifest_verify() {
 fn test_manifest_identifiers_use_ht_prefix() {
     assert_eq!(super::MANIFEST_SCHEMA, "ht-lexicon-manifest/1");
     let pack = open_bytes("manifest_prefix", &sample_pack()).expect("解析 sample pack");
-    sample_manifest(&pack).verify(&pack).expect("新的識別字應配對");
+    sample_manifest(&pack)
+        .verify(&pack)
+        .expect("新的識別字應配對");
 
     let mut old_schema = sample_manifest(&pack);
     old_schema.schema = "0c-lexicon-manifest/1".to_owned();

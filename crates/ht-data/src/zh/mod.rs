@@ -1,8 +1,8 @@
 //! 注音資料包：`lexicon.bin`、`lm.bin` 與 `manifest.json`。
 //!
 //! 對照前身 Go `core/binfmt`、`core/lexicon/compact.go` 與
-//! `core/lm/compact.go`。檔案整份讀進記憶體，詞條與詞表都直接借用
-//! 記憶體影像；[`Bundle::open`] 會先比對 manifest 的大小與 SHA-256，再驗證
+//! `core/lm/compact.go`。檔案以 `memmap2` 映射，詞條與詞表都直接借用
+//! 映射內容；[`Bundle::open`] 會先比對 manifest 的大小與 SHA-256，再驗證
 //! 各自格式的魔術字、版本、CRC32 與欄位範圍。
 
 pub mod encode;

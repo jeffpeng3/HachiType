@@ -3,23 +3,27 @@
 //! 舊 magic `0CJADIC\0` 的 pack 不再接受：開啟時回
 //! [`PackError::LegacyMagic`]，明確要求用 `ht-jadic` 重建資料包。
 //!
-//! 檔案在開啟時整份讀進記憶體（read-to-memory），不用 mmap：mmap 的
-//! SAFETY 前提是映射期間檔案不被截斷／改寫，ProgramData 下的資料檔無法
-//! 保證這點（同機其他行程可寫時，截斷會 SIGBUS、改寫會讓開啟時驗過的
-//! UTF-8／範圍失效）。代價是常駐記憶體等於檔案大小（JA pack 約 85MB、
-//! zh lexicon+lm 約 62MB，lexicon 複製進 InMemoryLexicon 後即釋放）；
-//! 啟動本來就要算 SHA-256 讀完整檔，讀入不增加 I/O。安裝器另外把
-//! ProgramData 資料目錄 ACL 收緊為管理員可寫、使用者唯讀（見 .iss [Dirs]）。
-//! 結構驗證在開啟時完成一次；之後所有查詢都只做二分搜尋與切片，
-//! 詞面與讀音直接借用記憶體影像，不建立 `String`／`Box<str>`。
+//! 檔案用 `memmap2` 映射（零拷貝），結構驗證在開啟時完成一次；之後所有查詢
+//! 都只做二分搜尋與切片，詞面與讀音直接借用映射，不建立 `String`／`Box<str>`。
+//!
+//! DATA-5：保留 mmap，另外在開啟期間持有檔案 handle 防止映射被替換：
+//! Windows 用 `FILE_SHARE_READ`（只有讀取共享，拒寫／拒刪）開啟，Linux 以
+//! `flock(LOCK_SH)` 取共享鎖，合作寫入端（更新器）拿不到專用鎖就會被拒。
+//! 搭配 manifest 的檔案 SHA-256 驗證（同大小替換也擋，見 `manifest.rs`）與
+//! 安裝器把 ProgramData 資料目錄 ACL 收緊為管理員可寫、使用者唯讀（`.iss`
+//! `[Dirs]`）。舊 magic `0CJADIC\0` 的 pack 不再接受：開啟時回
+//! [`PackError::LegacyMagic`]，明確要求用 `ht-jadic` 重建資料包。
 //! 詞條與 surface index 都留在原本的檔案版面，`Pack` 不另外保存逐筆資料。
 //!
 //! v2 在 v1 之上加了每筆詞條的 left／right context id 與連接成本矩陣，
 //! v1 仍然完整支援。格式定義見
 //! `hachitype-data/plan/reference/pack-format.md` 與 `pack-v2-spec.md`。
 
-use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::path::Path;
+
+use memmap2::Mmap;
+use sha2::{Digest, Sha256};
 
 use super::error::PackError;
 
@@ -304,10 +308,12 @@ struct Section {
 
 /// 已開啟並驗證的 pack。
 ///
-/// 只保存記憶體影像與小型的 POS／活用字串表；詞條、surface 與讀音都留在影像裡，
-/// 每次查詢直接切片，不複製到 heap。
+/// 只保存映射、開啟期間的檔案 handle 與小型的 POS／活用字串表；詞條、surface
+/// 與讀音都留在映射裡，每次查詢直接切片，不複製到 heap。
 pub struct Pack {
-    _map: Vec<u8>,
+    _map: Mmap,
+    /// 開啟期間持有；Windows 的 share mode 與 Linux 的 flock 都綁在這個 handle。
+    _file: File,
     header: Header,
     entry_size: usize,
     payload_sha256: [u8; 32],
@@ -318,24 +324,36 @@ pub struct Pack {
     stats: Stats,
 }
 
+/// 以「持有期間不被替換」的前提開啟 pack 檔。
+fn open_locked(path: &Path) -> Result<File, PackError> {
+    crate::locked_map::open_read_locked(path).map_err(|source| PackError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 impl Pack {
     /// 開啟並驗證 pack 檔。v1 與 v2 都支援。
     pub fn open(path: impl AsRef<Path>) -> Result<Pack, PackError> {
         let path = path.as_ref();
-        let map = std::fs::read(path).map_err(|source| PackError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if map.len() < HEADER_SIZE + TRAILER_SIZE {
+        let file = open_locked(path)?;
+        let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if (length as usize) < HEADER_SIZE + TRAILER_SIZE {
             return Err(PackError::TooSmall {
-                size: map.len(),
+                size: length as usize,
                 minimum: HEADER_SIZE + TRAILER_SIZE,
             });
         }
-        Pack::parse(map)
+        // SAFETY: handle 在 Pack 存活期間保持開啟（Windows 拒寫 share、
+        // Linux 共享鎖），映射不會被截斷；pack 是不可變的資料檔。
+        let map = unsafe { Mmap::map(&file) }.map_err(|source| PackError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Pack::parse(map, file)
     }
 
-    fn parse(map: Vec<u8>) -> Result<Pack, PackError> {
+    fn parse(map: Mmap, file: File) -> Result<Pack, PackError> {
         let data: &[u8] = &map;
         if data.len() < HEADER_SIZE + TRAILER_SIZE {
             return Err(PackError::TooSmall {
@@ -443,6 +461,7 @@ impl Pack {
 
         Ok(Pack {
             _map: map,
+            _file: file,
             header,
             entry_size,
             payload_sha256: payload_sum,
