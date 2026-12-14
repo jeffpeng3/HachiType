@@ -2210,8 +2210,10 @@ impl Session {
             }
             if self.apply(&action) {
                 self.finish_choice();
-                return;
             }
+            // apply 驗證失敗（stale 候選或範圍不符）：留在組字、不送出，
+            // 讓使用者能繼續編輯或 Esc。整段 fall through 會丟掉手選內容。
+            return;
         }
         self.stage_final_lane();
     }
@@ -5132,6 +5134,33 @@ mod tests {
         assert_eq!(applied.preedit, "我像吃", "只替換游標所在片段");
         assert_eq!(applied.preedit.chars().next(), Some('我'));
         assert_eq!(applied.preedit.chars().last(), Some('吃'));
+    }
+
+    /// ST-4：Enter 的候選套用驗證失敗時要留在組字，不能 fall through 整段送出。
+    ///
+    /// 會丟資料的路徑：`validate_action` 發現 span／候選已 stale 時 `apply`
+    /// 回 false；舊版直接走 `stage_final_lane()`，把整段組字當成送出。
+    #[test]
+    fn test_enter_apply_failure_keeps_composition() {
+        let mut s = session();
+        type_syllable(&mut s, "ㄨㄛˇ");
+        type_syllable(&mut s, "ㄒㄧㄤˇ");
+        s.press(Key::new(KeyCode::Down, None, false));
+        assert!(s.candidate_window, "Down 要開候選窗");
+        // 模擬內部狀態不一致：候選 action 走 Insert 分支（沒有逐項混合動作），
+        // 逐項範圍卻超出目前音節數，`validate_action` 會拒絕。
+        s.mixed_choices.clear();
+        s.navigating = false;
+        s.candidate_spans = Some(vec![Some((0, 42)); s.candidates.len()]);
+
+        let before = s.snapshot();
+        let after = s.press(Key::new(KeyCode::Enter, None, false));
+        assert_eq!(after.preedit, before.preedit, "apply 失敗要留在組字");
+        assert!(s.committed().is_empty(), "apply 失敗不得送出任何字");
+        assert!(
+            !s.candidates.is_empty(),
+            "apply 失敗要保留候選窗讓使用者重試或 Esc"
+        );
     }
 
     /// Enter 換字後直接關窗；組字保留，下一次 Enter 才送出整段。
