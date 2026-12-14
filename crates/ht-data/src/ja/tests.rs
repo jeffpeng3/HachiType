@@ -1565,11 +1565,11 @@ fn test_reference_pack() {
     assert_eq!(pack.surface_count(), 983_412);
     assert_eq!(
         pack.file_sha256(),
-        "15926f48dca7a6917f067a41f8ec49e2474c11d0cdebce5486a81f51fd0c84c6"
+        "f5ab81b01036cf884450b07ecfc36454ed27e4d5d4f31c6653b0eb558ba814b6"
     );
     assert_eq!(
         pack.payload_sha256(),
-        "9818042a52e71f85b402bfa46a939ce61026cd5138d9fa4e6e5ecf8e81e2ea0e"
+        "584f43fcd5a891da4a24c42b1c8bd58eb060ab6fd284638993149c2e9fe3fa11"
     );
 
     let header = pack.header();

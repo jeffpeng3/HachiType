@@ -46,8 +46,8 @@ repo 內的檔案相對於本 repo 根目錄。同一個資料包目錄的 `mani
 
 | 散布檔案 | 大小 | SHA-256 | 授權條目 | 散布 |
 |---|---:|---|---|---|
-| `packs/ja-lexicon-mozc-v2.pack` | 85,508,727 | `15926f48dca7a6917f067a41f8ec49e2474c11d0cdebce5486a81f51fd0c84c6` | L-01 | 是 |
-| `packs/ja-lexicon-mozc-v2.manifest.json` | 4,040 | 見檔案內 `outputs.pack.sha256` | L-01 | 是（隨 pack） |
+| `packs/ja-lexicon-mozc-v2.pack` | 85,508,727 | `f5ab81b01036cf884450b07ecfc36454ed27e4d5d4f31c6653b0eb558ba814b6` | L-01 | 是 |
+| `packs/ja-lexicon-mozc-v2.manifest.json` | 4,479 | 見檔案內 `outputs.pack.sha256` | L-01 | 是（隨 pack） |
 | `packs/ja-lexicon-public-core.pack` | 60,369,880 | `8e57a18deb64d0fdc8147b53b5e234ecda412fa49feb0e8096addc4349582840` | L-02、L-03、L-19 | 否（備援，未在 manifest） |
 | `packs/ja-lexicon-public-core.manifest.json` | 17,946 | 見檔案內 `outputs.pack.sha256` | L-02、L-03、L-19 | 否（備援，未在 manifest） |
 
