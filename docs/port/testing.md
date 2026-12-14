@@ -208,6 +208,41 @@ commit；只重新上傳資料包不算完成。
   驗 `oracle` 變 `false` 而其餘快照不變；`fixture_oracle_rank_and_thresholds_agree`
   核對 fixture 的 rank 與兩個門檻一致。
 
+### ST-6 之後未知詞邊要付連接成本（`keys_fuzz_golden` 的 +1 是刻意修正）
+
+`crates/ht-core/src/lattice/lexicon.rs` 的 `UNKNOWN_POS` 原本是 `u16::MAX`，與
+`score::BOS_POS` 同值；未知詞邊後面的邊因此被當成「句首之後」，連接成本表
+查得到、算成 0。ST-6 把它改成 `u16::MAX - 1`，未知詞邊不再冒充 BOS，查表落空
+就退回 `DEFAULT_CONNECTION_COST`（`score.rs`，值 1）。所以**每一條含未知詞邊
+的路徑成本 +1**，含兩條就 +2。這是刻意的語意修正：未知詞不該有「句首」特權，
+否則未知＋任意詞的組合會被系統性低估；代價是未知詞候選的絕對成本各加 1。
+
+`keys_fuzz_golden` 凍結的是逐鍵行為加最後候選清單的 `surface`／`cost`，所以
+這 1 點差會出現在快照裡。2026-12-15 重 bless 的 diff：10 個案例（`seq-026`、
+`seq-039`、`seq-061`、`seq-067`、`seq-084`、`seq-104`、`seq-143`、`seq-245`、
+`seq-258`、`seq-285`）、79 筆 `candidates[].cost`，全部只增不減，增量只有
++1（74 筆）與 +2（5 筆：`seq-067` 三筆、`seq-245` 兩筆，各是兩條未知詞邊）；
+`seq-026` 的 `candidates[0]`（`親ㄍㄨㄞˊ警`）就是 51277 → 51278。
+`surface`、候選順序、`steps`、`left`、`final_commit`、`status` 一格都沒動，
+代表只改了計費、沒有改選字結果。
+
+要確認「只有計費變」的方法：把 `UNKNOWN_POS` 暫時改回 `u16::MAX` 再
+`HT_BLESS=1` 重跑，產出的 fixture 與重 bless 前**逐位元組相同**（實測 cmp 無
+差異）。所以那 10 個案例的漂移全部來自 ST-6，不是資料根、也不是其他行為變更。
+
+同一輪順手確認其他 golden 不受影響：`candidate_golden.json` 與
+`ja_candidates_golden.json` 用 `HT_BLESS=1` 重跑後檔案不變（`git status` 只有
+`keys_fuzz_golden.json` 有修改），`cargo run -q -p ht-cli -- eval zh-golden`
+仍是 43/43；兩個候選 golden 比的是 `surface` 與順序，`eval zh-golden` 比的是
+preedit／游標／候選文字／commit，都不看 `cost`。
+
+重新產生：`HT_BLESS=1 cargo nextest run -p ht-core --test keys_fuzz_golden`
+（會一併跑 `test_bless_writes_fixture`；只按 `-E 'test(keys_fuzz_golden)'` 不會
+選到 bless 那個測試，要另外用 `-E 'test(test_bless_writes_fixture)'` 或
+`--test keys_fuzz_golden` 全跑）。重 bless 前先把舊 fixture 另存，重 bless 後
+逐案看 diff，確認只有預期的欄位變動；只把「成本全體平移」當成預期結果，出現
+`surface` 或順序改變就代表是真的回歸，不能順手 bless 過去。
+
 ## 視窗解碼與 stateless n-best 的既知分歧（已由 settle 重解修正）
 
 `ht-cli bench`（stateless）與 `ht-cli replay`（引擎實際路徑）在 1151 題

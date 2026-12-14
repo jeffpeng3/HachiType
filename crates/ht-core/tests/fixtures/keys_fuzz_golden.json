@@ -5872,7 +5872,7 @@
       "candidates": [
         {
           "surface": "親ㄍㄨㄞˊ警",
-          "cost": 51277
+          "cost": 51278
         },
         {
           "surface": "fup ",
@@ -8696,7 +8696,7 @@
       "candidates": [
         {
           "surface": "ㄅ赤",
-          "cost": 42138
+          "cost": 42139
         },
         {
           "surface": "t4",
@@ -8704,75 +8704,75 @@
         },
         {
           "surface": "ㄅ翅",
-          "cost": 42446
+          "cost": 42447
         },
         {
           "surface": "ㄅ斥",
-          "cost": 43680
+          "cost": 43681
         },
         {
           "surface": "ㄅ熾",
-          "cost": 44048
+          "cost": 44049
         },
         {
           "surface": "ㄅ敕",
-          "cost": 44835
+          "cost": 44836
         },
         {
           "surface": "ㄅ叱",
-          "cost": 45050
+          "cost": 45051
         },
         {
           "surface": "ㄅ飭",
-          "cost": 45132
+          "cost": 45133
         },
         {
           "surface": "ㄅ踅",
-          "cost": 45640
+          "cost": 45641
         },
         {
           "surface": "ㄅ鶒",
-          "cost": 45653
+          "cost": 45654
         },
         {
           "surface": "ㄅ哧",
-          "cost": 46150
+          "cost": 46151
         },
         {
           "surface": "ㄅ勑",
-          "cost": 46349
+          "cost": 46350
         },
         {
           "surface": "ㄅ彳",
-          "cost": 46397
+          "cost": 46398
         },
         {
           "surface": "ㄅ傺",
-          "cost": 46415
+          "cost": 46416
         },
         {
           "surface": "ㄅ饎",
-          "cost": 46415
+          "cost": 46416
         },
         {
           "surface": "ㄅ爀",
-          "cost": 47236
+          "cost": 47237
         },
         {
           "surface": "ㄅ勅",
-          "cost": 47842
+          "cost": 47843
         },
         {
           "surface": "ㄅ雴",
-          "cost": 47980
+          "cost": 47981
         },
         {
           "surface": "ㄅ饰",
-          "cost": 47980
+          "cost": 47981
         },
         {
           "surface": "ㄅ滞",
-          "cost": 48071
+          "cost": 48072
         }
       ]
     },
@@ -13611,7 +13611,7 @@
       "candidates": [
         {
           "surface": "ㄍㄑ",
-          "cost": 60000
+          "cost": 60001
         },
         {
           "surface": "f ",
@@ -14990,7 +14990,7 @@
       "candidates": [
         {
           "surface": "ㄋㄩㄡˊ",
-          "cost": 110459
+          "cost": 110461
         },
         {
           "surface": "ms.6",
@@ -14998,11 +14998,11 @@
         },
         {
           "surface": "屋ㄅ施ㄨㄦㄋㄩㄡˊ",
-          "cost": 110947
+          "cost": 110949
         },
         {
           "surface": "屋ㄅ斯ㄨㄦㄋㄩㄡˊ",
-          "cost": 109802
+          "cost": 109804
         }
       ]
     },
@@ -18898,7 +18898,7 @@
       "candidates": [
         {
           "surface": "ㄍ阿驣",
-          "cost": 57262
+          "cost": 57263
         },
         {
           "surface": "w/ ",
@@ -18906,75 +18906,75 @@
         },
         {
           "surface": "ㄍ阿䮴",
-          "cost": 57381
+          "cost": 57382
         },
         {
           "surface": "ㄍ阿膯",
-          "cost": 57381
+          "cost": 57382
         },
         {
           "surface": "ㄍ阿駦",
-          "cost": 57381
+          "cost": 57382
         },
         {
           "surface": "ㄍ阿鼟",
-          "cost": 57381
+          "cost": 57382
         },
         {
           "surface": "ㄍ啊驣",
-          "cost": 61793
+          "cost": 61794
         },
         {
           "surface": "ㄍ啊䮴",
-          "cost": 61912
+          "cost": 61913
         },
         {
           "surface": "ㄍ啊膯",
-          "cost": 61912
+          "cost": 61913
         },
         {
           "surface": "ㄍ啊駦",
-          "cost": 61912
+          "cost": 61913
         },
         {
           "surface": "ㄍ啊鼟",
-          "cost": 61912
+          "cost": 61913
         },
         {
           "surface": "ㄍ吖驣",
-          "cost": 64193
+          "cost": 64194
         },
         {
           "surface": "ㄍ吖䮴",
-          "cost": 64312
+          "cost": 64313
         },
         {
           "surface": "ㄍ吖膯",
-          "cost": 64312
+          "cost": 64313
         },
         {
           "surface": "ㄍ吖駦",
-          "cost": 64312
+          "cost": 64313
         },
         {
           "surface": "ㄍ吖鼟",
-          "cost": 64312
+          "cost": 64313
         },
         {
           "surface": "ㄍ锕驣",
-          "cost": 66567
+          "cost": 66568
         },
         {
           "surface": "ㄍ㛺驣",
-          "cost": 66592
+          "cost": 66593
         },
         {
           "surface": "ㄍ锕䮴",
-          "cost": 66686
+          "cost": 66687
         },
         {
           "surface": "ㄍ锕膯",
-          "cost": 66686
+          "cost": 66687
         }
       ]
     },
@@ -22912,11 +22912,11 @@
         },
         {
           "surface": "差ㄚㄌ",
-          "cost": 75275
+          "cost": 75276
         },
         {
           "surface": "呲ㄚㄌ",
-          "cost": 76529
+          "cost": 76530
         },
         {
           "surface": "吃阿ㄌ",
@@ -30379,7 +30379,7 @@
       "candidates": [
         {
           "surface": "ㄏㄚ˙廖",
-          "cost": 40594
+          "cost": 40595
         },
         {
           "surface": "c87",
@@ -52312,7 +52312,7 @@
       "candidates": [
         {
           "surface": "資ㄏ兒ㄍ",
-          "cost": 84506
+          "cost": 84507
         },
         {
           "surface": "e ",
@@ -52320,19 +52320,19 @@
         },
         {
           "surface": "仔ㄏ兒ㄍ",
-          "cost": 84612
+          "cost": 84613
         },
         {
           "surface": "資ㄏㄦㄍ",
-          "cost": 100422
+          "cost": 100424
         },
         {
           "surface": "仔ㄏㄦㄍ",
-          "cost": 100528
+          "cost": 100530
         },
         {
           "surface": "之ㄏ兒ㄍ",
-          "cost": 81438
+          "cost": 81439
         }
       ]
     },
@@ -54754,7 +54754,7 @@
       "candidates": [
         {
           "surface": "唉",
-          "cost": 42070
+          "cost": 42071
         },
         {
           "surface": "9 ",
@@ -54762,47 +54762,47 @@
         },
         {
           "surface": "哀",
-          "cost": 42264
+          "cost": 42265
         },
         {
           "surface": "挨",
-          "cost": 42466
+          "cost": 42467
         },
         {
           "surface": "埃",
-          "cost": 42976
+          "cost": 42977
         },
         {
           "surface": "哎",
-          "cost": 43823
+          "cost": 43824
         },
         {
           "surface": "欸",
-          "cost": 44819
+          "cost": 44820
         },
         {
           "surface": "嗳",
-          "cost": 48343
+          "cost": 48344
         },
         {
           "surface": "㶼",
-          "cost": 48355
+          "cost": 48356
         },
         {
           "surface": "鎄",
-          "cost": 48355
+          "cost": 48356
         },
         {
           "surface": "锿",
-          "cost": 48355
+          "cost": 48356
         },
         {
           "surface": "誒",
-          "cost": 49279
+          "cost": 49280
         },
         {
           "surface": "ㄞ",
-          "cost": 60000
+          "cost": 60001
         }
       ]
     },
@@ -60066,7 +60066,7 @@
       "candidates": [
         {
           "surface": "ㄇ一兒",
-          "cost": 48872
+          "cost": 48873
         },
         {
           "surface": "- ",
@@ -60074,63 +60074,63 @@
         },
         {
           "surface": "ㄇ依兒",
-          "cost": 51769
+          "cost": 51770
         },
         {
           "surface": "ㄇ伊兒",
-          "cost": 51824
+          "cost": 51825
         },
         {
           "surface": "ㄇ醫兒",
-          "cost": 55124
+          "cost": 55125
         },
         {
           "surface": "ㄇ衣兒",
-          "cost": 55875
+          "cost": 55876
         },
         {
           "surface": "ㄇ壹兒",
-          "cost": 56689
+          "cost": 56690
         },
         {
           "surface": "ㄇ猗兒",
-          "cost": 58703
+          "cost": 58704
         },
         {
           "surface": "ㄇ咿兒",
-          "cost": 58991
+          "cost": 58992
         },
         {
           "surface": "ㄇ一ㄦ",
-          "cost": 66679
+          "cost": 66680
         },
         {
           "surface": "ㄇ依ㄦ",
-          "cost": 69336
+          "cost": 69337
         },
         {
           "surface": "ㄇ伊ㄦ",
-          "cost": 70473
+          "cost": 70474
         },
         {
           "surface": "ㄇ醫ㄦ",
-          "cost": 71041
+          "cost": 71042
         },
         {
           "surface": "ㄇ衣ㄦ",
-          "cost": 71792
+          "cost": 71793
         },
         {
           "surface": "ㄇ壹ㄦ",
-          "cost": 72606
+          "cost": 72607
         },
         {
           "surface": "ㄇ猗ㄦ",
-          "cost": 74620
+          "cost": 74621
         },
         {
           "surface": "ㄇ咿ㄦ",
-          "cost": 74908
+          "cost": 74909
         }
       ]
     },
