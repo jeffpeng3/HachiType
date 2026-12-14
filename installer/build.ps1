@@ -203,17 +203,17 @@ $programs = @(
 )
 # ht-tsf-dll 是 cdylib，cargo 的產物是 ht_tsf.dll；payload 才改安裝腳本使用的名字。
 $tsfLibName = 'ht_tsf.dll'
-$cargoX64Args = @('build') + $profileArgs + @(
+$cargoX64Args = @('build', '--locked') + $profileArgs + @(
     '--target', $Target
 ) + @($shippedPackages | ForEach-Object { '-p'; $_ }) + @(
     '-p', 'ht-tsf-dll'
 ) + @($shippedBins | ForEach-Object { '--bin'; $_ }) + @('--lib')
 # 32 位元只有 ht-tsf.dll，同樣是 ht-tsf-dll 的 cdylib（不同的 target，重編是
 # 必然，沒有快取可共用）。
-$cargoTsfX86Args = @('build') + $profileArgs + @(
+$cargoTsfX86Args = @('build', '--locked') + $profileArgs + @(
     '--target', $TargetX86, '-p', 'ht-tsf-dll'
 )
-$cargoHelperArgs = @('build') + $profileArgs + @(
+$cargoHelperArgs = @('build', '--locked') + $profileArgs + @(
     '--target', $Target,
     '--target-dir', $HelperTarget,
     '--manifest-path', (Join-Path $PSScriptRoot 'ht-tip-register\Cargo.toml')
@@ -581,21 +581,52 @@ if ($python) {
     Write-Warning '找不到 python；跳過 check-payload.py（ISCC 仍會擋掉缺少的檔案）'
 }
 
-if (-not $SkipSign -and $Certificate) {
+# 簽章：PFX 匯入 CurrentUser\My 後用 thumbprint 簽，密碼不進 signtool
+# 命令列（/p 會出現在行程清單）。簽完逐檔 signtool verify；憑證在腳本
+# 結尾從憑證庫移除，PFX 檔由 CI 清理 step 刪除。
+$script:SigningThumbprint = $null
+function Initialize-Signing {
+    if ($SkipSign -or -not $Certificate) { return $null }
     $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if (-not $signtool) {
         throw '指定了簽章憑證但找不到 signtool.exe；請安裝 Windows SDK 或加 -SkipSign。'
     }
+    $secure = if ($CertificatePassword) {
+        ConvertTo-SecureString $CertificatePassword -AsPlainText -Force
+    } else { $null }
+    $imported = Import-PfxCertificate -FilePath $Certificate `
+        -CertStoreLocation 'Cert:\CurrentUser\My' -Password $secure
+    $script:SigningThumbprint = $imported.Thumbprint
+    Write-Host "簽章憑證 thumbprint：$($script:SigningThumbprint)"
+    return $signtool.Source
+}
+function Invoke-SignAndVerify {
+    param([string]$Signtool, [string]$Path, [string]$Label)
     $signArgs = @('sign', '/fd', 'sha256', '/tr', $TimestampUrl, '/td', 'sha256',
-        '/f', $Certificate)
-    if ($CertificatePassword) { $signArgs += @('/p', $CertificatePassword) }
+        '/sha1', $script:SigningThumbprint)
+    Invoke-Checked "簽章 $Label" { & $Signtool @signArgs $Path }
+    Invoke-Checked "驗證簽章 $Label" { & $Signtool verify /pa /v $Path }
+}
+function Remove-SigningCertificate {
+    if ($script:SigningThumbprint) {
+        $certPath = "Cert:\CurrentUser\My\$($script:SigningThumbprint)"
+        if (Test-Path $certPath) {
+            Remove-Item $certPath -Force
+            Write-Host '已從憑證庫移除簽章憑證'
+        }
+        $script:SigningThumbprint = $null
+    }
+}
+
+$signtoolPath = Initialize-Signing
+if ($signtoolPath) {
     # 兩份 TSF DLL 都要簽章，與 docs/install.md 的簽章清單一致。
     $tsfDllNames = @('ht-tsf.dll', 'ht-tsf-x86.dll')
     foreach ($name in @($programs + $tsfDllNames + 'ht-tip-register.exe')) {
-        Invoke-Checked "簽章 $name" { & $signtool.Source @signArgs (Join-Path $Payload $name) }
+        Invoke-SignAndVerify $signtoolPath (Join-Path $Payload $name) $name
     }
 } else {
-    Write-Warning '未指定簽章憑證：setup.exe 與執行檔維持未簽章，SmartScreen 會顯示警告。'
+    Write-Warning '未指定簽章憑證：setup.exe 與執行檔維持未簽章，SmartScreen 會顯示警告；Release 說明會標明「未簽章」（CI-1）。'
 }
 
 # 找 ISCC.exe：-Iscc／HT_ISCC 優先，其次 PATH，最後是 Inno Setup 6 的預設安裝路徑。
@@ -627,24 +658,25 @@ if (-not $Iscc -or -not (Test-Path $Iscc)) {
 
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $setup = Join-Path $OutDir "hachitype-$Version-x64-setup.exe"
+$isccArgs = @("/DMyAppVersion=$Version", "/DIsoVersion=$IsoVersion",
+    "/DPayloadDir=$Payload", "/O$OutDir")
+if ($signtoolPath) {
+    # SignedUninstaller：uninstaller 由 Inno 用同一個 signtool 指令簽；
+    # 指令只帶 thumbprint，不帶 PFX 路徑／密碼。
+    $isccArgs += '/DSignUninstaller'
+    $isccArgs += "/Shtsign=$signtoolPath sign /fd sha256 /tr $TimestampUrl /td sha256 /sha1 $($script:SigningThumbprint) `$f"
+}
 Invoke-Checked '建置 setup.exe' {
-    & $Iscc "/DMyAppVersion=$Version" `
-        "/DIsoVersion=$IsoVersion" `
-        "/DPayloadDir=$Payload" `
-        "/O$OutDir" `
-        (Join-Path $PSScriptRoot 'hachitype.iss')
+    & $Iscc @isccArgs (Join-Path $PSScriptRoot 'hachitype.iss')
 }
 if (-not (Test-Path $setup)) {
     throw "ISCC 結束但找不到預期的 setup.exe：$setup"
 }
 
-if (-not $SkipSign -and $Certificate) {
-    $signtool = Get-Command signtool.exe
-    $signArgs = @('sign', '/fd', 'sha256', '/tr', $TimestampUrl, '/td', 'sha256',
-        '/f', $Certificate)
-    if ($CertificatePassword) { $signArgs += @('/p', $CertificatePassword) }
-    Invoke-Checked '簽章 setup.exe' { & $signtool.Source @signArgs $setup }
+if ($signtoolPath) {
+    Invoke-SignAndVerify $signtoolPath $setup 'setup.exe'
 }
+Remove-SigningCertificate
 
 $size = [math]::Round((Get-Item $setup).Length / 1MB, 1)
 Write-Host ''

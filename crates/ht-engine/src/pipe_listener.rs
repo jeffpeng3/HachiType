@@ -23,7 +23,9 @@ use anyhow::{anyhow, Context};
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_NO_DATA, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::Storage::FileSystem::{
+    ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
@@ -39,6 +41,7 @@ use crate::{serve as serve_connection, Engine};
 fn cancel_io(handle: isize) {
     // SAFETY: handle 是有效的 pipe handle，由持有它的 thread 保證生命週期；
     // CancelIoEx 對已關閉 handle 只會失敗，不會造成記憶體不安全。
+    // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
     unsafe {
         CancelIoEx(handle as *mut core::ffi::c_void, ptr::null());
     }
@@ -55,17 +58,12 @@ const SDDL_REVISION_1: u32 = 1;
 
 /// 完整管道名稱：`\\.\pipe\<name>`。
 ///
-/// `HT_IME_PIPE` 非空時優先，與 T1b 的 `server_pipe()` 一致；呼叫端若把前綴
-/// 也寫進覆寫值，這裡先剝掉，避免產生雙前綴。沒有覆寫時用 `--socket` 的
-/// 最後一段（監督模式傳進来的就是 `resolve_pipe_name()` 的 SID 推導結果）。
+/// 只用 `--socket` 的最後一段（監督模式傳進來的就是
+/// `resolve_pipe_name()` 的完整 SID＋session 推導結果）。這裡**不**再
+/// 自己讀 `HT_IME_PIPE`：override 的 debug-only 與格式驗證在
+/// `ht-transport` 統一處理，server 端另讀一次會讓 release 的引擎被
+/// 環境變數改道、與 TIP 算出不同名稱（ST-15）。
 fn pipe_name(path: &Path) -> io::Result<String> {
-    if let Ok(value) = std::env::var(ht_transport::PIPE_ENV) {
-        let value = value.trim();
-        if !value.is_empty() {
-            let value = value.strip_prefix(PIPE_PREFIX).unwrap_or(value);
-            return Ok(format!("{PIPE_PREFIX}{value}"));
-        }
-    }
     let name = ht_transport::socket_name(path)?;
     Ok(format!("{PIPE_PREFIX}{name}"))
 }
@@ -74,10 +72,9 @@ fn pipe_name(path: &Path) -> io::Result<String> {
 ///
 /// 這是**刻意開放**：`S-1-15-2-1`（ALL APPLICATION PACKAGES）與
 /// `S-1-15-2-2`（ALL RESTRICTED APPLICATION PACKAGES）讓 Windows Terminal／
-/// UWP 等沙箱宿主能連上引擎，換取 Store App 內可正常輸入。代價是殘餘風險：
-/// 任何同使用者或 AppContainer 行程都能連線，送 `reset_personal` 清學習資料、
-/// 送 `shutdown` 關引擎。破壞性 op 有握手閘，但沒有身分驗證，不能把 ACL 當成
-/// 唯一的授權邊界。
+/// UWP 等沙箱宿主能連上引擎，換取 Store App 內可正常輸入。ACL 不是授權
+/// 邊界：accept 時驗 client 的 SID／session（SEC-2），破壞性 op 再驗
+/// 完整性或管理權杖，AppContainer 連得上也只能輸入。
 ///
 /// 低完整性標籤 `S:(ML;;NW;;;LW)` 同樣保留，否則受保護模式宿主無法開啟。
 fn security_descriptor_sddl(sid: &str) -> String {
@@ -120,15 +117,26 @@ struct PipeStream {
 
 impl PipeStream {
     /// 建立監聽用的 pipe instance。
-    fn listen(name: &str, sid: &str) -> io::Result<Self> {
+    ///
+    /// `first` 為真時加 `FILE_FLAG_FIRST_PIPE_INSTANCE`（SEC-1）：pipe
+    /// 名稱已被其他行程建立（squatting 或舊引擎還在）就失敗，不加入
+    /// 別人的 pipe。serve 迴圈保證永遠至少持有一個自己的 instance，
+    /// 所以只有第一個需要這個旗標。
+    fn listen(name: &str, sid: &str, first: bool) -> io::Result<Self> {
         let (attributes, descriptor) = security_attributes(sid)?;
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: `attributes.lpSecurityDescriptor` 在本次呼叫期間有效；`wide`
         // 以 NUL 結尾；其餘參數都是數值常數。
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let raw = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
+                PIPE_ACCESS_DUPLEX
+                    | if first {
+                        FILE_FLAG_FIRST_PIPE_INSTANCE
+                    } else {
+                        0
+                    },
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                 PIPE_UNLIMITED_INSTANCES,
                 BUFFER_SIZE,
@@ -139,12 +147,14 @@ impl PipeStream {
         };
         // SAFETY: descriptor 由 SDDL 轉換函式配置，`CreateNamedPipeW` 只在呼叫
         // 期間讀取，現在可以釋放。
+        // SAFETY: 指標／handle 由對應 Win32 呼叫回傳且只在此釋放一次。
         unsafe { LocalFree(descriptor) };
         if raw == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: `raw` 是剛建立且尚未被其他 owner 接管的有效 pipe handle。
         Ok(Self {
+            // SAFETY: handle 由本模組剛建立且尚未被擁有，轉移所有權給 OwnedHandle 後只關一次。
             handle: unsafe { OwnedHandle::from_raw_handle(raw) },
         })
     }
@@ -225,27 +235,77 @@ pub(super) fn serve(engine: &Engine, path: &Path, max_frame: usize) -> anyhow::R
         .ok_or_else(|| anyhow!("取不到目前使用者 SID，無法建立 pipe 的 SDDL"))?;
     log::info!("ht-engine 監聽 named pipe {name}（多連線）");
 
+    // SEC-1：第一個 instance 用 FIRST_PIPE_INSTANCE 搶下名稱；之後永遠
+    // 先建好下一個 idle instance 才把已連上的交給 worker，pipe 名稱不
+    // 會有無人持有的空窗讓其他行程 squat。
+    let mut idle = PipeStream::listen(&name, &sid, true)
+        .with_context(|| format!("建立 named pipe 失敗（名稱可能已被其他行程占用）：{name}"))?;
     loop {
-        let pipe = PipeStream::listen(&name, &sid)
-            .with_context(|| format!("建立 named pipe 失敗：{name}"))?;
         // 空閒 instance 也要能被 drain／shutdown 中斷，否則 accept 會一直卡在
         // ConnectNamedPipe。連上之後立刻清掉，避免誤砍 worker 的 ReadFile。
-        let idle_handle = pipe.handle.as_raw_handle() as isize;
+        // 中斷靠 CancelIoEx，等待端有 serve 的 watchdog／shutdown 旗標收尾，
+        // 不會無限期卡住（ST-17 overlapped 取消）。
+        let idle_handle = idle.handle.as_raw_handle() as isize;
         engine.set_listener_disconnect(Arc::new(move || cancel_io(idle_handle)));
-        if let Err(err) = pipe.connect() {
+        if let Err(err) = idle.connect() {
             if engine.is_shutdown() || engine.is_drain_done() {
                 break;
             }
             log::warn!("等待 named pipe 連線失敗：{err}");
+            // 連線失敗的 instance 可能已損壞；換一個新的 idle 再等。
+            idle = match PipeStream::listen(&name, &sid, false) {
+                Ok(pipe) => pipe,
+                Err(err) => {
+                    return Err(err).with_context(|| format!("重建 named pipe 失敗：{name}"));
+                }
+            };
             continue;
         }
         engine.clear_listener_disconnect();
-        let Some(connection) = engine.try_accept() else {
-            // 超過 --max-connections：丟掉這個已連上的 instance，下輪再建
-            // 新的監聽 instance；既有 worker 不受影響。
+        // 先建下一個 idle，名稱持續由我們持有。
+        let next_idle = match PipeStream::listen(&name, &sid, false) {
+            Ok(pipe) => pipe,
+            Err(err) => {
+                log::warn!("建立下一個 pipe instance 失敗：{err}");
+                break;
+            }
+        };
+        let pipe = std::mem::replace(&mut idle, next_idle);
+
+        // SEC-2：accept 當下驗 client 身分（同使用者、同 session）。
+        // 取不到身分或不符就直接關線，不進協定層；AppContainer 在這裡
+        // 放行（可輸入），破壞性 op 由引擎依完整性／權杖再擋。
+        let peer = ht_transport::pipe_client_identity(pipe.handle.as_raw_handle() as isize);
+        let authorized = peer.as_ref().is_some_and(|peer| {
+            ht_transport::authorize(
+                Some(peer),
+                &engine.own_identity(),
+                ht_transport::OpClass::Input,
+                false,
+            )
+            .is_ok()
+        });
+        if !authorized {
+            log::warn!(
+                "拒絕未授權的 pipe 連線 pid={:?} image={:?}",
+                peer.as_ref().and_then(|peer| peer.pid),
+                peer.as_ref().and_then(|peer| peer.image_name())
+            );
+            drop(pipe);
+            if engine.is_shutdown() || engine.is_drain_done() {
+                break;
+            }
+            continue;
+        }
+        let Some(mut connection) = engine.try_accept() else {
+            // 超過 --max-connections：丟掉這個已連上的 instance；
+            // 既有 worker 與 idle instance 不受影響。
             drop(pipe);
             continue;
         };
+        if let Some(peer) = peer {
+            connection.set_peer_identity(peer);
+        }
         log::debug!("接受 named pipe 連線");
         let handle = pipe.handle.as_raw_handle() as isize;
         connection.set_disconnect(Arc::new(move || cancel_io(handle)));

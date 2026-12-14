@@ -44,8 +44,8 @@ use crate::zh::keyboard::Keyboard;
 use crate::zh::select::SelectOptions;
 use crate::zh::syllable::{class_of, parse_reading, Class, Syllable};
 
-use super::zh::zh_syllable_groups;
 use super::ZhEngine;
+use super::{r#trait::FuzzyCache, zh::zh_syllable_groups};
 
 /// 注音組裝需要的 `Session` 狀態借用。
 ///
@@ -101,7 +101,7 @@ pub(crate) struct ZhAssembly<'a> {
     /// 注音視窗快取。
     pub zh_window: &'a mut Option<ZhWindowState>,
     /// 模糊音候選快取。
-    pub fuzzy_cache: &'a RefCell<Option<(Vec<String>, Vec<Candidate>)>>,
+    pub fuzzy_cache: &'a RefCell<FuzzyCache>,
     /// 待套用／已套用的顯示快照。
     pub unit_override: &'a mut Option<UnitOverride>,
     // ── 可寫：組裝輸出 ──
@@ -162,7 +162,7 @@ pub(crate) struct ZhChoiceView<'a> {
     /// 目前顯示 unit（讀音反推範圍）。
     pub units: &'a [DisplayUnit],
     /// 模糊音候選快取。
-    pub fuzzy_cache: &'a RefCell<Option<(Vec<String>, Vec<Candidate>)>>,
+    pub fuzzy_cache: &'a RefCell<FuzzyCache>,
     /// 設定。
     pub config: &'a SessionConfig,
     /// 學習提示（候選排序）；`prepare` 已折進 rank 鍵，引擎不再讀 personal。
@@ -477,16 +477,13 @@ impl ZhEngine {
     /// [`LanguageEngine::candidates`](super::LanguageEngine::candidates) 的
     /// 整段守衛與局部選字使用。學習提示與 [`retrim_zh_candidates`] 一致，
     /// 隨 [`ZhAssembly`] 帶入（P8a：排序讀 `hint.rank`，引擎不再讀 personal）。
-    pub(crate) fn assemble_candidates(
-        &mut self,
-        anchor: usize,
-        assembly: &mut ZhAssembly<'_>,
-    ) -> Vec<Candidate> {
+    pub(crate) fn assemble_candidates(&mut self, anchor: usize, assembly: &mut ZhAssembly<'_>) {
+        // PERF-4③：舊版回傳 `last_candidates.clone()`，唯一呼叫端直接丟棄，
+        // 每鍵白複製整份候選；改不回傳，清單已在 `assembly.candidates`。
         self.rebuild_zh_inner(anchor, assembly);
         self.last_candidates = assembly.candidates.clone();
         self.last_units = assembly.units.len();
         self.groups = zh_syllable_groups(assembly.units, assembly.syllables).unwrap_or_default();
-        self.last_candidates.clone()
     }
 
     /// 注音顯示與候選共用的排序：nbest → 個人學習 → rerank。
@@ -507,7 +504,7 @@ impl ZhEngine {
             // boost（surface＋reading＋context／clause 的總和，上限
             // `learn::hint::BOOST_TOTAL_CAP`）：boost 是 rank 之外的額外一層，
             // group 仍是主排序鍵，被跳過的詞不會因 boost 回到較高群組。
-            hypotheses.sort_by_key(|item| {
+            hypotheses.sort_by_cached_key(|item| {
                 let rank = hint.rank(&item.text, reading);
                 let boost = hint.boost_lift(&item.text, reading);
                 (
@@ -916,11 +913,12 @@ impl ZhEngine {
             at.unwrap_or(a.base.len()).min(a.base.len())
         };
         *a.zh_window = Some(ZhWindowState {
-            key: ZhWindowKey {
-                readings: readings.clone(),
-                locks: a.locks.clone(),
-                rank_epoch: *a.zh_rank_epoch,
-            },
+            key: ZhWindowKey::new(
+                readings.clone(),
+                a.locks.clone(),
+                *a.zh_rank_epoch,
+                a.config,
+            ),
             segments: display_segments.clone(),
             unit_count: 0,
             segment_count: 0,
@@ -1443,7 +1441,7 @@ impl ZhEngine {
             10.0
         };
         let bonus = (options.weight * score * 1000.0).round() as i32;
-        hypotheses.sort_by_key(|hypothesis| {
+        hypotheses.sort_by_cached_key(|hypothesis| {
             let preferred = options
                 .prefer
                 .iter()
@@ -1460,21 +1458,24 @@ impl ZhEngine {
     pub(crate) fn fuzzy_candidates(
         &self,
         readings: &[String],
-        fuzzy_cache: &RefCell<Option<(Vec<String>, Vec<Candidate>)>>,
+        fuzzy_cache: &RefCell<FuzzyCache>,
         config: &SessionConfig,
     ) -> Vec<Candidate> {
+        // PERF-5：快取鍵補 `fuzzy_pairs`——舊鍵只有讀音，設定改了模糊音
+        // 配對仍回舊候選。
         let cached = fuzzy_cache
             .borrow()
             .as_ref()
-            .filter(|(key, _)| key.as_slice() == readings)
+            .filter(|(key, _)| key.0.as_slice() == readings && key.1 == config.fuzzy_pairs)
             .map(|(_, candidates)| candidates.clone());
         if let Some(candidates) = cached {
             return candidates;
         }
         let candidates = self.compute_fuzzy_candidates(readings, config);
-        fuzzy_cache
-            .borrow_mut()
-            .replace((readings.to_vec(), candidates.clone()));
+        fuzzy_cache.borrow_mut().replace((
+            (readings.to_vec(), config.fuzzy_pairs.clone()),
+            candidates.clone(),
+        ));
         candidates
     }
 
@@ -2324,6 +2325,11 @@ pub(crate) fn strip_range_surface(surface: &str, prefix: &str, suffix: &str) -> 
 
 /// BopoMola 的 log10 扣分換成 ht 的詞典成本（`-ln(p) × 1000`）。
 pub(crate) fn log10_cost(delta: f64) -> i32 {
+    // PERF-6：NaN delta 舊版 `as i32` 變 0（無扣分、假裝原讀音）；
+    // 非有限值給最大扣分，寧可排最後也不要冒充最佳。
+    if !delta.is_finite() {
+        return i32::MAX / 2;
+    }
     (delta * std::f64::consts::LN_10 * 1000.0).round() as i32
 }
 

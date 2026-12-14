@@ -60,8 +60,9 @@ pub struct GoldenOptions {
 
 /// 注音 golden 的 43 個案例。
 ///
-/// 直接從 `cases.json` 載入，逐題跑按鍵序列，最後比對 `expected/*.jsonl`
-/// 的所有 commit 串接結果。任何一題失敗都不影響其他題。
+/// 直接從 `cases.json` 載入，逐題跑按鍵序列，逐步比對 `expected/*.jsonl`
+/// 的 preedit、游標與候選清單（順序與內容）再加 commit 串接；見
+/// `compare_golden_steps`。任何一題失敗都不影響其他題。
 ///
 /// 預設用 golden 自帶的 TSV 詞庫（沒有 bigram），因此基準分數不變；
 /// `data` 改用二進位資料包（同層有 `<資料包>-bigram/lm.bin` 時一併接上），
@@ -147,22 +148,47 @@ pub fn zh_golden(options: GoldenOptions, out: &mut dyn Write) -> Result<(), CliE
                 .join("expected")
                 .join(format!("{}.jsonl", case.name)),
         );
-        let (actual, supported) = match outcome {
-            Ok(commits) => (commits.concat(), true),
+        let expected_steps = read_expected_steps(
+            &golden_dir
+                .join("expected")
+                .join(format!("{}.jsonl", case.name)),
+        );
+        let (actual, supported, step_mismatch, blessed) = match outcome {
+            Ok(drive) => {
+                let mismatch = compare_golden_steps(&drive.steps, &expected_steps);
+                let commits = drive.commits.concat();
+                (commits, true, mismatch, Some(drive))
+            }
             Err(message) => {
                 failures.push((
                     case.name.clone(),
                     expected.clone(),
                     format!("未支援：{message}"),
                 ));
-                (String::new(), false)
+                (String::new(), false, None, None)
             }
         };
-        let exact = supported && actual == expected;
+        let exact = supported && actual == expected && step_mismatch.is_none();
+        // EVAL-2：`HT_BLESS_ZH_GOLDEN=1` 只重寫不一致的案例（理由見 README）。
+        if !exact {
+            if let (Some(drive), true) = (&blessed, bless_enabled()) {
+                write_blessed_golden(
+                    &golden_dir
+                        .join("expected")
+                        .join(format!("{}.jsonl", case.name)),
+                    &case.name,
+                    drive,
+                )?;
+            }
+        }
         if exact {
             passed += 1;
         } else if supported {
-            failures.push((case.name.clone(), expected.clone(), actual.clone()));
+            let detail = match &step_mismatch {
+                Some(message) => format!("{actual}（步驟比對失敗：{message}）"),
+                None => actual.clone(),
+            };
+            failures.push((case.name.clone(), expected.clone(), detail));
         }
         durations.push(duration_ms);
         items.push(CaseResult {
@@ -238,7 +264,7 @@ pub fn zh_golden(options: GoldenOptions, out: &mut dyn Write) -> Result<(), CliE
     gate.map_or(Ok(()), |message| Err(CliError::eval(message)))
 }
 
-/// golden 驗收門檻：案例數必須是 45，且每一題都要通過。
+/// golden 驗收門檻：案例數必須是 43，且每一題都要通過。
 fn golden_gate(passed: usize, n: usize) -> Option<String> {
     const EXPECTED_CASES: usize = 43;
     if n != EXPECTED_CASES {
@@ -1107,36 +1133,107 @@ fn file_sha256(path: &Path) -> String {
     ht_eval::sha256_hex(&raw)
 }
 
-/// 跑一個 golden 案例，回傳依序的 commit 字串。
-fn drive_case(session: &mut Session, actions: &[GoldenAction]) -> Result<Vec<String>, String> {
+/// 一個 golden 步驟結束時的畫面狀態：組字、游標與候選清單（顯示順序）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GoldenStep {
+    preedit: String,
+    cursor_rune: usize,
+    cursor_utf16: usize,
+    /// 這一步候選窗是否開著（`navigating`）；bless 用它決定要不要寫 candidates。
+    navigating: bool,
+    candidates: Vec<String>,
+}
+
+fn capture_step(session: &Session) -> GoldenStep {
+    let snapshot = session.snapshot();
+    GoldenStep {
+        preedit: snapshot.preedit.clone(),
+        cursor_rune: snapshot.cursor_rune,
+        cursor_utf16: snapshot.cursor_utf16,
+        navigating: snapshot.navigating,
+        candidates: snapshot
+            .candidates
+            .iter()
+            .map(|candidate| candidate.surface.clone())
+            .collect(),
+    }
+}
+
+/// 跑完一個 golden 案例的結果：commit 串接與每一步的畫面狀態。
+struct DriveOutcome {
+    commits: Vec<String>,
+    steps: Vec<GoldenStep>,
+    /// 每一步的來源（`syllables ㄐㄧㄣ`、`key Down` 等），bless 寫回註解用。
+    labels: Vec<String>,
+    /// 每一步是否直接產生 commit（Enter 送出、選單）。
+    step_commits: Vec<Option<String>>,
+}
+
+/// 跑一個 golden 案例，回傳依序的 commit 與每一步狀態。步驟切分與
+/// expected JSONL 相同：`syllables` 每個音節一步，其餘 action 一步。
+fn drive_case(session: &mut Session, actions: &[GoldenAction]) -> Result<DriveOutcome, String> {
     let mut commits = Vec::new();
+    let mut steps = Vec::new();
+    let mut labels = Vec::new();
+    let mut step_commits: Vec<Option<String>> = Vec::new();
     for action in actions {
         if !action.syllables.is_empty() {
-            type_syllables(session, &action.syllables)?;
+            type_syllables(
+                session,
+                &action.syllables,
+                &mut steps,
+                &mut labels,
+                &mut step_commits,
+            )?;
         } else if !action.bare.is_empty() {
             type_bare(session, &action.bare)?;
+            steps.push(capture_step(session));
+            labels.push(format!("bare {}", action.bare));
+            step_commits.push(None);
         } else if !action.keys.is_empty() {
             for ch in action.keys.chars() {
                 session.press(Key::char(ch, false));
             }
+            steps.push(capture_step(session));
+            labels.push(format!("keys {}", action.keys));
+            step_commits.push(None);
         } else if !action.key.is_empty() {
+            let mut commit = None;
             if let Some(key) = named_key(&action.key)? {
                 session.press(key);
                 if key.code == KeyCode::Enter {
                     let text = session.commit();
                     if !text.is_empty() {
-                        commits.push(text);
+                        commits.push(text.clone());
+                        commit = Some(text);
                     }
                 }
             }
+            steps.push(capture_step(session));
+            labels.push(format!("key {}", action.key));
+            step_commits.push(commit);
         } else if let Some(request) = &action.request {
             apply_request(session, request)?;
+            steps.push(capture_step(session));
+            labels.push(format!("request {}", request));
+            step_commits.push(None);
         }
     }
-    Ok(commits)
+    Ok(DriveOutcome {
+        commits,
+        steps,
+        labels,
+        step_commits,
+    })
 }
 
-fn type_syllables(session: &mut Session, reading: &str) -> Result<(), String> {
+fn type_syllables(
+    session: &mut Session,
+    reading: &str,
+    steps: &mut Vec<GoldenStep>,
+    labels: &mut Vec<String>,
+    step_commits: &mut Vec<Option<String>>,
+) -> Result<(), String> {
     let keyboard = Keyboard::standard();
     for syllable in ht_core::zh::syllable::parse_reading(reading) {
         let keys = keyboard
@@ -1145,6 +1242,9 @@ fn type_syllables(session: &mut Session, reading: &str) -> Result<(), String> {
         for ch in keys.chars() {
             session.press(Key::char(ch, false));
         }
+        steps.push(capture_step(session));
+        labels.push(format!("syllables {}", syllable.as_str()));
+        step_commits.push(None);
     }
     Ok(())
 }
@@ -1274,6 +1374,81 @@ fn apply_request(session: &mut Session, request: &serde_json::Value) -> Result<(
     }
 }
 
+/// EVAL-2 重 bless：`HT_BLESS_ZH_GOLDEN=1` 時啟用。
+fn bless_enabled() -> bool {
+    matches!(
+        std::env::var("HT_BLESS_ZH_GOLDEN"),
+        Ok(value) if !value.is_empty() && value != "0"
+    )
+}
+
+/// 用目前行為重寫一個 golden 的 expected JSONL。
+///
+/// 只保留檔頭的 `# case:`／`# note:`，逐步重寫 `# step` 與 JSON：preedit
+/// （style 統一 `normal`）、cursor、候選窗開著時（`navigating`）的候選
+/// text，以及這一步直接送出的 commit。理由要寫回 README，不能只改檔案。
+fn write_blessed_golden(path: &Path, name: &str, drive: &DriveOutcome) -> Result<(), CliError> {
+    let header: Vec<String> = std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .take_while(|line| line.starts_with('#') && !line.starts_with("# step"))
+        .map(str::to_string)
+        .collect();
+    let mut out = String::new();
+    if header.is_empty() {
+        out.push_str(&format!("# case: {name}\n"));
+    } else {
+        for line in &header {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    for (index, step) in drive.steps.iter().enumerate() {
+        let label = drive.labels.get(index).map(String::as_str).unwrap_or("");
+        out.push_str(&format!("# step {:02} {label}\n", index + 1));
+        let preedit = if step.preedit.is_empty() {
+            serde_json::json!([])
+        } else {
+            serde_json::json!([{ "text": step.preedit, "style": "normal" }])
+        };
+        let mut object = serde_json::Map::new();
+        object.insert("revision".into(), serde_json::json!(0));
+        object.insert("handled".into(), serde_json::json!(true));
+        object.insert("preedit".into(), preedit);
+        object.insert(
+            "cursor".into(),
+            serde_json::json!({ "rune": step.cursor_rune, "utf16": step.cursor_utf16 }),
+        );
+        if let Some(Some(commit)) = drive.step_commits.get(index) {
+            object.insert("commit".into(), serde_json::json!(commit));
+        }
+        if step.navigating {
+            let items: Vec<serde_json::Value> = step
+                .candidates
+                .iter()
+                .enumerate()
+                .map(|(id, text)| serde_json::json!({ "id": id, "text": text }))
+                .collect();
+            object.insert(
+                "candidates".into(),
+                serde_json::json!({
+                    "items": items,
+                    "page": 0,
+                    "pages": 1,
+                    "start": 0,
+                    "length": 1,
+                    "highlight": 0,
+                }),
+            );
+        }
+        object.insert("mode".into(), serde_json::json!("zhuyin"));
+        out.push_str(&serde_json::Value::Object(object).to_string());
+        out.push('\n');
+    }
+    std::fs::write(path, out)
+        .map_err(|err| CliError::eval(format!("重 bless 失敗：{}：{err}", path.display())))
+}
+
 /// 讀 `expected/*.jsonl` 的所有 commit，依序串接。
 fn read_expected(path: &Path) -> String {
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -1291,6 +1466,110 @@ fn read_expected(path: &Path) -> String {
         }
     }
     out
+}
+
+/// expected JSONL 的一步：組字、游標與候選（照錄製當下的協定快照）。
+struct ExpectedStep {
+    preedit: String,
+    cursor_rune: usize,
+    candidates: Option<Vec<String>>,
+}
+
+/// 讀 `expected/*.jsonl` 的每一步畫面狀態（略過 `#` 註解行）。
+fn read_expected_steps(path: &Path) -> Vec<ExpectedStep> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut steps = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let preedit = value
+            .get("preedit")
+            .and_then(|preedit| preedit.as_array())
+            .map(|segments| {
+                segments
+                    .iter()
+                    .filter_map(|segment| segment.get("text").and_then(|text| text.as_str()))
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        let cursor_rune = value
+            .get("cursor")
+            .and_then(|cursor| cursor.get("rune"))
+            .and_then(|rune| rune.as_u64())
+            .unwrap_or(0) as usize;
+        let candidates = value.get("candidates").map(|candidates| {
+            candidates
+                .get("items")
+                .and_then(|items| items.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.get("text").and_then(|text| text.as_str()))
+                        .map(str::to_string)
+                        .collect::<Vec<String>>()
+                })
+                .unwrap_or_default()
+        });
+        steps.push(ExpectedStep {
+            preedit,
+            cursor_rune,
+            candidates,
+        });
+    }
+    steps
+}
+
+/// 逐步全比：步數、preedit、游標（rune）與候選清單（順序與內容）都要相同。
+/// 回傳第一個不一致的說明。
+///
+/// expected JSONL 是前身 `0c-ime` 錄下的協定快照；2026-12-14 起改成逐步全比
+/// （EVAL-2）。漂移的案例逐一重 bless 並在 `testdata/golden/zh/README.md` 與
+/// 案例檔頭記理由；不允許用「只比 commit」掩蓋退步。
+fn compare_golden_steps(actual: &[GoldenStep], expected: &[ExpectedStep]) -> Option<String> {
+    let mut diffs: Vec<String> = Vec::new();
+    if actual.len() != expected.len() {
+        diffs.push(format!(
+            "步數不符：實際 {} 步，expected {} 步",
+            actual.len(),
+            expected.len()
+        ));
+        return Some(diffs.join("；"));
+    }
+    for (index, (got, want)) in actual.iter().zip(expected).enumerate() {
+        let step = index + 1;
+        if got.preedit != want.preedit {
+            diffs.push(format!(
+                "第 {step} 步 preedit 應為 {:?}，實際 {:?}",
+                want.preedit, got.preedit
+            ));
+        }
+        if got.cursor_rune != want.cursor_rune {
+            diffs.push(format!(
+                "第 {step} 步游標應為 rune {}，實際 {}",
+                want.cursor_rune, got.cursor_rune
+            ));
+        }
+        if let Some(want_candidates) = &want.candidates {
+            if got.candidates != *want_candidates {
+                diffs.push(format!(
+                    "第 {step} 步候選應為 {want_candidates:?}，實際 {:?}",
+                    got.candidates
+                ));
+            }
+        }
+    }
+    if diffs.is_empty() {
+        None
+    } else {
+        Some(diffs.join("；"))
+    }
 }
 
 fn case_reading(actions: &[GoldenAction]) -> String {
@@ -1427,6 +1706,62 @@ mod tests {
         assert!(short.contains("42/43"), "{short}");
         let wrong_count = golden_gate(42, 42).expect("案例數不是 43 要失敗");
         assert!(wrong_count.contains("43"), "{wrong_count}");
+    }
+
+    /// 鎖住現行注音候選的相對順序與第一名；expected JSONL 已逐步全比，
+    /// 這裡再對選字模型關閉時的排序做一次明確斷言。
+    #[test]
+    fn zh_golden_candidate_order_is_locked() {
+        let dir = data::golden_testdata_dir(None).expect("golden 目錄");
+        let golden_dir = dir.join("golden/zh");
+        let suite = load_golden_zh(&golden_dir).expect("載入 zh golden");
+        let resources =
+            data::load_zh_resources(&golden_dir.join("data")).expect("載入 golden 詞庫");
+        data::disable_select_model();
+        let drive_named = |name: &str| -> Vec<Vec<String>> {
+            let case = suite
+                .cases()
+                .iter()
+                .find(|case| case.name == name)
+                .unwrap_or_else(|| panic!("找不到案例 {name}"));
+            let mut config = data::zh_session_config(Mode::Mixed, &resources);
+            apply_options(&mut config, &case.options, false, None);
+            apply_seed(&mut config, case.seed.as_ref());
+            let mut session = Session::new(config);
+            session.set_output_simplified(case.options.simplified);
+            let outcome = drive_case(&mut session, &case.actions).expect("驅動案例");
+            outcome
+                .steps
+                .into_iter()
+                .map(|step| step.candidates)
+                .filter(|candidates| !candidates.is_empty())
+                .collect()
+        };
+        // 選字模型是全域狀態、與其他測試並行時清單長度可能不同；鎖的是
+        // 注音候選的相對順序與第一名，不鎖 Mixed 混入項的精確位置。
+        let assert_order = |name: &str, want: &[&str]| {
+            let got = &drive_named(name)[0];
+            assert_eq!(
+                got.first().map(String::as_str),
+                want.first().copied(),
+                "{name} 第一名：{got:?}"
+            );
+            let positions: Vec<usize> = want
+                .iter()
+                .map(|item| {
+                    got.iter()
+                        .position(|candidate| candidate == item)
+                        .unwrap_or_else(|| panic!("{name} 候選應含 {item}：{got:?}"))
+                })
+                .collect();
+            assert!(
+                positions.windows(2).all(|pair| pair[0] < pair[1]),
+                "{name} 候選相對順序應為 {want:?}：{got:?}"
+            );
+        };
+        assert_order("candidates-first-tone", &["機", "基", "積", "雞"]);
+        assert_order("fuzzy-select", &["宗", "中", "ㄗㄨㄥ"]);
+        assert_order("learning-select-preference", &["景", "井", "警", "ㄐㄧㄥˇ"]);
     }
 
     #[test]

@@ -30,6 +30,8 @@ fn inputs(
         registry_override,
         sid: sid.map(str::to_string),
         warn_missing_sid: true,
+        session_id: Some(1),
+        allow_override: true,
     }
 }
 
@@ -57,13 +59,13 @@ fn tip_and_engine_agree_for_env_registry_and_sid_inputs() {
         (
             "機碼未設定，用 SID",
             inputs(None, RegistryOverride::Unset, sid),
-            r"\\.\pipe\hachitype-1001",
+            r"\\.\pipe\hachitype-S-1-5-21-1111-2222-3333-1001-s1",
             false,
         ),
         (
             "機碼讀取失敗，退回 SID",
             inputs(None, RegistryOverride::Failed("機碼讀取失敗".into()), sid),
-            r"\\.\pipe\hachitype-1001",
+            r"\\.\pipe\hachitype-S-1-5-21-1111-2222-3333-1001-s1",
             true,
         ),
         (

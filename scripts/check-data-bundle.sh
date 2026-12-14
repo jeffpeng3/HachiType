@@ -15,7 +15,9 @@
 #   - build-zh-bigram/manifest.json 存在（測試用 ht_data::zh::Manifest 驗 lexicon）
 #   - ja-src/lexicon/words.tsv、ja-src/connection.tsv 存在（日文策展詞典測試）
 #   - 不含 packs/ja-lexicon-public-core.pack（測試只用出貨的 mozc pack）
-#   - 根 manifest 的 shipped 清單正好 13 筆，且與 installer/hachitype.iss 的 data/ 條目一致
+#   - 根 manifest 的 shipped 清單正好 15 筆（含 bigram／JA pack manifest），且與 installer/hachitype.iss 的 data/ 條目一致
+#   - 每個 shipped 檔案重算 SHA-256 對 manifest（cache hit 也跑；不只比 size，
+#     也不讓 manifest 自驗——bundle 本身另對 workflow env 的寫死 SHA）
 #     （bundle 可含 ht-testdata/、ja-src/ 等 test-only 資料，安裝檔只取 shipped）
 #   - build-zh/lm.bin 不存在（unigram 已退役）
 #   - english/words.bin、english/manifest.json、english/NOTICE.txt 存在
@@ -64,7 +66,7 @@ fail() {
 }
 
 rebuild_hint() {
-    echo "請在資料根目錄重跑 scripts/build-data-bundle.sh <資料根目錄> <輸出.tar.zst>，再更新 repo variable HT_DATA_BUNDLE_URL 與 HT_DATA_BUNDLE_SHA256。" >&2
+    echo "請在資料根目錄重跑 scripts/build-data-bundle.sh <資料根目錄> <輸出.tar.zst>，再更新 .github/workflows/ci.yml 與 release.yml env 的 HT_DATA_BUNDLE_URL／HT_DATA_BUNDLE_SHA256 寫死常數。" >&2
 }
 
 # 資料包本身的 SHA-256。
@@ -156,11 +158,10 @@ from pathlib import Path, PurePosixPath
 manifest_path = Path(sys.argv[1])
 root = Path(sys.argv[2])
 iss_path = Path(sys.argv[3])
-expected_shipped_count = 13
+expected_shipped_count = 15
 test_only = (
     "ht-testdata/",
     "ja-src/",
-    "build-zh-bigram/manifest.json",
     "opencc/",
     "packs/ja-lexicon-public-core.pack",
     "packs/ja-lexicon-public-core.manifest.json",
@@ -169,6 +170,9 @@ required = [
     "build-zh/lexicon.bin",
     "build-zh/manifest.json",
     "build-zh-bigram/lm.bin",
+    "build-zh-bigram/manifest.json",
+    "packs/ja-lexicon-mozc-v2.pack",
+    "packs/ja-lexicon-mozc-v2.manifest.json",
     "english/words.bin",
     "english/manifest.json",
     "english/NOTICE.txt",
@@ -226,6 +230,26 @@ for entry in files:
         print(
             f"::error::根 manifest 的 shipped 檔案 size 不符：{relative}"
             f"（預期 {expected_bytes} bytes，實際 {actual_bytes} bytes）"
+        )
+        errors += 1
+        continue
+    # 重算 SHA-256：cache hit 路徑沒有 bundle 檔可比，這裡是逐檔防線；
+    # 同大小替換必須在這裡紅，不能只比 size。
+    expected_sha = entry.get("sha256")
+    if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+        print(f"::error::根 manifest 的 shipped 檔案沒有合法 sha256：{relative}")
+        errors += 1
+        continue
+    import hashlib
+
+    digest = hashlib.sha256()
+    with target.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != expected_sha.lower():
+        print(
+            f"::error::根 manifest 的 shipped 檔案 SHA-256 不符：{relative}"
+            f"（預期 {expected_sha}，實際 {digest.hexdigest()}）"
         )
         errors += 1
 

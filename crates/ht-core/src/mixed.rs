@@ -1910,10 +1910,8 @@ fn has_ascii_upper(s: &str) -> bool {
 pub struct Config {
     /// 轉換後日文與英文之間的空白規則。
     pub spacing: Spacing,
-    /// 詞表英文詞照字面處理的最短長度；0 代表 3。
-    pub min_english_len: usize,
-    /// 讓合法羅馬字優先於詞表英文詞。
-    pub prefer_kana: bool,
+    // PERF-6：`min_english_len`／`prefer_kana` 從未被讀取（英文詞一律
+    // 照字面、羅馬字判定不看偏好），已刪欄位而非假裝接上；行為不變。
     /// 單次查詢的候選上限；0 代表 8。
     pub max_candidates: usize,
 }
@@ -1922,8 +1920,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             spacing: Spacing::None,
-            min_english_len: 3,
-            prefer_kana: false,
             max_candidates: 8,
         }
     }
@@ -1932,9 +1928,6 @@ impl Default for Config {
 impl Config {
     fn normalized(&self) -> Config {
         let mut cfg = self.clone();
-        if cfg.min_english_len == 0 {
-            cfg.min_english_len = 3;
-        }
         if cfg.max_candidates == 0 {
             cfg.max_candidates = 8;
         }
@@ -4568,10 +4561,7 @@ mod tests {
                 .map(|word| Word::new(*word, 1.0e9)),
         );
         let english = English::new(Some(dict));
-        let router = Router::new().with_english(&english).with_config(Config {
-            min_english_len: 1,
-            ..Config::default()
-        });
+        let router = Router::new().with_english(&english);
         for case in cases {
             let name = case["name"].as_str().unwrap_or("?");
             let input = case["input"].as_str().unwrap_or("");

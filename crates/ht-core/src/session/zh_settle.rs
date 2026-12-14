@@ -249,7 +249,8 @@ pub trait SettleExecutor: Send + Sync {
 
     /// 同步排空：把 queued 的請求算完並回傳結果（測試／CI 用）。
     ///
-    /// 同步執行器直接算；執行緒執行器等待目前工作完成。
+    /// 同步執行器直接算；執行緒執行器有界等待（最多約 200ms）目前工作，
+    /// 逾時回傳已完成的部分，不無限阻塞呼叫端。
     fn flush(&self) -> Vec<SettleResult>;
 }
 
@@ -308,7 +309,7 @@ pub struct ThreadExecutor {
 
 struct ThreadInner {
     cmd_tx: Option<Sender<SettleRequest>>,
-    result_rx: Option<Receiver<SettleResult>>,
+    result_rx: Option<Receiver<Option<SettleResult>>>,
     queued: Option<SettleRequest>,
     running: bool,
 }
@@ -327,18 +328,27 @@ impl ThreadExecutor {
     }
 
     /// 第一次使用時 spawn worker。
-    fn ensure_spawn(inner: &mut ThreadInner) {
+    /// spawn 失敗回 `false` 不 panic（ST-2）：呼叫端把這次請求當失敗重置。
+    fn ensure_spawn(inner: &mut ThreadInner) -> bool {
         if inner.cmd_tx.is_some() {
-            return;
+            return true;
         }
         let (cmd_tx, cmd_rx) = mpsc::channel::<SettleRequest>();
-        let (result_tx, result_rx) = mpsc::channel::<SettleResult>();
-        std::thread::Builder::new()
+        let (result_tx, result_rx) = mpsc::channel::<Option<SettleResult>>();
+        match std::thread::Builder::new()
             .name("ht-zh-settle".to_string())
             .spawn(move || worker(cmd_rx, result_tx))
-            .expect("spawn ht-zh-settle worker");
-        inner.cmd_tx = Some(cmd_tx);
-        inner.result_rx = Some(result_rx);
+        {
+            Ok(_) => {
+                inner.cmd_tx = Some(cmd_tx);
+                inner.result_rx = Some(result_rx);
+                true
+            }
+            Err(err) => {
+                log::warn!("無法啟動 zh-settle worker：{err}");
+                false
+            }
+        }
     }
 }
 
@@ -349,10 +359,11 @@ impl Default for ThreadExecutor {
 }
 
 /// worker 迴圈：收一個請求、解碼、回傳結果；通道關閉就結束。
-fn worker(cmd_rx: Receiver<SettleRequest>, result_tx: Sender<SettleResult>) {
+fn worker(cmd_rx: Receiver<SettleRequest>, result_tx: Sender<Option<SettleResult>>) {
     while let Ok(request) = cmd_rx.recv() {
-        if let Some(result) = redecode_full(&request) {
-            let _ = result_tx.send(result);
+        // ST-2：每個請求必回覆（失敗回 None），running 才不會永遠卡住。
+        if result_tx.send(redecode_full(&request)).is_err() {
+            log::debug!("settle 結果無人接收（session 已結束）");
         }
     }
 }
@@ -360,15 +371,27 @@ fn worker(cmd_rx: Receiver<SettleRequest>, result_tx: Sender<SettleResult>) {
 impl SettleExecutor for ThreadExecutor {
     fn submit(&self, request: SettleRequest) -> bool {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        Self::ensure_spawn(&mut inner);
+        if !Self::ensure_spawn(&mut inner) {
+            inner.running = false;
+            inner.queued = None;
+            return false;
+        }
         if inner.running {
             // 1 running：新請求進 queued（覆蓋舊 queued＝「新輸入丟掉 queued」）。
             inner.queued = Some(request);
             return true;
         }
         inner.running = true;
-        if let Some(cmd_tx) = inner.cmd_tx.as_ref() {
-            let _ = cmd_tx.send(request);
+        let sent = inner
+            .cmd_tx
+            .as_ref()
+            .is_some_and(|cmd_tx| cmd_tx.send(request).is_ok());
+        if !sent {
+            // 通道已斷（worker 死了）：重置狀態，下次 submit 重新 spawn。
+            inner.running = false;
+            inner.cmd_tx = None;
+            inner.result_rx = None;
+            return false;
         }
         true
     }
@@ -379,22 +402,34 @@ impl SettleExecutor for ThreadExecutor {
         match rx.try_recv() {
             Ok(result) => {
                 inner.running = false;
-                // 有 queued 就接上。
+                // 有 queued 就接上；送失敗就重置，不卡 running。
                 if let Some(next) = inner.queued.take() {
-                    inner.running = true;
-                    if let Some(cmd_tx) = inner.cmd_tx.as_ref() {
-                        let _ = cmd_tx.send(next);
+                    let sent = inner
+                        .cmd_tx
+                        .as_ref()
+                        .is_some_and(|cmd_tx| cmd_tx.send(next).is_ok());
+                    if sent {
+                        inner.running = true;
+                    } else {
+                        inner.cmd_tx = None;
+                        inner.result_rx = None;
                     }
                 }
-                Some(result)
+                result
             }
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Disconnected) => {
+                inner.running = false;
+                inner.queued = None;
+                inner.cmd_tx = None;
+                inner.result_rx = None;
+                None
+            }
         }
     }
 
     fn flush(&self) -> Vec<SettleResult> {
-        // 等待在飛的工作完成（production 用；測試用 [`SyncExecutor`]）。
+        // 有界等待在飛工作（最多 100×2ms）；逾時回已完成部分。
         let mut out = Vec::new();
         for _ in 0..100 {
             match self.poll() {
@@ -803,7 +838,12 @@ impl Session {
             return false;
         };
         settle.stats.requests += 1;
-        settle.executor.submit(request)
+        let submitted = settle.executor.submit(request);
+        if !submitted {
+            // ST-2：送出失敗重置停頓計時，避免 idle 每 tick 重試同一請求。
+            settle.last_input = None;
+        }
+        submitted
     }
 
     /// 下一鍵之前：收執行器已完成的結果並套用（執行緒執行緒的「下一鍵之前套用」）。
@@ -870,13 +910,27 @@ impl Session {
                 return false;
             };
             settle.stats.requests += 1;
-            settle.executor.submit(request);
-            settle.executor.flush()
+            if !settle.executor.submit(request) {
+                settle.last_input = None;
+                Vec::new()
+            } else {
+                settle.executor.flush()
+            }
         };
         let Some(result) = results.into_iter().next() else {
+            // ST-2：重解失敗重置停頓計時，下一次輸入後才再試。
+            if let Some(settle) = self.zh_settle.as_mut() {
+                settle.last_input = None;
+            }
             return false;
         };
-        self.apply_settle_result(result)
+        let applied = self.apply_settle_result(result);
+        if !applied {
+            if let Some(settle) = self.zh_settle.as_mut() {
+                settle.last_input = None;
+            }
+        }
+        applied
     }
 
     /// 防護：任一成立就丟棄（不送／不套用）。
@@ -980,11 +1034,12 @@ impl Session {
         // `zh_window` 設成整句範圍：下一鍵從這裡視窗，不重解前綴。
         self.sync_zh_locks();
         self.zh_window = Some(ZhWindowState {
-            key: ZhWindowKey {
-                readings: readings.clone(),
-                locks: self.locks.clone(),
-                rank_epoch: self.zh_rank_epoch,
-            },
+            key: ZhWindowKey::new(
+                readings.clone(),
+                self.locks.clone(),
+                self.zh_rank_epoch,
+                &self.config,
+            ),
             segments: result.segments.clone(),
             unit_count: completed,
             segment_count,
@@ -1007,6 +1062,8 @@ impl Session {
                 }
             }
         }
+        // ST-1：套用改變組字，epoch 前進讓其他在飛結果過期。
+        self.bump_epoch();
         true
     }
 }

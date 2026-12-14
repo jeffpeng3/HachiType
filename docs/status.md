@@ -1,6 +1,6 @@
 # 目前狀態
 
-最後更新：2026-12-08（對應版本 `0.2.3`）
+最後更新：2026-12-14（對應版本 `0.4.9`）
 
 這一頁只放現況與可查證的事實；版本細節見 [`CHANGELOG.md`](CHANGELOG.md)，模型與
 資料見 [`models.md`](models.md) 與 [`port/data.md`](port/data.md)。
@@ -9,9 +9,9 @@
 
 | 項目 | 現況 |
 |---|---|
-| 版本 | `0.2.3`（`Cargo.toml` 的 `[workspace.package] version`） |
+| 版本 | `0.4.9`（`Cargo.toml` 的 `[workspace.package] version`） |
 | Rust | 1.100.0（`rust-toolchain.toml`） |
-| workspace | 20 個成員，含 `ht-core`、`ht-engine`、`ht-tsf`、`ht-settings-ui`、`ht-cli` |
+| workspace | 22 個成員，含 `ht-core`、`ht-engine`、`ht-tsf`、`ht-settings-ui`、`ht-cli` |
 | 協定 | `PROTOCOL_VERSION = 7`（v7 凍結） |
 | 安裝 | Inno Setup per-machine `setup.exe`，x64 與 x86 兩份 TSF DLL |
 

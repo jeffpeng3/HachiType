@@ -171,34 +171,39 @@ fn restore_retired_rules(rules: &mut Rules) {
     rules.candidate_space = defaults.candidate_space;
 }
 
-/// 舊內建代號 `0c` 映射到現行代號：舊檔的內建 item 改寫 id、名稱與來源，
-/// `active` 指到 `0c` 的一併改寫。自訂 id（`custom-...`）不改。
-fn migrate_legacy_builtin_id(store: &mut ProfileStore) {
-    let legacy = inputstyle::LEGACY_BUILTIN_ID;
-    let current = inputstyle::BUILTIN_ID;
-    for profile in &mut store.items {
-        if profile.builtin && profile.id == legacy {
-            profile.id = current.to_string();
-            profile.name = inputstyle::BUILTIN_NAME.to_string();
-            if profile.source == legacy {
-                profile.source = current.to_string();
-            }
-        }
+/// 舊快照的規則值可能沿用快照的來源代號（已退休的內建風格代號）。來源已不在
+/// 目錄時把這種值映射到現行內建代號：`Rules::validate` 不認得舊值，不映射就
+/// 會把整份設定鎖成唯讀。其餘欄位（`candidate_navigation`、`shift_delete`、
+/// `up`、`tab`）都已退休，由 [`restore_retired_rules`] 補回預設。
+fn migrate_retired_rule_values(rules: &mut Rules, source: &str) {
+    if reserved(source) {
+        return;
     }
-    if store.active == legacy {
-        store.active = current.to_string();
+    if rules.punctuation == source {
+        rules.punctuation = inputstyle::BUILTIN_ID.to_string();
     }
 }
 
-/// 丟掉舊快照的退休值，並把退休規則欄位正規化。
-fn normalize_store(store: &mut ProfileStore) {
-    migrate_legacy_builtin_id(store);
-    for profile in &mut store.items {
-        profile
-            .values
-            .retain(|key, _| !RETIRED_PROFILE_VALUES.contains(&key.as_str()));
-        restore_retired_rules(&mut profile.rules);
+/// 這筆內建快照是不是「已退休」：`id` 與 `source` 都不在現行目錄，而且內容
+/// 完全讀得懂（`values` 只有現行或已退休的鍵、規則正規化後合法）。
+///
+/// 內容讀不懂（例如較新格式的新鍵或新規則值）就不算已退休，維持交給
+/// validation 判唯讀，不會因為丟掉而失去「不認得」的訊號。
+fn is_retired_builtin_snapshot(profile: &Profile) -> bool {
+    if !profile.builtin || reserved(&profile.id) || reserved(&profile.source) {
+        return false;
     }
+    if profile
+        .values
+        .keys()
+        .any(|key| !managed_key(key) && !RETIRED_PROFILE_VALUES.contains(&key.as_str()))
+    {
+        return false;
+    }
+    let mut rules = profile.rules.clone();
+    migrate_retired_rule_values(&mut rules, &profile.source);
+    restore_retired_rules(&mut rules);
+    rules.validate().is_ok()
 }
 
 /// 從序列化後的 `input_profile` 移除退休規則欄位。
@@ -307,6 +312,53 @@ fn only_keys(object: &serde_json::Map<String, Value>, allowed: &[&str]) -> bool 
 }
 
 impl Settings {
+    /// 已退休的內建風格快照：`id` 與 `source` 都已不在現行目錄。改名前的內建
+    /// 風格就是這個形狀；舊代號不再特別處理，整筆視為已退休值忽略（丟棄），
+    /// 不改名遷移。`active` 指到它時退回預設內建風格，快照值沿用目前設定
+    /// （扁平欄位），不得因此把設定鎖成唯讀。
+    ///
+    /// `source` 仍在目錄、只有 `id` 不在的情形不是已退休快照，而是本版不認得
+    /// 的較新格式，維持交給 validation 判唯讀。
+    fn retire_retired_builtin_snapshots(&self, store: &mut ProfileStore) {
+        let active = store.active.clone();
+        let mut active_retired = false;
+        store.items.retain(|profile| {
+            let retired = is_retired_builtin_snapshot(profile);
+            if retired && profile.id == active {
+                active_retired = true;
+            }
+            !retired
+        });
+        if !active_retired {
+            return;
+        }
+        store.active = inputstyle::BUILTIN_ID.to_string();
+        if store.items.iter().any(|profile| profile.id == store.active) {
+            return;
+        }
+        store.items.push(Profile {
+            id: inputstyle::BUILTIN_ID.to_string(),
+            name: inputstyle::BUILTIN_NAME.to_string(),
+            builtin: true,
+            source: inputstyle::BUILTIN_ID.to_string(),
+            version: inputstyle::VERSION,
+            values: self.profile_values(),
+            rules: inputstyle_default_rules(),
+        });
+    }
+
+    /// 丟掉舊快照的退休值、把退休的規則欄位正規化，並忽略已退休的內建快照。
+    fn normalize_store(&self, store: &mut ProfileStore) {
+        self.retire_retired_builtin_snapshots(store);
+        for profile in &mut store.items {
+            profile
+                .values
+                .retain(|key, _| !RETIRED_PROFILE_VALUES.contains(&key.as_str()));
+            migrate_retired_rule_values(&mut profile.rules, &profile.source);
+            restore_retired_rules(&mut profile.rules);
+        }
+    }
+
     /// 風格管理的設定值快照。
     pub(crate) fn profile_values(&self) -> BTreeMap<String, String> {
         let mut values = BTreeMap::new();
@@ -322,7 +374,7 @@ impl Settings {
     pub(crate) fn profile_store(&self) -> ProfileStore {
         if let Some(raw) = self.profiles.as_ref() {
             if let Ok(mut store) = serde_json::from_value::<ProfileStore>(raw.clone()) {
-                normalize_store(&mut store);
+                self.normalize_store(&mut store);
                 return store;
             }
         }
@@ -341,7 +393,7 @@ impl Settings {
     }
 
     pub(crate) fn put_profile_store(&mut self, mut store: ProfileStore) {
-        normalize_store(&mut store);
+        self.normalize_store(&mut store);
         let mut value = serde_json::to_value(store).ok();
         if let Some(raw) = value.as_mut() {
             strip_retired_rule_fields(raw);
@@ -530,18 +582,11 @@ impl Settings {
             self.read_only = true;
             return;
         };
-        // 舊內建代號先映射到現行代號，再進 validation；否則 `reserved` 不認得
-        // 舊 id，舊檔會被鎖成唯讀。
-        migrate_legacy_builtin_id(&mut store);
         // mixed_input、caps-lock-english 與 english-autocomplete 已從契約移除；
         // 舊快照的值直接丟棄，不進記憶體也不寫回，更不能因此把風格判成無效。
-        // 這一輪退休的 candidate／emoji／space 鍵也走同一條路。
-        for profile in &mut store.items {
-            profile
-                .values
-                .retain(|key, _| !RETIRED_PROFILE_VALUES.contains(&key.as_str()));
-            restore_retired_rules(&mut profile.rules);
-        }
+        // 這一輪退休的 candidate／emoji／space 鍵也走同一條路。已退休的內建
+        // 風格快照同樣在這裡丟棄，active 退回預設內建風格。
+        self.normalize_store(&mut store);
         if store.active.is_empty() || store.items.is_empty() || store.items.len() > 64 {
             self.read_only = true;
             return;
@@ -748,33 +793,74 @@ mod tests {
         );
     }
 
-    /// 舊版內建風格 id 是 `0c`、名稱是「靈犀注音」：改名後讀入舊檔時，active
-    /// 與內建 item 要映射到新 id 與新名稱，不得變成唯讀。
+    /// 舊版內建風格代號的佔位字串。實際代號不留在程式與測試裡（品牌字串
+    /// gate）；載入時只看「`id` 與 `source` 都不在現行目錄」就當成已退休的
+    /// 內建快照，不認得是哪一代。
+    const RETIRED_BUILTIN_ID: &str = "retired-builtin";
+
+    /// 已退休的內建風格快照（`id` 與 `source` 都不在現行目錄）不再改名遷移：
+    /// 整筆視為已退休值丟棄，active 指到它時退回預設內建風格，不得鎖成唯讀。
     #[test]
-    fn old_store_builtin_0c_migrates_to_hachitype() {
+    fn old_store_retired_builtin_snapshot_is_ignored_and_active_falls_back() {
         let mut settings = fresh_settings("linux");
         let mut raw = serde_json::to_value(settings.profile_store()).expect("序列化風格");
         let items = raw["items"].as_array_mut().expect("items 陣列");
         assert!(!items.is_empty(), "預設 store 要有風格");
         for item in items {
-            item["id"] = serde_json::json!("0c");
-            item["name"] = serde_json::json!("靈犀注音");
-            item["source"] = serde_json::json!("0c");
+            item["id"] = serde_json::json!(RETIRED_BUILTIN_ID);
+            item["source"] = serde_json::json!(RETIRED_BUILTIN_ID);
         }
-        raw["active"] = serde_json::json!("0c");
+        raw["active"] = serde_json::json!(RETIRED_BUILTIN_ID);
         settings.load_profiles(raw);
-        assert!(!settings.read_only(), "舊 0c 內建風格不得鎖成唯讀");
-        assert!(!settings.profile_invalid, "舊 0c 內建風格不得標成 invalid");
+        assert!(!settings.read_only(), "已退休的內建風格快照不得鎖成唯讀");
+        assert!(
+            !settings.profile_invalid,
+            "已退休的內建風格快照不得標成 invalid"
+        );
         let active = settings.active_profile("linux");
-        assert_eq!(active.id, "hachitype", "active 要指到新內建 id");
+        assert_eq!(active.id, "hachitype", "active 要退回預設內建風格");
         assert_eq!(active.name, "HachiType");
         assert!(active.builtin);
+        assert!(
+            !settings
+                .profile_store()
+                .items
+                .iter()
+                .any(|profile| profile.id == RETIRED_BUILTIN_ID),
+            "已退休的快照不得留在 store"
+        );
+        assert!(
+            settings.profile_locked("toggle-key", "linux"),
+            "退回預設內建風格後設定仍由風格鎖住"
+        );
     }
 
-    /// 自訂風格的 id 不改：active 指到舊 `custom-...` 的，載入後仍有效；只有
-    /// 內建 item 映射到新 id。
+    /// 已退休形狀的內建快照若內容讀不懂（新的 `values` 鍵、新的規則值），不能
+    /// 當已退休丟掉：維持唯讀，免得把不認得的設定吞掉。
     #[test]
-    fn old_store_custom_active_survives_and_builtin_migrates() {
+    fn unrecognized_builtin_snapshot_stays_read_only() {
+        for case in ["values-key", "rule-value"] {
+            let mut settings = fresh_settings("linux");
+            let mut raw = serde_json::to_value(settings.profile_store()).expect("序列化風格");
+            for item in raw["items"].as_array_mut().expect("items 陣列") {
+                item["id"] = serde_json::json!(RETIRED_BUILTIN_ID);
+                item["source"] = serde_json::json!(RETIRED_BUILTIN_ID);
+                if case == "values-key" {
+                    item["values"]["future-key"] = serde_json::json!("on");
+                } else {
+                    item["rules"]["punctuation"] = serde_json::json!("future");
+                }
+            }
+            raw["active"] = serde_json::json!(RETIRED_BUILTIN_ID);
+            settings.load_profiles(raw);
+            assert!(settings.read_only(), "{case} 讀不懂時要維持唯讀");
+        }
+    }
+
+    /// 自訂風格的 id 不改：active 指到自訂時載入後仍有效；已退休的內建快照
+    /// 丟棄，`profiles()` 仍由目錄提供預設內建風格。
+    #[test]
+    fn old_store_retired_builtin_is_dropped_and_custom_active_survives() {
         let mut settings = fresh_settings("linux");
         settings
             .profile_action(ProfileAction::Copy, "hachitype", "我的自訂", "linux")
@@ -787,9 +873,8 @@ mod tests {
         let mut raw = serde_json::to_value(settings.profile_store()).expect("序列化風格");
         for item in raw["items"].as_array_mut().expect("items 陣列") {
             if item["builtin"] == serde_json::json!(true) {
-                item["id"] = serde_json::json!("0c");
-                item["name"] = serde_json::json!("靈犀注音");
-                item["source"] = serde_json::json!("0c");
+                item["id"] = serde_json::json!(RETIRED_BUILTIN_ID);
+                item["source"] = serde_json::json!(RETIRED_BUILTIN_ID);
             }
         }
         settings.load_profiles(raw);
@@ -798,13 +883,42 @@ mod tests {
         assert_eq!(active.id, custom_id, "active 要仍指到自訂風格");
         assert_eq!(active.name, "我的自訂");
         let store = settings.profile_store();
-        let builtin = store
-            .items
-            .iter()
-            .find(|profile| profile.builtin)
-            .expect("要有內建風格");
-        assert_eq!(builtin.id, "hachitype");
+        assert!(
+            !store.items.iter().any(|p| p.id == RETIRED_BUILTIN_ID),
+            "已退休的內建快照要丟棄：{:?}",
+            store.items
+        );
+        let builtin = settings
+            .profiles("linux")
+            .into_iter()
+            .find(|profile| profile.builtin && profile.id == "hachitype")
+            .expect("目錄仍要有預設內建風格");
         assert_eq!(builtin.name, "HachiType");
+    }
+
+    /// 舊快照的規則值沿用已退休的來源代號時映射到現行內建代號：
+    /// `Rules::validate` 不認得舊值，不映射會把整份設定鎖成唯讀。
+    #[test]
+    fn old_store_retired_rule_values_map_to_current_builtin() {
+        let mut settings = fresh_settings("linux");
+        settings
+            .profile_action(ProfileAction::Copy, "hachitype", "我的自訂", "linux")
+            .expect("複製");
+        let mut raw = serde_json::to_value(settings.profile_store()).expect("序列化風格");
+        for item in raw["items"].as_array_mut().expect("items 陣列") {
+            item["source"] = serde_json::json!(RETIRED_BUILTIN_ID);
+            item["rules"]["punctuation"] = serde_json::json!(RETIRED_BUILTIN_ID);
+        }
+        settings.load_profiles(raw);
+        assert!(!settings.read_only(), "舊規則值不得鎖成唯讀");
+        assert!(!settings.profile_invalid, "舊規則值不得標成 invalid");
+        let rules = settings.profile_rules("linux");
+        assert_eq!(rules.punctuation, "hachitype");
+        let saved = serde_json::to_string(&settings.profile_store()).expect("序列化風格");
+        assert!(
+            saved.contains("\"punctuation\":\"hachitype\""),
+            "已退休的規則值要正規化後才寫回：{saved}"
+        );
     }
 
     /// 舊版 store 的 rules 一定有 `candidate_enter`；欄位已移除，但讀取時要

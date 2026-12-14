@@ -9,9 +9,14 @@ rust-version.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-memmap2.workspace = true
 sha2 = "0.10"
 crc32fast = "1"
+# pack 以 mmap 讀取；開檔 handle 另外用平台共享／檔案鎖防止被替換。
+memmap2.workspace = true
+
+# Linux 用 flock 對已開啟的 pack 取共享鎖，合作寫入端（更新器）拿不到專用鎖。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 ht-testdata = { path = "../ht-testdata" }

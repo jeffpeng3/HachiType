@@ -223,7 +223,7 @@ unigram-only `build-zh\lm.bin` 已退役，安裝包不提供，引擎也不再�
 離線包由 `scripts/build-data-bundle.sh` 從資料根目錄重建：
 
 ```sh
-scripts/build-data-bundle.sh /mnt/work/jc/hachitype-data \
+scripts/build-data-bundle.sh <資料根> \
   /tmp/opencode/hachitype-data-0125.tar.zst
 ```
 

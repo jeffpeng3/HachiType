@@ -3,16 +3,16 @@
 # 必須一致。CI 用 schedule／workflow_dispatch 跑；平常 gate 只跑 nextest。
 #
 # nextest 不跑 doctest，這裡的 cargo test 統計會排除 Doc-tests，另外由 gate
-# 的 `cargo test --workspace --doc` 負責。
+# 的 `cargo test --locked --workspace --doc` 負責。
 set -euo pipefail
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ht-nextest-compat.XXXXXX")
 trap 'rm -rf "${tmp}"' EXIT
 
 set +e
-cargo nextest run --workspace --no-fail-fast 2>&1 | tee "${tmp}/nextest.log"
+cargo nextest run --locked --workspace --no-fail-fast 2>&1 | tee "${tmp}/nextest.log"
 nextest_status=${PIPESTATUS[0]}
-cargo test --workspace --no-fail-fast 2>&1 | tee "${tmp}/cargo.log"
+cargo test --locked --workspace --no-fail-fast 2>&1 | tee "${tmp}/cargo.log"
 cargo_status=${PIPESTATUS[0]}
 set -e
 

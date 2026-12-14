@@ -38,6 +38,9 @@ check_files() {
         build-zh/lexicon.bin \
         build-zh/manifest.json \
         build-zh-bigram/lm.bin \
+        build-zh-bigram/manifest.json \
+        packs/ja-lexicon-mozc-v2.pack \
+        packs/ja-lexicon-mozc-v2.manifest.json \
         english/words.bin \
         english/manifest.json \
         english/NOTICE.txt \

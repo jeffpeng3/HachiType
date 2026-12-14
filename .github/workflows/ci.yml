@@ -39,8 +39,9 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
       iso_version: ${{ steps.tag.outputs.iso_version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          persist-credentials: false
           fetch-depth: 0
           # push --follow-tags 的 commit 與 annotated tag 可能先後到達 runner；
           # 明确抓 tag，讓 check-tag 不依賴 checkout 的預設行為。
@@ -91,9 +92,11 @@ jobs:
           if [[ ${#v_tags[@]} -eq 0 ]]; then
             echo "commit ${commit_sha} 沒有 v* 標籤；一般 push 只跑測試。"
             echo "workflow_dispatch 手動安裝 smoke 需要版本，仍輸出 Cargo.toml 的版本。"
-            echo "has_tag=false" >> "${GITHUB_OUTPUT}"
-            echo "version=${cargo_version}" >> "${GITHUB_OUTPUT}"
-            echo "iso_version=${cargo_version%%-*}" >> "${GITHUB_OUTPUT}"
+            {
+              echo "has_tag=false"
+              echo "version=${cargo_version}"
+              echo "iso_version=${cargo_version%%-*}"
+            } >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           if [[ ${#v_tags[@]} -gt 1 ]]; then
@@ -128,14 +131,16 @@ jobs:
     name: linux (lint & dev)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # CI-8：lint／dev job 只讀；清理舊快取集中到 cache-prune job。
     permissions:
       contents: read
-      actions: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # 版本由 rust-toolchain.toml 決定；這裡寫死同一版，因為 action 不會讀
       # 該檔案。兩邊要一起改（見 docs/port/toolchain-pin.md）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
@@ -160,7 +165,7 @@ jobs:
       # 與 linux 測試 job 分開的 key：這裡產的是 clippy 與 release dev 產物，
       # 測試 job 產的是 test profile 產物。共用一個 key 時兩邊會互相覆蓋，
       # 每次都得重編（v0.4.2 的 dev 建置就是整棵相依重編，花了 10 分 21 秒）。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-linux-lint
           cache-targets: "true"
@@ -169,8 +174,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Format
         run: cargo fmt --all -- --check
+      # installer/ht-tip-register 是獨立 workspace，上面的 --all 看不到它。
+      - name: Format（安裝器自訂動作，獨立 workspace）
+        run: cargo fmt --manifest-path installer/ht-tip-register/Cargo.toml -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # dev-only bin 也要過 clippy：上面的 workspace clippy 沒帶 --features dev，
       # 看不到 `required-features = ["dev"]` 的 bin。下面的 check 只驗型別，不能
       # 取代 lint；這一步用與本機相同的 scripts/check.sh 入口。
@@ -185,7 +193,7 @@ jobs:
       # 本機實測（20 核 aarch64，冷 target）build 80s／1361 CPU 秒、
       # check 24s／209 CPU 秒，約 1/6.5；換算 4 核 runner 由 620s 降到約 95s。
       - name: Dev 工具型別檢查（--features dev）
-        run: cargo check --release --workspace --features dev
+        run: cargo check --locked --release --workspace --features dev
       - name: Windows 目標型別檢查
         # 用 Windows target 跑型別檢查，補上 Linux 建置看不到的 `cfg(windows)`
         # 分支。只做 check、不連結，所以 Linux runner 不需要 MSVC 工具鏈。
@@ -196,7 +204,7 @@ jobs:
         # - `ht-settings-ui`：GPUI（資源檔需要 resource compiler，另有 C 相依）
         # 這兩個 crate 的 Windows 建置由 windows (msvc) job 負責。
         run: >
-          cargo check --workspace --all-targets
+          cargo check --locked --workspace --all-targets
           --exclude ht-cli --exclude ht-settings-ui
           --target x86_64-pc-windows-msvc
       # 授權清單是散布條件，不能跟 Cargo.lock 脫節。改了相依沒重跑
@@ -208,6 +216,44 @@ jobs:
       # scripts/check-brand.py 檔頭）。純文字掃描，很快。
       - name: 品牌識別字檢查
         run: python3 scripts/check-brand.py
+      # CI-7：SBOM 在 publish 產生並上傳；這裡先驗腳本本身跑得動、輸出是 JSON，
+      # 免得發版當天才發現 gen-sbom.py 壞了（純本機讀 Cargo.lock，不連網）。
+      - name: SBOM 產生檢查（CI-7）
+        run: python3 scripts/gen-sbom.py Cargo.lock "${RUNNER_TEMP}/sbom.spdx.json"
+      # CI-8：腳本自己的案例測試。三支都不讀資料包（test-plan 用假 repo、
+      # cache-prune 用固定 fixture、verify-bundle 用自造的小資料根目錄），
+      # 放在這個已經有編譯產物的 job，不必另開 runner。
+      - name: 腳本測試（test-plan）
+        run: bash scripts/test-plan-test.sh
+      - name: 腳本測試（cache-prune）
+        run: bash scripts/test-cache-prune.sh
+      - name: 腳本測試（verify-bundle）
+        run: bash scripts/test-verify-bundle.sh
+
+  # CI-8：依賴的已知漏洞檢查（RustSec advisory DB）。只讀 Cargo.lock，
+  # 不需要資料包、不快取；cargo-audit 由 install-action 安裝預編譯 binary。
+  # 目前狀態：0 個 vulnerability、13 個 warning（unmaintained／yanked 不算失敗）。
+  # 原本 4 個 vulnerability（serde_json 1.0.154、url 2.5.8）已用 patch 升級
+  # 修掉（serde_json 1.0.157、url 2.5.9、form_urlencoded 1.2.3），與這支 job
+  # 同一個 commit 進來，否則第一天就紅。
+  security-audit:
+    name: security-audit（cargo audit）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: 安裝 cargo-audit
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: cargo-audit
+
+      - name: cargo audit
+        run: cargo audit
 
   # 全量測試是 linux 的牆鐘主體（v0.4.2：2609 支、測試 1213.8 秒＋編譯 91 秒）。
   # 4 核 runner 的 nextest 預設 4 條執行緒，測試的 CPU 時間加起來 4833 秒，
@@ -222,15 +268,16 @@ jobs:
       fail-fast: false
       matrix:
         slice: [1, 2]
-    # 收尾清理需要刪快取的權限；job 層級覆蓋 workflow 的 contents: read。
+    # CI-8：測試 job 只讀；舊快取由 cache-prune job（actions: write）清理。
     permissions:
       contents: read
-      actions: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # 版本由 rust-toolchain.toml 決定；這裡寫死同一版，因為 action 不會讀
       # 該檔案。兩邊要一起改（見 docs/port/toolchain-pin.md）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
@@ -254,7 +301,7 @@ jobs:
           fi
           echo "cargo-nextest ${pinned}（mise.toml／workflow）"
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: 系統依賴（GPUI Kit 的 X11／Wayland／字型）
@@ -268,7 +315,7 @@ jobs:
       # 幾個 crate，還原後 cargo 只重編有變的。key 不含 commit SHA，同一份
       # Cargo.lock／rustc 下只會存第一次，之後都是還原後增量重建。
       # 第一次跑不會命中（見 docs/release.md 的快取章節）。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-linux
           cache-targets: "true"
@@ -286,7 +333,7 @@ jobs:
       # 資料沒換就沿用同一份，換了 key 自然失效，不必手動清。
       - name: 還原資料包快取
         id: data-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
           key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
@@ -402,7 +449,7 @@ jobs:
           steps.data-cache.outputs.cache-hit != 'true' &&
           github.event_name != 'pull_request' &&
           matrix.slice == 1
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
           key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
@@ -446,11 +493,15 @@ jobs:
       # 跟 windows 1/2 一樣只在一邊跑，避免同一件事做兩次。
       - name: 注音 golden gate
         if: matrix.slice == 1
-        run: cargo run -q -p ht-cli -- eval zh-golden
+        run: cargo run --locked -q -p ht-cli -- eval zh-golden
+      # CI-1 簽章政策是純 shell 判斷，先在本機測過再讓 publish 用。
+      - name: 簽章政策腳本測試
+        if: matrix.slice == 1
+        run: bash scripts/test-signing-policy.sh
       # nextest 不跑 doctest，另一行補齊。兩步都失敗即紅。只在 slice 1 跑。
       - name: Doctest
         if: matrix.slice == 1
-        run: cargo test --workspace --doc
+        run: cargo test --locked --workspace --doc
       # 拆分後最容易出的錯是「漏掉一批」或「兩邊都跑同一批」。cargo nextest list
       # 不受 --partition 影響仍列出全部測試，用 filter-match 標記這條屬於哪一邊，
       # 這裡用 sort + comm 實際比對三份清單：兩邊相加 == 完整清單、交集為空、
@@ -466,7 +517,7 @@ jobs:
           list() {
             local name="$1"
             shift
-            cargo nextest list --workspace --message-format json "$@" > "${work}/${name}.json"
+            cargo nextest list --locked --workspace --message-format json "$@" > "${work}/${name}.json"
             jq -r '.["rust-suites"][] | . as $s | .testcases | to_entries[]
                    | select(.value["filter-match"].status == "matches")
                    | "\($s["binary-id"])::\(.key)"' "${work}/${name}.json" \
@@ -494,18 +545,7 @@ jobs:
           fi
           echo "partition 覆蓋正確：${p1_count} + ${p2_count} = ${all_count}"
 
-      # 收尾清理舊快取：只在 main 跑，PR 不動快取。清理失敗不讓 build 變紅。
-      # 並行 run 可能正在使用既有快取，所以跳過建立未滿 1 小時的項目；
-      # 保護窗再長會讓每日多次發版的 tag 快取永遠清不掉。
-      # 腳本會把判定與結果寫入 $GITHUB_STEP_SUMMARY，continue-on-error 也看得到。
-      - name: 清理舊快取
-        if: github.ref == 'refs/heads/main' && matrix.slice == 1
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: bash scripts/cache-prune.sh --skip-recent-hours 1
-
+      # 收尾清理舊快取已移到專門的 cache-prune job（CI-8：測試 job 只讀）。
   # 每週／手動的相容性守門。gate 已改用 nextest；這支 job 在同一份資料上
   # 再跑一次傳統 cargo test，逐項比對 passed／failed／ignored。分叉就紅。
   # needs linux 是為了沿用 linux job 剛存好的資料包快取，不重下 1GB。
@@ -519,9 +559,11 @@ jobs:
     # （0.3.2 又加了測試，只會更長）。28:02×1.5≈42，取 45 留餘裕。
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
@@ -533,7 +575,7 @@ jobs:
             libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev
       # 只還原 linux job 的快取，不重存。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-linux
           cache-targets: "true"
@@ -542,7 +584,7 @@ jobs:
           save-if: false
       - name: 還原資料包快取
         id: data-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
           key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
@@ -581,7 +623,7 @@ jobs:
         shell: bash
         run: bash scripts/check-data-bundle.sh "${HT_IMEDATA}"
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: nextest 與 cargo test 比對
@@ -607,15 +649,17 @@ jobs:
     # 分鐘，餘裕留給測試變慢。
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
       # 與 ci-linux 分開的 key，避免 Linux／Windows 互相覆蓋快取。
       # 快取量大，總量接近 10 GB 時優先關掉這個 job 的 cache-all-crates。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-windows
           cache-targets: "true"
@@ -631,7 +675,7 @@ jobs:
       # 資料沒換就沿用同一份，換了 key 自然失效，不必手動清。
       - name: 還原資料包快取
         id: data-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
           key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
@@ -777,15 +821,15 @@ jobs:
       # 不必等測試結束才起步。測試集合不變，只換 runner；nextest 版本跟
       # mise.toml／NEXTEST_VERSION 一致，不從原始碼編。
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: Test（nextest，slice 1/2）
-        run: cargo nextest run --workspace --no-fail-fast --partition slice:1/2
+        run: cargo nextest run --locked --workspace --no-fail-fast --partition slice:1/2
       # nextest 不跑 doctest，另一行補齊。兩步都失敗即紅。
       # 回退：把 nextest 與 doctest 兩步換回單一 `cargo test --workspace`，其餘不動。
       - name: Doctest
-        run: cargo test --workspace --doc
+        run: cargo test --locked --workspace --doc
       # 拆分後最容易出的錯是「漏掉一批」或「兩邊都跑同一批」。cargo nextest list
       # 不受 --partition 影響仍列出全部測試，用 filter-match 標記這條屬於哪一邊，
       # 這裡用 sort + comm 實際比對三份清單：兩邊相加 == 完整清單、交集為空、
@@ -801,7 +845,7 @@ jobs:
           list() {
             local name="$1"
             shift
-            cargo nextest list --workspace --message-format json "$@" > "${work}/${name}.json"
+            cargo nextest list --locked --workspace --message-format json "$@" > "${work}/${name}.json"
             jq -r '.["rust-suites"][] | . as $s | .testcases | to_entries[]
                    | select(.value["filter-match"].status == "matches")
                    | "\($s["binary-id"])::\(.key)"' "${work}/${name}.json" \
@@ -840,15 +884,17 @@ jobs:
     if: github.event_name != 'schedule'
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
       # 與 ci-linux 分開的 key，避免 Linux／Windows 互相覆蓋快取。
       # 快取量大，總量接近 10 GB 時優先關掉這個 job 的 cache-all-crates。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-windows
           cache-targets: "true"
@@ -863,7 +909,7 @@ jobs:
       # 資料沒換就沿用同一份，換了 key 自然失效，不必手動清。
       - name: 還原資料包快取
         id: data-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
           key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
@@ -1007,11 +1053,11 @@ jobs:
           Write-Host "HT_TESTDATA=$env:HT_TESTDATA"
       # 只跑 test（debug）；與 1/2 合起來就是原本的 --workspace。
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: Test（nextest，slice 2/2）
-        run: cargo nextest run --workspace --no-fail-fast --partition slice:2/2
+        run: cargo nextest run --locked --workspace --no-fail-fast --partition slice:2/2
 
   # Windows 專屬的測試。上面的 windows job 只跑 x64 的 nextest；這支 job
   # 補上三個缺口：
@@ -1030,10 +1076,12 @@ jobs:
     if: github.event_name != 'schedule'
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
@@ -1045,7 +1093,7 @@ jobs:
 
       # 與 ci-windows／release-windows 分開的 key：這支 job 會建 i686 產物，
       # 混用會讓另外兩個 job 還原到不對的 target 目錄。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: test-windows
           cache-targets: "true"
@@ -1062,13 +1110,13 @@ jobs:
       # i686／獨立 workspace，和 windows job 的資料齊全 gate 分工不同。
       # windows job 已切 nextest；這裡等下一輪 CI 確認後再另外評估。
       - name: Test（workspace）
-        run: cargo test --workspace --no-fail-fast --exclude ht-settings-ui
+        run: cargo test --locked --workspace --no-fail-fast --exclude ht-settings-ui
 
       # 只挑 Windows 專屬與會碰到 Windows API 的 crate：Linux job 的
       # --workspace clippy 看不到這些分支。
       - name: Clippy（Windows 專屬 crate）
         run: >
-          cargo clippy
+          cargo clippy --locked
           -p ht-tsf -p ht-tsf-dll -p ht-transport -p ht-tsf-register -p ht-tsf-smoke -p ht-cli
           --all-targets -- -D warnings
 
@@ -1076,14 +1124,23 @@ jobs:
       # 這裡只確認型別與 cfg(target_pointer_width) 分支編得過。
       - name: 32 位元型別檢查
         run: >
-          cargo check
+          cargo check --locked
           -p ht-tsf -p ht-tsf-dll -p ht-tsf-register -p ht-tsf-smoke
           --all-targets --target i686-pc-windows-msvc
 
       # installer/ht-tip-register 有自己的 [workspace]，不在 --workspace 裡，
-      # 必須用 manifest path 單獨跑。
+      # 必須用 manifest path 單獨跑。CI-8：它先前只有測試，現在補 fmt 與 clippy。
+      - name: 安裝器自訂動作 fmt（獨立 workspace）
+        run: cargo fmt --manifest-path installer/ht-tip-register/Cargo.toml -- --check
+
+      - name: 安裝器自訂動作 clippy（獨立 workspace）
+        run: >
+          cargo clippy --locked
+          --manifest-path installer/ht-tip-register/Cargo.toml
+          --all-targets -- -D warnings
+
       - name: 安裝器自訂動作測試（獨立 workspace）
-        run: cargo test --manifest-path installer/ht-tip-register/Cargo.toml --all-targets
+        run: cargo test --locked --manifest-path installer/ht-tip-register/Cargo.toml --all-targets
 
   # Windows 出貨建置拆三段。x64 與 x86 只編譯、各用一個 runner 平行跑；
   # 第三個 job（沿用 build-windows 這個名字）收兩邊 artifact 做 Inno 打包，
@@ -1106,17 +1163,19 @@ jobs:
       # Windows 的 Python 3.12 預設 cp1252；build.ps1 印中文不能爆。
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
 
       # 只放 x64 的 target 目錄；與 x86、測試 job 的快取分開，避免還原到
       # 不對的 triple。只有 main 存檔，PR 只還原。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release-windows-x64
           key: x86_64-pc-windows-msvc
@@ -1158,7 +1217,7 @@ jobs:
         run: .\installer\build.ps1 -Stage X64
 
       - name: 上傳 x64 建置產物
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-build-x64-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -1177,10 +1236,12 @@ jobs:
       ISO_VERSION: ${{ needs.check-tag.outputs.iso_version }}
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
@@ -1192,7 +1253,7 @@ jobs:
 
       # 與 x64 job 分開的 key：兩個 job 的 target 目錄不同，共用會讓其中一邊
       # 還原到不對的 triple。兩邊並行存檔，不會拉長 x64 那條路徑。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release-windows-x86
           key: i686-pc-windows-msvc
@@ -1226,7 +1287,7 @@ jobs:
         run: .\installer\build.ps1 -Stage X86
 
       - name: 上傳 x86 建置產物
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-build-x86-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -1246,8 +1307,6 @@ jobs:
       github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 90
-    outputs:
-      signed: ${{ steps.signing.outputs.signed }}
     env:
       # RELEASE_VERSION 是完整版本（含 -rc.1），用於檔名與 Release 標題；
       # ISO_VERSION 只有三段數字，給 setup.exe 的 VersionInfoVersion。
@@ -1261,18 +1320,20 @@ jobs:
       DATA_BUNDLE_URL: ${{ vars.HT_DATA_BUNDLE_URL }}
       DATA_BUNDLE_SHA256: ${{ vars.HT_DATA_BUNDLE_SHA256 }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       # 編譯已在 x64／x86 job 完成；這裡不裝 Rust toolchain、不碰 rust-cache，
       # 只收兩邊上傳的 target/installer-input。
       - name: 下載 x64 建置產物
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: windows-build-x64-${{ needs.check-tag.outputs.version }}
           path: target/installer-input/x64
 
       - name: 下載 x86 建置產物
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: windows-build-x86-${{ needs.check-tag.outputs.version }}
           path: target/installer-input/x86
@@ -1284,7 +1345,7 @@ jobs:
       # 資料沒換就沿用同一份，換了 key 自然失效。
       - name: 還原資料包快取
         id: data-cache
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
           key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
@@ -1413,7 +1474,7 @@ jobs:
         if: >-
           steps.data-cache.outputs.cache-hit != 'true' &&
           github.event_name != 'pull_request'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/hachitype-data
           key: hachitype-data-${{ runner.os }}-${{ vars.HT_DATA_BUNDLE_SHA256 }}
@@ -1442,47 +1503,8 @@ jobs:
           }
           Split-Path -Parent $iscc | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-      # 簽章接口：有 SIGNING_PFX_BASE64 才簽；沒有就跳過，不讓流程失敗。
-      - name: 準備簽章憑證
-        id: signing
-        shell: pwsh
-        env:
-          SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
-          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
-            Write-Warning '沒有 SIGNING_PFX_BASE64；跳過簽章，產出未簽章 setup.exe。'
-            'signed=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-            exit 0
-          }
-
-          $pfx = Join-Path $env:RUNNER_TEMP 'hachitype-signing.pfx'
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
-          "HT_SIGN_CERT=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          if (-not [string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
-            "HT_SIGN_PASSWORD=$($env:SIGNING_PFX_PASSWORD)" |
-              Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
-
-          # Windows runner 的 signtool 不一定在 PATH；找 x64 版本加進去。
-          $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $signtool = Get-ChildItem -Path $sdkRoot -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
-            Sort-Object FullName -Descending |
-            Select-Object -First 1
-          if ($signtool) {
-            $signtool.Directory.FullName |
-              Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-            $env:PATH = "$($signtool.Directory.FullName);$env:PATH"
-            Write-Host "使用 signtool：$($signtool.FullName)"
-          } else {
-            Write-Warning '找不到 x64 signtool.exe；build.ps1 會在簽章時失敗。'
-          }
-
-          'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
+      # CI-2：簽章已拆到獨立的 sign-windows job；這個 job 不再拿
+      # SIGNING_PFX_BASE64，只產出未簽章的 setup.exe。
       - name: 建置 setup.exe
         shell: pwsh
         run: |
@@ -1513,6 +1535,9 @@ jobs:
           # 印出實際大小，方便之後比較體積變化（strip／LTO、payload 增減）。
           Get-Item $setup | Select-Object Name, Length | Format-Table -AutoSize
 
+      # 簽章改由 sign-windows job 負責（CI-2）；build-windows 產出的 setup.exe
+      # 一律未簽章，所以下面的可重現性檢查不需要再區分簽章狀態。
+
       # 可重現性檢查：比對 payload，不比 setup.exe。
       #
       # ISCC 本身不可重現：v0.4.4 實測同一份 payload 連編兩次，setup.exe 的
@@ -1522,12 +1547,7 @@ jobs:
       #   2) payload 與 x64／x86 artifact 的 target/installer-input/<arch>/
       #      sha256sums.txt 一致——這才是「來源一致性」。
       # 不一致才紅；與舊的第二次編譯相同，只有這一條會擋發版。
-      #
-      # 簽章會在 ISCC 前直接改寫 payload 內的 exe／dll（見 build.ps1），簽章後
-      # 檔案位元組一定與 artifact 清單不同；signed=true 時跳過，別把簽章差異
-      # 誤判成來源不一致。
       - name: 可重現性檢查（payload 逐檔 SHA 與 artifact 一致）
-        if: steps.signing.outputs.signed != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1596,7 +1616,7 @@ jobs:
           Write-Host "payload 與 x64／x86 artifact 一致（payload $($lines.Count) 檔）"
 
       - name: 上傳 Windows artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-setup-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -1607,16 +1627,137 @@ jobs:
             target/installer/hachitype-${{ needs.check-tag.outputs.version }}-x64-setup.exe.sha256
             target/installer/data-manifest.json
 
+  # CI-2：簽章自 build-windows 拆出。build-windows 只打包未簽章的 setup.exe；
+  # 這個 job 吃 windows-setup artifact、寫入 PFX、簽章並 signtool verify，
+  # 最後在 finally 刪掉 PFX 與憑證庫條目。secret 只出現在這一個 job。
+  #
+  # 沒有 SIGNING_PFX_BASE64 時不簽章，照樣輸出 windows-signed artifact
+  # （signed=false）；CI-1 的 scripts/signing-policy.sh 在 publish 決定能不能發。
+  #
+  # 取捨：build.ps1 的 Package 階段不再收到 HT_SIGN_CERT，因此 payload 內的
+  # exe／dll 不再逐檔簽章，Authenticode 只覆蓋 setup.exe 本體。要恢復
+  # 「解開安裝包後每個檔都有簽章」就得把 PFX 放回 build-windows，與 CI-2 的
+  # 最小權限目標衝突；目前以 setup.exe 簽章＋signtool verify 為準
+  # （見 docs/ci.md）。
+  sign-windows:
+    name: sign-windows（簽章）
+    needs: [check-tag, build-windows]
+    if: >-
+      github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+      signing_requested: ${{ steps.signing.outputs.signing_requested }}
+    env:
+      RELEASE_VERSION: ${{ needs.check-tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: 下載未簽章的 Windows artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-setup-${{ needs.check-tag.outputs.version }}
+          path: dist/windows
+
+      - name: 簽章 setup.exe 並驗證
+        id: signing
+        shell: pwsh
+        env:
+          SIGNING_PFX_BASE64: ${{ secrets.SIGNING_PFX_BASE64 }}
+          SIGNING_PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_BASE64)) {
+            Write-Warning '沒有 SIGNING_PFX_BASE64；跳過簽章，輸出未簽章 setup.exe（Release 說明會標明）。'
+            'signed=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            'signing_requested=false' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            exit 0
+          }
+          'signing_requested=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          $setup = Get-ChildItem -Path 'dist\windows' -Filter '*-setup.exe' -File |
+            Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $setup) {
+            throw 'dist\windows 底下找不到 *-setup.exe；artifact 下載失敗或檔名不符。'
+          }
+          Write-Host "簽章 $($setup.FullName)"
+
+          # Windows runner 的 signtool 不一定在 PATH；找 x64 版本直接呼叫。
+          $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $signtool = @(Get-ChildItem -Path $sdkRoot -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending) | Select-Object -First 1
+          if (-not $signtool) { throw '找不到 x64 signtool.exe；請確認 runner 裝了 Windows SDK。' }
+          $signtoolExe = $signtool.FullName
+          Write-Host "使用 signtool：$signtoolExe"
+
+          $pfx = Join-Path $env:RUNNER_TEMP 'hachitype-signing.pfx'
+          $thumbprint = $null
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_PFX_BASE64))
+            $secure = if ([string]::IsNullOrWhiteSpace($env:SIGNING_PFX_PASSWORD)) {
+              $null
+            } else {
+              ConvertTo-SecureString $env:SIGNING_PFX_PASSWORD -AsPlainText -Force
+            }
+            # 匯入 CurrentUser\My 後用 thumbprint 簽；密碼不進 signtool 命令列
+            # （/p 會出現在行程清單），與 installer/build.ps1 同一套做法。
+            $cert = Import-PfxCertificate -FilePath $pfx `
+              -CertStoreLocation 'Cert:\CurrentUser\My' -Password $secure
+            $thumbprint = $cert.Thumbprint
+            Write-Host "簽章憑證 thumbprint：$thumbprint"
+
+            & $signtoolExe sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 `
+              /sha1 $thumbprint $setup.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool sign 失敗（exit $LASTEXITCODE）" }
+            & $signtoolExe verify /pa /v $setup.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify 失敗（exit $LASTEXITCODE）" }
+            Write-Host 'setup.exe 簽章驗證通過'
+          } finally {
+            # PFX 與憑證只在這個 step 內存在，結束就刪掉（成功或失敗都一樣）。
+            if (Test-Path -LiteralPath $pfx) {
+              Remove-Item -LiteralPath $pfx -Force
+              Write-Host "已刪除 PFX：$pfx"
+            }
+            if ($thumbprint -and (Test-Path "Cert:\CurrentUser\My\$thumbprint")) {
+              Remove-Item "Cert:\CurrentUser\My\$thumbprint" -Force
+              Write-Host '已從憑證庫移除簽章憑證'
+            }
+          }
+
+          # 簽章改寫了 setup.exe 的位元組，.sha256 必須重算，否則與檔案不符。
+          $hash = (Get-FileHash -Algorithm SHA256 $setup.FullName).Hash.ToLowerInvariant()
+          "$hash  $($setup.Name)" | Set-Content -Path "$($setup.FullName).sha256" -Encoding ascii
+          Get-Content "$($setup.FullName).sha256" | Write-Host
+          'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: 上傳已簽章（或未簽章）Windows artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-signed-${{ needs.check-tag.outputs.version }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/windows/hachitype-${{ needs.check-tag.outputs.version }}-x64-setup.exe
+            dist/windows/hachitype-${{ needs.check-tag.outputs.version }}-x64-setup.exe.sha256
+            dist/windows/data-manifest.json
+
   # 拿 build-windows（打包 job）產出的 setup.exe 做一次真的安裝：裝、跑
   # ht-tsf-smoke、斷言 TSF 註冊與語言清單、再反安裝。Inno 的 AppId 固定，但
   # 檔案清單、自訂動作與登錄值只有真的裝一次才知道有沒有對上。
   #
   # needs 除了 build-windows 還要 check-tag：artifact 名稱與版本都來自
   # needs.check-tag.outputs.version，只寫 build-windows 會讓這裡取到空字串。
+  # 安裝的對象是 sign-windows 的 windows-signed artifact：有簽章時驗的是使用者
+  # 實際拿到的那一份（未簽章時內容與 windows-setup 相同）。
   # 條件與打包 job 相同；PR 不跑（PR 的 event 是 pull_request）。
   install-smoke:
     name: install-smoke（安裝與反安裝）
-    needs: [check-tag, build-windows]
+    needs: [check-tag, build-windows, sign-windows]
     if: >-
       github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
@@ -1628,12 +1769,14 @@ jobs:
       HT_TIP_PROFILE: "{C4E8D217-5B3F-4A96-8E0C-7F1A2B3D4E56}"
       HT_INSTALL_DIR: C:\Program Files\hachitype
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: 下載 Windows artifact
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: windows-setup-${{ needs.check-tag.outputs.version }}
+          name: windows-signed-${{ needs.check-tag.outputs.version }}
           path: dist/windows
 
       # setup.exe 卡住時 Start-Process -Wait 會一路等到 job 的 45 分鐘 timeout，
@@ -2148,7 +2291,7 @@ jobs:
       # doctor-last.txt 則是使用者被要求回報的摘要。
       - name: 上傳失敗記錄
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: install-smoke-logs-${{ needs.check-tag.outputs.version }}
           if-no-files-found: ignore
@@ -2171,17 +2314,18 @@ jobs:
     if: github.event_name == 'push' && needs.check-tag.outputs.has_tag == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    # 收尾清理需要刪快取的權限；job 層級覆蓋 workflow 的 contents: read。
+    # CI-8：build job 只讀；舊快取由 cache-prune job 清理。
     permissions:
       contents: read
-      actions: write
     env:
       RELEASE_VERSION: ${{ needs.check-tag.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
         with:
           toolchain: 1.100.0
           components: rustfmt, clippy
@@ -2195,7 +2339,7 @@ jobs:
             libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev
 
       # release 只快取依賴，不快取 workspace 產物：一份太大，會擠掉其他快取。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release-linux
           cache-targets: "true"
@@ -2210,7 +2354,7 @@ jobs:
       # 但不進 tar.gz。拆成兩次 cargo 呼叫會讓相依 crate 因 feature 統一範圍
       # 改變而重編，所以維持單次呼叫並用 --bin 挑 target。
       - name: 建置 Linux 執行檔
-        run: cargo build --release -p ht-engine -p ht-cli -p ht-settings-ui --bin ht-engine --bin ht-cli --bin ht-settings-ui
+        run: cargo build --locked --release -p ht-engine -p ht-cli -p ht-settings-ui --bin ht-engine --bin ht-cli --bin ht-settings-ui
 
       # 打包走 scripts/pack-release.sh：固定 mtime（SOURCE_DATE_EPOCH，預設 0）、
       # owner/group、排序與 gzip -n，同一 commit 重跑得到同一個 SHA-256。
@@ -2219,8 +2363,17 @@ jobs:
         shell: bash
         run: scripts/pack-release.sh "${RELEASE_VERSION}" target/release-package
 
+      # CI-6：tar 產出後、上傳前先驗內容（必要檔案、ldd 無 not found、
+      # ht-engine／ht-cli --version）。CI 與本機共用同一支腳本，
+      # smoke 失敗就不要把壞的 tarball 傳給 publish。
+      - name: tarball smoke（CI-6）
+        shell: bash
+        run: >
+          bash scripts/smoke-linux-tarball.sh
+          "target/release-package/hachitype-${RELEASE_VERSION}-linux-x86_64.tar.gz"
+
       - name: 上傳 Linux artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-tar-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -2228,10 +2381,90 @@ jobs:
             target/release-package/hachitype-${{ needs.check-tag.outputs.version }}-linux-x86_64.tar.gz
             target/release-package/hachitype-${{ needs.check-tag.outputs.version }}-linux-x86_64.tar.gz.sha256
 
-      # 收尾清理舊快取：只在 main 跑，build 與 publish 都在 main scope。
-      # 清理失敗不讓 build 變紅；並行 run 的快取由 skip-recent-hours 保護。
+      # 收尾清理舊快取已移到專門的 cache-prune job（CI-8：build job 只讀）。
+
+
+  # CI-4：PR 也驗出貨的 Linux 產物。tag 的 build-linux 只在 push＋有 tag 時跑，
+  # 過去 PR 只跑測試、不碰 tar.gz，打包或 smoke 腳本壞了要等發版才發現。這個 job
+  # 在 PR 上建同一組三支出貨 bin、跑同一支 pack-release.sh 與
+  # smoke-linux-tarball.sh（必要檔案、ldd 無 not found、--version），不上傳 artifact。
+  #
+  # installer（ISCC，未簽章）在 PR 仍 BLOCKED：ISCC 只在 Windows runner，
+  # 每條 PR 多一台 Windows runner（約 10 分鐘）與 install-smoke 重疊，見 docs/ci.md。
+  linux-tarball-smoke:
+    name: linux tarball smoke（PR）
+    needs: check-tag
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.check-tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      # 與 rust-toolchain.toml 同一版（action 不讀該檔案）。
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master（toolchain: 1.100.0）
+        with:
+          toolchain: 1.100.0
+          components: rustfmt, clippy
+
+      - name: 系統依賴（GPUI Kit 的 X11／Wayland／字型）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev
+
+      # 與 build-linux 共用 release-linux key，PR 只還原不存檔。
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: release-linux
+          cache-targets: "true"
+          cache-all-crates: "false"
+          cache-on-failure: "true"
+          save-if: false
+
+      - name: 建置 Linux 執行檔
+        run: cargo build --locked --release -p ht-engine -p ht-cli -p ht-settings-ui --bin ht-engine --bin ht-cli --bin ht-settings-ui
+
+      - name: 打包 tar.gz
+        shell: bash
+        run: scripts/pack-release.sh "${RELEASE_VERSION}" target/release-package
+
+      - name: tarball smoke（CI-4）
+        shell: bash
+        run: >
+          bash scripts/smoke-linux-tarball.sh
+          "target/release-package/hachitype-${RELEASE_VERSION}-linux-x86_64.tar.gz"
+
+
+  # CI-8：舊快取的收尾清理集中到這一個 job。原本掛在 linux／build-linux 尾端，
+  # 那讓測試與 build job 需要 actions: write；測試與 build 不需要動其他資源，
+  # 只有這個 job 需要刪快取。
+  #
+  # 與 .github/workflows/cache-prune.yml（每日排程的備援入口）並存：這裡跟著每次
+  # main push 收尾，排程那份補漏。清理失敗不讓整輪 CI 變紅；並行 run 可能正在
+  # 使用既有快取，所以跳過建立未滿 6 小時的項目（含 tag 發版同時寫入的快取）。
+  cache-prune:
+    name: cache-prune（收尾清理）
+    needs: [linux, build-linux]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
       - name: 清理舊快取
-        if: github.ref == 'refs/heads/main'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2248,27 +2481,53 @@ jobs:
     # windows 測試拆成 windows-msvc-1／windows-msvc-2 兩半，少列一個就永遠
     # 等不到、少驗一半。
     # 安裝 smoke 會實際安裝與反安裝 setup.exe，壞掉的安裝包不該發出去。
+    # sign-windows 提供已簽章（或未簽章）的 final artifact 與 signed／
+    # signing_requested outputs；CI-1 的簽章政策讀的是它的 outputs。
     if: github.event_name == 'push' && needs.check-tag.outputs.has_tag == 'true'
-    needs: [check-tag, linux, linux-lint, windows-msvc-1, windows-msvc-2, test-windows, build-windows, build-linux, install-smoke]
+    needs: [check-tag, linux, linux-lint, security-audit, windows-msvc-1, windows-msvc-2, test-windows, build-windows, sign-windows, build-linux, install-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: 下載 Windows artifact
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: windows-setup-${{ needs.check-tag.outputs.version }}
+          name: windows-signed-${{ needs.check-tag.outputs.version }}
           path: dist/windows
 
       - name: 下載 Linux artifact
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: linux-tar-${{ needs.check-tag.outputs.version }}
           path: dist/linux
+
+      # CI-7：SBOM 由 scripts/gen-sbom.py 從 Cargo.lock 產生（SPDX 2.3 JSON，
+      # 不連網、不捏造授權），與 release assets 一起上傳。
+      # 執行期 attestation（SLSA provenance）未接：見 docs/ci.md 的 BLOCKED。
+      - name: 產生 SBOM（CI-7）
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.check-tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/gen-sbom.py Cargo.lock "dist/sbom-${RELEASE_VERSION}.spdx.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["spdxVersion"]=="SPDX-2.3" and d["packages"]' \
+            "dist/sbom-${RELEASE_VERSION}.spdx.json"
+
+      - name: 檢查簽章政策（CI-1）
+        shell: bash
+        env:
+          SIGNING_REQUESTED: ${{ needs.sign-windows.outputs.signing_requested }}
+          SIGNED: ${{ needs.sign-windows.outputs.signed }}
+        run: |
+          set -euo pipefail
+          bash scripts/signing-policy.sh "${SIGNING_REQUESTED:-false}" "${SIGNED:-false}"
 
       - name: 產生 Release 說明
         shell: bash
@@ -2276,7 +2535,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.check-tag.outputs.version }}
           ISO_VERSION: ${{ needs.check-tag.outputs.iso_version }}
-          SIGNED: ${{ needs.build-windows.outputs.signed }}
+          SIGNED: ${{ needs.sign-windows.outputs.signed }}
         run: |
           set -euo pipefail
 
@@ -2306,6 +2565,7 @@ jobs:
             "dist/windows/hachitype-${version}-x64-setup.exe.sha256"
             "dist/linux/hachitype-${version}-linux-x86_64.tar.gz"
             "dist/linux/hachitype-${version}-linux-x86_64.tar.gz.sha256"
+            "dist/sbom-${version}.spdx.json"
           )
           for asset in "${assets[@]}"; do
             if [[ ! -f "${asset}" ]]; then
@@ -2315,10 +2575,26 @@ jobs:
           done
 
           if gh release view "v${version}" >/dev/null 2>&1; then
-            echo "Release v${version} 已存在；更新說明並覆蓋 assets。"
+            echo "Release v${version} 已存在；更新說明，不覆蓋既有 assets（CI-7：禁止 --clobber）。"
             gh release edit "v${version}" --title "${version}" \
               --notes-file "${notes}" "${prerelease_args[@]}"
-            gh release upload "v${version}" "${assets[@]}" --clobber
+            # 只上傳還不在 release 上的 asset；已存在的略過並列出，要不要替換
+            # 交給人決定。同名 asset 直接上傳會失敗，這是刻意的（沒有 --clobber）。
+            existing=$(gh release view "v${version}" --json assets -q '.assets[].name')
+            missing=()
+            for asset in "${assets[@]}"; do
+              name=$(basename "${asset}")
+              if grep -Fqx "${name}" <<<"${existing}"; then
+                echo "已存在，略過（不覆蓋）：${name}"
+              else
+                missing+=("${asset}")
+              fi
+            done
+            if [[ ${#missing[@]} -gt 0 ]]; then
+              gh release upload "v${version}" "${missing[@]}"
+            else
+              echo '所有 asset 都已存在；沒有需要上傳的檔案。'
+            fi
           else
             gh release create "v${version}" "${assets[@]}" \
               --title "${version}" \

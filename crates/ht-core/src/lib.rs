@@ -1,7 +1,11 @@
+//! PERF-7：unsafe 區塊必須有 SAFETY 註解（clippy 守門）。
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 //! 平台無關的輸入法核心：鍵序列、片段、路徑評分、候選。
 //!
-//! 這個 crate 不得依賴任何作業系統 API，所有平台相關行為都由
-//! `ht-platform` 的 trait 注入，方便在 Linux 上開發與測試。
+//! 這個 crate 不直接呼叫作業系統 API（少數 `std::time`／檔案讀取除外，
+//! 見各模組註記）；平台整合由 wrapper 消費回傳的 `Snapshot` 完成，
+//! 沒有經 `ht-platform` trait 注入這回事（該抽象已刪，PERF-3）。
 //!
 //! 本檔只負責宣告 module 與轉出公開型別；各 module 的實作由各自的
 //! 移植 task 補上，後續不需要再改動這裡。

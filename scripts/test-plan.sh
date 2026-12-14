@@ -2,10 +2,10 @@
 # test-plan.sh：從 git diff 或明確檔案清單推算「內圈該跑哪些 crate 與模組」。
 #
 # 只印建議指令，--run 才執行。內圈用 cargo nextest；doctest 因為 nextest
-# 不跑，另外接一行 cargo test --doc，但只補有 lib target 的 crate：
+# 不跑，另外接一行 cargo test --locked --doc，但只補有 lib target 的 crate：
 # binary-only crate（例如 ht-tsf-smoke、ht-settings-ui）跑 --doc 會
 # exit 101，用 cargo metadata 過濾。這不是 gate：checker 與 Linux CI 跑
-# `cargo nextest run --workspace` 加 `cargo test --workspace --doc`。
+# `cargo nextest run --locked --workspace` 加 `cargo test --locked --workspace --doc`。
 set -euo pipefail
 
 usage() {
@@ -19,14 +19,14 @@ crate 與模組測試。預設只印指令，不執行。
   --files <path> 直接指定檔案，可重複或逗號分隔；指定後不讀 git
   <path>         也可以直接把檔案路徑放在位置參數
   --run          執行建議指令；模組 filter 選不到測試（nextest exit 4）時
-                 改用 `cargo nextest run -p <crate>` 全跑，其他非 0 照舊中止
+                 改用 `cargo nextest run --locked -p <crate>` 全跑，其他非 0 照舊中止
   -h, --help     顯示這段說明
 
-內圈用 `cargo nextest run`；doctest 由 nextest 另外補上 `cargo test --doc`，
+內圈用 `cargo nextest run`；doctest 由 nextest 另外補上 `cargo test --locked --doc`，
 但只補有 lib target 的 crate；binary-only 的 crate 跳過，否則 cargo 會
 exit 101（no library targets found）。
-這不是 gate。gate（checker／Linux CI）跑 `cargo nextest run --workspace` 加
-`cargo test --workspace --doc`。
+這不是 gate。gate（checker／Linux CI）跑 `cargo nextest run --locked --workspace` 加
+`cargo test --locked --workspace --doc`。
 EOF
 }
 
@@ -151,7 +151,7 @@ installer_changed=0
 reasons=()
 
 # 判定哪些 package 有 lib 系 target（lib／rlib／proc-macro／dylib／cdylib）。
-# binary-only crate 跑 `cargo test -p <crate> --doc` 會 exit 101（no library
+# binary-only crate 跑 `cargo test --locked -p <crate> --doc` 會 exit 101（no library
 # targets found），所以補 doctest 前先用 cargo metadata --no-deps 過濾：不編譯、
 # 不解析依賴，實測 ~0.1s。查詢或解析失敗時 fallback 到舊行為：全部補
 # doctest，寧可多跑也不吞掉真的 doctest 失敗。
@@ -317,13 +317,13 @@ sorted_keys() {
 commands=()
 # 模組 filter 指令 → crate。--run 時 nextest 對「filterset 沒選到任何測試」
 # 回 exit 4，只有這裡登記的指令可以把它當成「沒選到」並退回 crate 全跑；
-# cargo test --doc 或沒 filter 的 nextest 拿到 4 仍算失敗。
+# cargo test --locked --doc 或沒 filter 的 nextest 拿到 4 仍算失敗。
 declare -A module_filter_crate=()
 if ((workspace)); then
-  commands=("cargo nextest run --workspace" "cargo test --workspace --doc")
+  commands=("cargo nextest run --locked --workspace" "cargo test --locked --workspace --doc")
 else
   while IFS= read -r crate; do
-    [[ -n $crate ]] && commands+=("cargo nextest run -p $crate")
+    [[ -n $crate ]] && commands+=("cargo nextest run --locked -p $crate")
     [[ -n $crate ]] && doctest_crates[$crate]=1
   done < <(sorted_keys crate_whole)
 
@@ -343,7 +343,7 @@ else
       fi
     done < <(printf '%s' "${crate_modules[$crate]}" | sort -u)
     if [[ -n $filter ]]; then
-      command="cargo nextest run -p $crate -E '$filter'"
+      command="cargo nextest run --locked -p $crate -E '$filter'"
       commands+=("$command")
       module_filter_crate[$command]=$crate
     fi
@@ -355,14 +355,14 @@ else
     [[ -z ${crate_whole[$crate]:-} ]] || continue
     while IFS= read -r test_name; do
       [[ -n $test_name ]] || continue
-      commands+=("cargo nextest run -p $crate --test $test_name")
+      commands+=("cargo nextest run --locked -p $crate --test $test_name")
     done < <(printf '%s' "${crate_tests[$crate]}" | sort -u)
     doctest_crates[$crate]=1
   done < <(sorted_keys crate_tests)
 
   # nextest 不跑 doctest，受影響的 crate 各補一條。放在最後，讓上面的
   # nextest 指令可以整段貼上。binary-only crate（沒有 lib target）跑
-  # `cargo test --doc` 會 exit 101，用 cargo metadata 判定後跳過。
+  # `cargo test --locked --doc` 會 exit 101，用 cargo metadata 判定後跳過。
   if ((${#doctest_crates[@]} > 0)); then
     query_doc_targets
   fi
@@ -371,14 +371,14 @@ else
     if ((doc_query_ok)) && [[ ${crate_has_doc[$crate]:-1} == 0 ]]; then
       doc_skipped+=("$crate")
     else
-      commands+=("cargo test -p $crate --doc")
+      commands+=("cargo test --locked -p $crate --doc")
     fi
   done < <(sorted_keys doctest_crates)
 fi
 
 echo '內圈建議，不是 gate；gate（checker／CI）一律跑完整 workspace。'
 echo
-echo '建議指令（nextest 跑單元＋整合，cargo test --doc 補 doctest）：'
+echo '建議指令（nextest 跑單元＋整合，cargo test --locked --doc 補 doctest）：'
 if ((${#commands[@]} == 0)); then
   if ((${#changed[@]} == 0)); then
     echo '  （無變更）'
@@ -440,7 +440,7 @@ if ((do_run)); then
     # nextest 的 filterset 沒選到任何測試會 exit 4（「no tests were run」）。
     # 只有模組 filter 指令（登記在 module_filter_crate）才把 4 當「沒選到」，
     # 記下 crate，等整輪跑完再退回 crate 全跑，把漏掉的覆蓋補回來。
-    # 其他非 0（exit 1、2、101…）與 cargo test --doc 的 4 都照舊立刻中止。
+    # 其他非 0（exit 1、2、101…）與 cargo test --locked --doc 的 4 都照舊立刻中止。
     crate=${module_filter_crate[$command]:-}
     if ((status == 4)) && [[ -n $crate ]]; then
       echo "test-plan: 模組 filter 沒有符合的測試，改用 -p $crate 全跑：$command"
@@ -456,7 +456,7 @@ if ((do_run)); then
 
   if ((${#fallback_crates[@]} > 0)); then
     for crate in "${fallback_crates[@]}"; do
-      command="cargo nextest run -p $crate"
+      command="cargo nextest run --locked -p $crate"
       echo "+ $command"
       status=0
       bash -c "$command" || status=$?

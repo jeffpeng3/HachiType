@@ -1,4 +1,4 @@
-//! 0CJADIC v1／v2 pack 與 manifest 的錯誤型別。
+//! HTJADIC v1／v2 pack 與 manifest 的錯誤型別。
 //!
 //! 每個驗證項目各自一個 variant，呼叫端能直接知道是哪一項失敗，
 //! 不需要解析錯誤訊息。
@@ -27,9 +27,13 @@ pub enum PackError {
         minimum: usize,
     },
 
-    /// 檔頭前 8 位元組不是 `0CJADIC\0`。
-    #[error("magic 不符，不是 0CJADIC pack")]
+    /// 檔頭前 8 位元組不是 `HTJADIC\0`。
+    #[error("magic 不符，不是 HTJADIC pack")]
     BadMagic,
+
+    /// 舊版 `0CJADIC\0` pack；格式已改名，必須重建資料包。
+    #[error("舊版 0CJADIC pack 已不支援；請用 ht-jadic 重新產生 HTJADIC pack 與 manifest（資料包需重建）")]
+    LegacyMagic,
 
     /// 格式版本不是本版支援的版本。
     #[error("不支援的格式版本 {actual}，本版支援 1 與 2")]

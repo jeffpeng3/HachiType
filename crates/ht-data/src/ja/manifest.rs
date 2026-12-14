@@ -12,7 +12,7 @@ use super::error::PackError;
 use super::pack::{hex, sha256, Pack, ENTRY_SIZE, ENTRY_SIZE_V2, FORMAT_VERSION_V2};
 
 /// manifest 支援的 schema。
-pub const MANIFEST_SCHEMA: &str = "0c-lexicon-manifest/1";
+pub const MANIFEST_SCHEMA: &str = "ht-lexicon-manifest/1";
 
 /// manifest 的 `pack_format` 區塊。
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -134,10 +134,10 @@ impl Manifest {
                 expected: MANIFEST_SCHEMA,
             });
         }
-        if self.pack_format.name != "0c-jadic" {
+        if self.pack_format.name != "ht-jadic" {
             return Err(PackError::ManifestFormatName {
                 actual: self.pack_format.name.clone(),
-                expected: "0c-jadic",
+                expected: "ht-jadic",
             });
         }
         let header = pack.header();

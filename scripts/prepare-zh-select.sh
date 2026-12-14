@@ -18,7 +18,7 @@
 #
 # 環境：
 #   HT_CLI_DIR   已有 ht-cli 與 candle-zh-check 執行檔的目錄；沒給時用
-#                `cargo run --release --features dev` 編譯（candle-zh-check 是
+#                `cargo run --locked --release --features dev` 編譯（candle-zh-check 是
 #                dev 工具，要 --features dev 才建）。
 #   ONNX_URL  覆寫 ONNX 來源；沒給時用下列固定 revision。
 set -euo pipefail
@@ -68,8 +68,8 @@ if [[ -n ${HT_CLI_DIR:-} ]]; then
     converter=("$HT_CLI_DIR/candle-zh-check")
     cli=("$HT_CLI_DIR/ht-cli")
 else
-    converter=(cargo run --release -p ht-cli --features dev --bin candle-zh-check --)
-    cli=(cargo run --release -p ht-cli --)
+    converter=(cargo run --locked --release -p ht-cli --features dev --bin candle-zh-check --)
+    cli=(cargo run --locked --release -p ht-cli --)
 fi
 "${converter[@]}" --convert --quant q8_0 --model-dir "$model_dir"
 

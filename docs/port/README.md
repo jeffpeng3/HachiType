@@ -36,7 +36,7 @@
 | 文件 | 內容 |
 |---|---|
 | [`engine.md`](engine.md) | 引擎監督、按需啟動、pipe 與 argv |
-| [`ht-platform.md`](ht-platform.md) | `InputHost`、`HostEvent`、`Clock`、`Scheduler` 契約 |
+| [`ht-platform.md`](ht-platform.md) | panic hook 現況（舊抽象已刪） |
 | [`x86-tip.md`](x86-tip.md) | 32／64 位元 TSF DLL 與 WOW64 註冊 |
 | [`os-isolation.md`](os-isolation.md) | 平台 `cfg` 邊界與 Windows 目標型別檢查 |
 

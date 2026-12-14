@@ -7,7 +7,7 @@
 # 參數是壓縮檔（.tar.zst／.tzst／.tar.gz／.tgz／.zip）時，解到 mktemp 目錄；
 # 是目錄時直接使用。接著把 HT_TESTDATA 指到該根目錄（覆寫呼叫端的值），
 # 先跑 scripts/check-data-bundle.sh 驗內容，再跑
-# `cargo nextest run --workspace --no-fail-fast`。
+# `cargo nextest run --locked --workspace --no-fail-fast`。
 # 剩下的參數原樣接在 nextest 後面，例如 -- --test-threads 4。
 #
 # 為什麼要解開再跑：2026-11-29 的 CI run 46264317161 直接拿資料根目錄跑
@@ -123,15 +123,15 @@ bash "${repo_root}/scripts/check-data-bundle.sh" "${data_root}"
 # 不沿用呼叫端可能設錯的 HT_TESTDATA：測試只讀這一份解開後的資料。
 export HT_TESTDATA="${data_root}"
 echo "HT_TESTDATA=${HT_TESTDATA}"
-echo "跑全量測試：cargo nextest run --workspace --no-fail-fast $*"
+echo "跑全量測試：cargo nextest run --locked --workspace --no-fail-fast $*"
 cd "${repo_root}"
 if [[ -n ${NEXTEST_LOG:-} ]]; then
     # 設 NEXTEST_LOG 時把整輪的人類可讀輸出留下來：後面的
     # `check-real-data-tests.sh --from-log` 直接掃這份 log 驗「真實資料測試真的跑過」，
     # 不必再開一輪 nextest（v0.4.2 的第二輪是 119 支、222 秒）。
-    cargo nextest run --workspace --no-fail-fast --color never "$@" 2>&1 | tee "${NEXTEST_LOG}"
+    cargo nextest run --locked --workspace --no-fail-fast --color never "$@" 2>&1 | tee "${NEXTEST_LOG}"
 else
-    cargo nextest run --workspace --no-fail-fast "$@"
+    cargo nextest run --locked --workspace --no-fail-fast "$@"
 fi
 
 echo "全量測試通過（資料根目錄：${data_root}）"

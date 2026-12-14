@@ -6,14 +6,14 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "${repo_root}"
 
-tmp=$(mktemp -d /tmp/opencode/verify-bundle-test.XXXXXX)
+tmp=$(mktemp -d)
 trap 'rm -rf "${tmp}"' EXIT
 
 # 覆寫 HT_CLI_BIN 可以直接用編好的 ht-cli，跳過 cargo run 的身分檢查。
 if [[ -n "${HT_CLI_BIN:-}" ]]; then
   rust_cmd=("${HT_CLI_BIN}")
 else
-  rust_cmd=(cargo run -q -p ht-cli --)
+  rust_cmd=(cargo run --locked -q -p ht-cli --)
 fi
 
 # 造一個小資料根目錄：一個 shipped 檔與一個下載項。

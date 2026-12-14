@@ -43,8 +43,10 @@
 //!
 //! `--split tune|holdout|all` 用固定的切分清單過濾題目（預設 `all`，不讀清單、
 //! 輸出與加旗標前逐位元組相同）。切分按集合分層：每個集合用固定種子
-//! [`HOLDOUT_SEED`] 對 case id 做 FNV-1a hash 排序，取前 20%（四捨五入）為
-//! holdout。清單放在評測根的 `split/`：
+//! [`HOLDOUT_SEED`] 對 case id 做 FNV-1a hash 再過 splitmix64 混雜排序，
+//! 取前 20%（四捨五入）為 holdout。只用 FNV-1a 時，`daily/1`…`daily/9`
+//! 這種連號 id 的 hash 會群聚、整段落進同一邊；splitmix64 把低位元打散。
+//! 清單放在評測根的 `split/`：
 //!
 //! * `split/holdout.txt`：CC0 集合的 id，repo 內有一份
 //!   (`testdata/eval/bopomola/split/holdout.txt`)，`prepare-root.sh` 會複製到根。
@@ -462,8 +464,10 @@ fn ratio(numerator: usize, denominator: usize) -> f64 {
     }
 }
 
-/// FNV-1a 64：先混入種子（小端序），再混入 case id。與 `jinen-gate` 的
-/// 題號 hash 同一個演算法，不引入 rand／hash 的實作差異。
+/// 切分 hash：FNV-1a 64 先混入種子（小端序）與 case id，再過 splitmix64
+/// finalizer。FNV-1a 對連號 id（`daily/1`…`daily/9`）的輸出高度相關，
+/// 直接排序會讓整段連號落進同一邊（舊清單 daily 恰好是 1–9）；splitmix64
+/// 的乘法與 xor-shift 把差異擴散到全部位元，排序才接近均勻。
 fn holdout_hash(seed: u64, id: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in seed
@@ -474,7 +478,15 @@ fn holdout_hash(seed: u64, id: &str) -> u64 {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x100_0000_01b3);
     }
-    hash
+    splitmix64(hash)
+}
+
+/// splitmix64 finalizer（Stafford mix13 變體的常數）。
+fn splitmix64(mut value: u64) -> u64 {
+    value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^ (value >> 31)
 }
 
 /// 一個集合要放進 holdout 的題數：`n × 20%`，四捨五入（`n=1151` 時約 231）。
@@ -521,7 +533,7 @@ fn render_split_file(ids: &[String]) -> String {
     let mut sorted = ids.to_vec();
     sorted.sort();
     let mut text = format!(
-        "# BopoMola holdout 切分；seed={HOLDOUT_SEED}，每集合取 {HOLDOUT_PERCENT}%（四捨五入）。\n\
+        "# BopoMola holdout 切分；seed={HOLDOUT_SEED}，每集合取 {HOLDOUT_PERCENT}%（四捨五入），splitmix64 混雜。\n\
          # 由 `ht-cli bench --write-split` 產生，勿手改；用法見 scripts/eval/README.md。\n"
     );
     for id in sorted {
@@ -2008,6 +2020,74 @@ mod tests {
         assert_eq!(holdout_n, 60);
         assert_eq!(tune_n, 240);
         assert_eq!(tune_n + holdout_n, cases.len(), "每題恰好落在一邊");
+    }
+
+    /// 分佈測試：連號 id 不能整段群聚。舊的純 FNV-1a 排序讓 daily 的
+    /// holdout 恰好是 1–9、moedict 有 59 連號；splitmix64 混雜後每個
+    /// 集合的最長連號與前段集中度都要在均勻抽樣的量級。
+    #[test]
+    fn holdout_selection_is_not_clustered_on_sequential_ids() {
+        // (集合, n)：與 scripts/eval/README.md 的分配表相同。
+        let sets = [
+            ("dev/user-typing", 76),
+            ("dev/user-reported", 203),
+            ("dev/existing", 109),
+            ("dev/homophones", 165),
+            ("dev/oov", 25),
+            ("probe/s2r-probe", 83),
+            ("learn/cases", 70),
+            ("trap", 64),
+            ("daily", 45),
+            ("moedict", 300),
+        ];
+        for (name, n) in sets {
+            let selected = select_holdout(&ids(name, n));
+            let mut numbers: Vec<usize> = selected
+                .iter()
+                .map(|id| {
+                    id.rsplit('/')
+                        .next()
+                        .expect("id 有列號")
+                        .parse()
+                        .expect("列號是數字")
+                })
+                .collect();
+            numbers.sort_unstable();
+            // 最長連號：均勻抽 20% 時連號 6 以上已極不可能；舊 FNV 是 9–59。
+            let mut longest = 1usize;
+            let mut run = 1usize;
+            for pair in numbers.windows(2) {
+                run = if pair[1] == pair[0] + 1 { run + 1 } else { 1 };
+                longest = longest.max(run);
+            }
+            assert!(
+                longest <= 5,
+                "{name}：holdout 最長連號 {longest}，分佈群聚：{numbers:?}"
+            );
+            // 前五分之一不能塞進超過一半的 holdout。
+            let head = numbers.iter().filter(|&&value| value * 5 <= n).count();
+            assert!(
+                head * 2 <= numbers.len(),
+                "{name}：holdout 有 {head}/{} 落在前五分之一，分佈群聚：{numbers:?}",
+                numbers.len()
+            );
+            // 平均列號要在中段（均勻抽樣的期望是 (n+1)/2）。
+            let mean = numbers.iter().sum::<usize>() as f64 / numbers.len() as f64;
+            let expected = (n + 1) as f64 / 2.0;
+            assert!(
+                (mean - expected).abs() <= expected * 0.45,
+                "{name}：holdout 平均列號 {mean:.1} 偏離期望 {expected:.1}：{numbers:?}"
+            );
+        }
+        // 舊清單的招牌群聚：daily 不得再是 1–9。
+        let daily = select_holdout(&ids("daily", 45));
+        assert_ne!(daily.len(), 0, "daily holdout 不應為空");
+        assert!(
+            !daily
+                .iter()
+                .all(|id| { id.rsplit('/').next().unwrap().parse::<usize>().unwrap() <= 9 }),
+            "daily holdout 又群聚在 1–9：{daily:?}"
+        );
     }
 
     #[test]

@@ -2471,7 +2471,13 @@ impl Session {
             target.rune_len == english_raw.chars().count() && !english_raw.is_empty();
         let typed = self.ascii.typed().to_string();
         let (start, end) = action.typed_span.unwrap_or(target.typed);
-        if start > end || end > typed.len() || !typed.is_char_boundary(start) {
+        // ST-4：typed span 起訖都要在字元邊界（target.rune_len 是 typed
+        // 空間長度，不能拿 composed 長度驗）。
+        if start > end
+            || end > typed.len()
+            || !typed.is_char_boundary(start)
+            || !typed.is_char_boundary(end)
+        {
             return false;
         }
         // 混打 lane 內的注音手選：顯示與按鍵流仍照原本把選定的字面放進

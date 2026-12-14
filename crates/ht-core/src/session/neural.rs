@@ -511,7 +511,9 @@ impl NeuralRuntime {
                             stats.cancelled += 1;
                         }
                     }
-                    let _ = job.reply.send(result);
+                    if job.reply.send(result).is_err() {
+                        log::debug!("神經推論結果無人接收（請求已被新 epoch 取代）");
+                    }
                 }
             });
         if let Err(err) = spawned {
@@ -690,12 +692,14 @@ pub fn maybe_convert(config: &NeuralConfig, input: &NeuralInput<'_>) -> NeuralDe
             Ok(Validation::Unchanged) => NeuralDecision::Unchanged,
             Ok(Validation::Accepted) => NeuralDecision::Accepted { surface: candidate },
             Err(reason) => {
+                // SEC-10：log 不留明文（讀音／基準／候選都是使用者輸入），
+                // 只留長度供診斷。
                 log::debug!(
-                    "Jinen 輸出被拒絕（{}）：reading={:?} baseline={:?} candidate={:?}",
+                    "Jinen 輸出被拒絕（{}）：reading_len={} baseline_len={} candidate_len={}",
                     reason.as_str(),
-                    input.reading,
-                    input.statistical,
-                    candidate
+                    input.reading.chars().count(),
+                    input.statistical.chars().count(),
+                    candidate.chars().count()
                 );
                 NeuralDecision::Rejected(reason)
             }

@@ -574,10 +574,11 @@ fn init() {
 }
 
 #[test]
-fn refused_sync_edit_session_opens_the_field() {
+fn refused_sync_edit_session_fails_closed() {
     let _serial = crate::host_test_lock::serial();
-    // fix-probe-debug：host 正在處理按鍵（InputScope probe 在按鍵 callback 內），
-    // RequestEditSession 回 TF_E_SYNCHRONOUS（0x80040208）。這是「讀不到」，不是「確認敏感」。
+    // host 正在處理按鍵（InputScope probe 在按鍵 callback 內），
+    // RequestEditSession 回 TF_E_SYNCHRONOUS（0x80040208）。讀不到是不確定：
+    // fail-closed 視為 Private，第一鍵擋下不送引擎，之後 Private 組字（SEC-11）。
     init();
     let unreal = window(w!("UnrealWindow"), 0);
     let ctx = host(
@@ -587,8 +588,16 @@ fn refused_sync_edit_session_opens_the_field() {
         TS_SS_NOHIDDENTEXT,
         0,
     );
-    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
-    assert!(hotkey_allowed(Some(&ctx), 1, false));
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "不確定第一鍵不送引擎"
+    );
+    assert_eq!(field(Some(&ctx), 1, false), Field::Private);
+    assert!(
+        hotkey_allowed(Some(&ctx), 1, false),
+        "熱鍵切換不送鍵，照常允許"
+    );
     unsafe {
         let _ = DestroyWindow(unreal);
     }
@@ -645,7 +654,12 @@ fn unreal_text_store_without_inputscope_composes_privately() {
     );
     assert_eq!(field(Some(&ctx), 1, false), Field::Open);
     let ctx = host(unreal, unreal, Scope::NoProperty, TS_SS_NOHIDDENTEXT, 0);
-    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "無 scope 屬性是不確定，第一鍵擋下"
+    );
+    assert_eq!(field(Some(&ctx), 1, false), Field::Private);
     unsafe {
         let _ = DestroyWindow(unreal);
     }
@@ -1008,9 +1022,11 @@ fn unreadable_probe_rechecks_fields_that_are_not_blocked() {
         0,
     );
     assert_eq!(field(Some(&ctx), 1, false), Field::Private);
-    // Private 不快取：host 開始拒絕 edit session 後只能重查，讀不到就回 Open。
+    // Private 不快取：host 開始拒絕 edit session 後只能重查，讀不到是不確定：
+    // 第一鍵擋下，之後 Private。
     *control.borrow_mut() = Scope::Refuse(TF_E_SYNCHRONOUS);
-    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    assert_eq!(field(Some(&ctx), 1, false), Field::Blocked);
+    assert_eq!(field(Some(&ctx), 1, false), Field::Private);
     unsafe {
         let _ = DestroyWindow(view);
     }
@@ -1034,8 +1050,8 @@ fn async_edit_session_updates_the_cache() {
         TS_SS_NOHIDDENTEXT,
         0,
     );
-    // RequestEditSession 回 TF_S_ASYNC：還沒有結果，cache 也沒有，先放行。
-    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    // RequestEditSession 回 TF_S_ASYNC：還沒有結果是不確定，第一鍵擋下不送引擎。
+    assert_eq!(field(Some(&ctx), 1, false), Field::Blocked);
     // 模擬 host 稍後在非同步 callback 裡跑 DoEditSession，讀到密碼欄。
     let session = slot.borrow_mut().take().expect("host 應持有 edit session");
     unsafe { session.DoEditSession(1) }.unwrap();
@@ -1065,13 +1081,22 @@ fn stale_async_result_is_discarded_after_generation_changes() {
         TS_SS_NOHIDDENTEXT,
         0,
     );
-    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "async 未回是不確定，第一鍵擋下"
+    );
     // 焦點已經換掉／Deactivate：generation 增加，稍後回來的結果必須丟掉。
     invalidate();
     let session = slot.borrow_mut().take().expect("host 應持有 edit session");
     unsafe { session.DoEditSession(1) }.unwrap();
     *control.borrow_mut() = Scope::Refuse(TF_E_SYNCHRONOUS);
-    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "新 epoch 的不確定第一鍵再擋一次"
+    );
+    assert_eq!(field(Some(&ctx), 1, false), Field::Private);
     unsafe {
         let _ = DestroyWindow(view);
     }

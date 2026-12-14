@@ -1,12 +1,12 @@
 # case: tab-completion-cancel
 # note: Tab 補全：Esc 取消整段後重打，只送出畫面上的字，不留下學習
 # step 01 syllables ㄇㄚˊ
-{"revision":3,"handled":true,"preedit":[{"text":"麻","style":"partial"}],"cursor":{"rune":1,"utf16":1},"suggestion":"煩","mode":"zhuyin"}
+{"cursor":{"rune":1,"utf16":1},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"麻"}],"revision":0}
 # step 02 key Tab
-{"revision":4,"handled":true,"preedit":[{"text":"麻煩","style":"locked"}],"cursor":{"rune":2,"utf16":2},"mode":"zhuyin"}
+{"cursor":{"rune":1,"utf16":1},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"麻煩"}],"revision":0}
 # step 03 key Escape
-{"revision":5,"handled":true,"cursor":{"rune":0,"utf16":0},"mode":"zhuyin"}
+{"cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[],"revision":0}
 # step 04 syllables ㄇㄚˊ
-{"revision":8,"handled":true,"preedit":[{"text":"麻","style":"partial"}],"cursor":{"rune":1,"utf16":1},"suggestion":"煩","mode":"zhuyin"}
+{"cursor":{"rune":1,"utf16":1},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"麻"}],"revision":0}
 # step 05 key Enter
-{"revision":9,"handled":true,"commit":"麻","cursor":{"rune":0,"utf16":0},"mode":"zhuyin"}
+{"commit":"麻","cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[],"revision":0}

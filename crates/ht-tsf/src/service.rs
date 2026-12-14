@@ -2633,10 +2633,10 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 });
                 // 只有以 TF_TMAE_UIELEMENTENABLEDONLY 啟用的執行緒（自行繪製候選的遊戲等）把候選清單
                 // 交給宿主；一般程式即使宿主回 pbShow=FALSE 也照常顯示候選窗（0c #86）。
-                let (ui_less, manager) = {
-                    let st = self.state.borrow();
-                    (st.ui_less, st.thread_mgr.clone())
-                };
+                // ST-17：用本次 Activate 的 tm，不要用 st 裡上一輪的
+                // stale thread_mgr（此時還沒寫入新的）。
+                let ui_less = self.state.borrow().ui_less;
+                let manager = Some(tm.clone());
                 let elements = if ui_less {
                     manager
                         .and_then(|tm| tm.cast::<ITfUIElementMgr>().ok())

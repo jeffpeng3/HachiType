@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""量測 0CJADIC v2 pack 的內部組成，並產生可重跑的實驗變體。
+"""量測 HTJADIC v2 pack 的內部組成，並產生可重跑的實驗變體。
 
 用法（唯讀分析）：
 
@@ -112,8 +112,10 @@ class Pack:
 
 def load_pack(path: str) -> Pack:
     raw = open(path, "rb").read()
-    if raw[:8] != b"0CJADIC\0":
-        raise SystemExit(f"{path}: magic 不是 0CJADIC")
+    if raw[:8] == b"0CJADIC\0":
+        raise SystemExit(f"{path}: 舊版 0CJADIC pack 已不支援，請用 ht-jadic 重建 HTJADIC pack")
+    if raw[:8] != b"HTJADIC\0":
+        raise SystemExit(f"{path}: magic 不是 HTJADIC")
     version, header_size = struct.unpack_from("<HH", raw, 8)
     if version != 2 or header_size != HEADER_SIZE:
         raise SystemExit(f"{path}: 只支援 v2，檔案是 v{version}/{header_size}")
@@ -389,7 +391,7 @@ def encode_pack(
         payload += data
 
     header = bytearray(HEADER_SIZE)
-    header[0:8] = b"0CJADIC\0"
+    header[0:8] = b"HTJADIC\0"
     struct.pack_into("<HH", header, 8, 2, HEADER_SIZE)
     struct.pack_into("<I", header, 12, 0)
     struct.pack_into("<II", header, 16, len(entries), len(index) // INDEX_ENTRY_SIZE)

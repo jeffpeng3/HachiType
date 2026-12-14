@@ -162,35 +162,29 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         crate::window_destroy::handle(hwnd, lp)
     } else if msg == WM_SELECT_CANDIDATE {
         let _ = crate::guarded("CandidateClick", || {
-            if let Some(service) = service_at(hwnd) {
-                service.select_candidate(wp.0 as u32, lp.0 as i64);
-            }
+            with_service(hwnd, |service| {
+                service.select_candidate(wp.0 as u32, lp.0 as i64)
+            });
             Ok(())
         });
         LRESULT(0)
     } else if msg == WM_TIMER && wp.0 == SETTLE_FOCUS_TIMER {
         let _ = KillTimer(Some(hwnd), SETTLE_FOCUS_TIMER);
         let _ = crate::guarded("SettleFocus", || {
-            if let Some(service) = service_at(hwnd) {
-                service.settle_focus();
-            }
+            with_service(hwnd, |service| service.settle_focus());
             Ok(())
         });
         LRESULT(0)
     } else if msg == WM_TIMER && wp.0 == JA_LIVE_IDLE_TIMER {
         let _ = KillTimer(Some(hwnd), JA_LIVE_IDLE_TIMER);
         let _ = crate::guarded("JaIdle", || {
-            if let Some(service) = service_at(hwnd) {
-                service.ja_live_idle();
-            }
+            with_service(hwnd, |service| service.ja_live_idle());
             Ok(())
         });
         LRESULT(0)
     } else if msg == WM_TIMER && wp.0 == JA_IDLE_POLL_TIMER {
         let _ = crate::guarded("JaIdlePoll", || {
-            if let Some(service) = service_at(hwnd) {
-                service.ja_live_idle_poll();
-            }
+            with_service(hwnd, |service| service.ja_live_idle_poll());
             Ok(())
         });
         LRESULT(0)
@@ -200,9 +194,14 @@ unsafe extern "system" fn callback(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 }
 
 /// 視窗的 USERDATA 是建立時的 `&TextService_Impl`，只在同一個 UI 執行緒上讀。
-unsafe fn service_at(hwnd: HWND) -> Option<&'static TextService_Impl> {
-    let ptr = window_userdata(hwnd) as *const TextService_Impl;
-    ptr.as_ref()
+///
+/// ST-14：借用範圍縮在 closure 內，不再回傳 `&'static` 裸指標參考；
+/// 視窗持有 service 的 COM 參考（`_keep_alive`），callback 期間有效。
+fn with_service(hwnd: HWND, f: impl FnOnce(&TextService_Impl)) {
+    let ptr = unsafe { window_userdata(hwnd) } as *const TextService_Impl;
+    if let Some(service) = unsafe { ptr.as_ref() } {
+        f(service);
+    }
 }
 
 /// 前景執行緒的鍵盤焦點視窗；讀不到時退回本執行緒的 `GetFocus`。

@@ -117,6 +117,9 @@ pub struct SupervisorConfig {
     /// 解析發生在 supervisor log 開檔之前，先暫存在這裡；`run_with()` 開檔後
     /// 補寫，才不會只留在 TIP 看不到的 stderr。
     pub pipe_warning: Option<String>,
+    /// 破壞性 op 管理權杖；`run_locked` 產生並寫入權杖檔，spawn 子行程時
+    /// 經環境變數交給引擎。測試直接用 `run_with` 時為 `None`。
+    pub admin_token: Option<String>,
 }
 
 impl SupervisorConfig {
@@ -143,6 +146,7 @@ impl SupervisorConfig {
             shutdown_grace: Duration::from_secs(5),
             stop_path: None,
             pipe_warning: None,
+            admin_token: None,
         }
     }
 }
@@ -317,21 +321,155 @@ fn sha256_file(path: &Path) -> io::Result<String> {
         .collect())
 }
 
+/// 身分檔大小上限：正常內容不到 1 KiB，超過視為損壞／被塞入其他內容。
+const IDENTITY_MAX_BYTES: u64 = 16 * 1024;
+/// 權杖檔大小上限（64 hex + 換行）。
+const TOKEN_MAX_BYTES: u64 = 256;
+
 fn read_identity_at(path: &Path) -> Option<SupervisorIdentity> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() > IDENTITY_MAX_BYTES {
+        log::warn!("監督者身分檔超過大小上限，視為舊版：{}", path.display());
+        return None;
+    }
     let text = std::fs::read_to_string(path).ok()?;
     let identity: SupervisorIdentity = serde_json::from_str(&text).ok()?;
-    (identity.schema == IDENTITY_SCHEMA).then_some(identity)
+    valid_identity(&identity).then_some(identity)
 }
 
-fn write_identity_at(path: &Path, identity: &SupervisorIdentity) -> io::Result<()> {
+/// 身分檔內容驗證（ST-17）：schema、pid、版本與 SHA 格式都要合理，
+/// 偽造／損壞的內容不能讓接手判斷誤判成「同一個 binary」。
+fn valid_identity(identity: &SupervisorIdentity) -> bool {
+    identity.schema == IDENTITY_SCHEMA
+        && identity.pid != 0
+        && !identity.version.is_empty()
+        && identity.version.len() <= 64
+        && identity
+            .version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+        && (identity.exe_sha256.is_empty()
+            || (identity.exe_sha256.len() == 64
+                && identity
+                    .exe_sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
+        && identity.exe.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("ht-engine")
+        })
+}
+
+/// 原子寫入：先寫同目錄暫存檔、fsync，再 rename 蓋掉目標。讀者不會
+/// 看到半截內容；rename 在 Windows 需要先移除目標（同目錄、短暫空窗
+/// 只影響身分判斷，不影響鎖本身）。
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let text = serde_json::to_vec(identity).map_err(io::Error::other)?;
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, text)?;
-    let _ = std::fs::remove_file(path);
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    {
+        let mut file = File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::fs::remove_file(path);
+    }
     std::fs::rename(&temporary, path)
+}
+
+fn write_identity_at(path: &Path, identity: &SupervisorIdentity) -> io::Result<()> {
+    let text = serde_json::to_vec(identity).map_err(io::Error::other)?;
+    write_atomic(path, &text)
+}
+
+/// 管理權杖檔路徑（與身分檔同目錄、同鎖名推導）。
+pub fn admin_token_path(lock_name: &str) -> PathBuf {
+    admin_token_path_in(&state_dir(), lock_name)
+}
+
+fn admin_token_path_in(dir: &Path, lock_name: &str) -> PathBuf {
+    dir.join(format!("{}-admin-token", safe_name(lock_name)))
+}
+
+/// 產生 32 bytes 隨機權杖（hex）。隨機來源用系統時間＋pid＋位址混合
+/// SHA-256 不夠好；優先讀 OS 隨機（unix /dev/urandom、Windows BCrypt
+/// 經由 std 的 hash seed 不可得），取不到才退回混合並記警告。
+fn generate_admin_token() -> String {
+    let mut bytes = [0u8; 32];
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        if let Ok(mut file) = File::open("/dev/urandom") {
+            if file.read_exact(&mut bytes).is_ok() {
+                return bytes.iter().map(|b| format!("{b:02x}")).collect();
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if windows_random(&mut bytes) {
+            return bytes.iter().map(|b| format!("{b:02x}")).collect();
+        }
+    }
+    log::warn!("取不到 OS 隨機數，管理權杖改用時間混合（強度較弱）");
+    let seed = format!(
+        "{}-{}-{:p}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+        &bytes
+    );
+    let digest = Sha256::digest(seed.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Windows BCryptGenRandom（system-preferred RNG）。
+#[cfg(windows)]
+fn windows_random(bytes: &mut [u8]) -> bool {
+    // windows-sys 沒有開 Win32_Security_Cryptography feature；直接宣告
+    // bcrypt.dll 的匯出，避免為一個函式擴大 feature 面。
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut core::ffi::c_void,
+            buffer: *mut u8,
+            len: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+    // SAFETY: buffer 與 len 一致；algorithm 為 null 搭配 system RNG 旗標
+    // 是文件記載的用法。回傳 NTSTATUS，0 為成功。
+    unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        ) == 0
+    }
+}
+
+/// 讀權杖檔；格式不對或超過大小上限回 `None`。
+fn read_admin_token_at(path: &Path) -> Option<String> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if metadata.len() > TOKEN_MAX_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let token = text.trim().to_string();
+    ht_transport::is_admin_token_format(&token).then_some(token)
+}
+
+/// 依鎖名讀權杖檔（`--stop`／接手舊監督者用）。
+pub fn read_admin_token(lock_name: &str) -> Option<String> {
+    read_admin_token_at(&admin_token_path(lock_name))
 }
 
 /// 讀取監督者留下的身分；沒有或格式不合都回 `None`（視為舊版）。
@@ -370,7 +508,7 @@ pub fn request_stop(lock_name: &str) -> Result<StopRequest, Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(Error::State)?;
     }
-    std::fs::write(&path, b"stop\n").map_err(Error::State)?;
+    write_atomic(&path, b"stop\n").map_err(Error::State)?;
     #[cfg(windows)]
     let event = match platform::signal_stop_event(lock_name) {
         Ok(event) => Some(event),
@@ -408,6 +546,20 @@ fn remove_stale_stop_file(config: &SupervisorConfig) -> bool {
     stale
 }
 
+/// 停止要求檔內容驗證：大小上限＋內容必須是 `stop`。隨便一個同名
+/// 檔案（或被塞入的大檔）不該讓監督者自己結束。
+fn valid_stop_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if metadata.len() > 64 {
+        return false;
+    }
+    std::fs::read_to_string(path)
+        .map(|text| text.trim() == "stop")
+        .unwrap_or(false)
+}
+
 fn effective_stop_path(config: &SupervisorConfig) -> PathBuf {
     config
         .stop_path
@@ -424,7 +576,7 @@ fn stop_reason(config: &SupervisorConfig) -> Option<&'static str> {
     if platform::stop_event_signaled(&config.lock_name) {
         return Some("收到升級／反安裝的停止事件");
     }
-    if effective_stop_path(config).exists() {
+    if valid_stop_file(&effective_stop_path(config)) {
         return Some("收到升級／反安裝的停止要求檔");
     }
     None
@@ -449,23 +601,61 @@ fn acquire_with_timeout(name: &str, timeout: Duration) -> Result<InstanceLock, E
     }
 }
 
-/// 連上引擎 pipe，送 `Shutdown` 讓它 flush 個人學習資料後離開。
+/// 連上引擎 pipe，先 Hello 握手再送 `Shutdown` 讓它 flush 後離開。
+///
+/// ST-12：舊版直接送 Shutdown，未握手的破壞性 op 會被引擎拒絕（或舊
+/// 引擎照單全收）。現在先握手、核對 Ready，再帶管理權杖送 Shutdown；
+/// 任一步失敗都回錯誤，不假裝已送出。
 pub fn shutdown_engine(socket: &Path) -> Result<(), Error> {
+    shutdown_engine_with_token(socket, None)
+}
+
+/// 同 [`shutdown_engine`]，另外帶管理權杖（監督者／`--stop` 持有）。
+pub fn shutdown_engine_with_token(socket: &Path, admin_token: Option<&str>) -> Result<(), Error> {
     let name = ht_transport::socket_name(socket).map_err(Error::State)?;
     let mut stream = ht_transport::LocalSocket::connect(&name, Duration::from_millis(500))
         .map_err(|error| {
             Error::State(io::Error::other(format!("連線引擎 {name} 失敗：{error}")))
         })?;
+    shutdown_on_stream(&mut stream, admin_token)
+        .map_err(|error| Error::State(io::Error::other(error)))
+}
+
+/// 在已連線的串流上做 Hello → Shutdown；抽出來供整合測試用真 serve 驗證。
+fn shutdown_on_stream<S: Read + Write>(
+    stream: &mut S,
+    admin_token: Option<&str>,
+) -> Result<(), String> {
     ht_proto::write_message(
-        &mut stream,
-        &ht_proto::Request::Shutdown,
+        stream,
+        &ht_proto::Request::Hello {
+            protocol: ht_proto::PROTOCOL_VERSION,
+            client: "ht-engine-supervisor".into(),
+        },
         ht_proto::DEFAULT_MAX_FRAME,
     )
-    .map_err(|error| Error::State(io::Error::other(format!("送出 Shutdown 失敗：{error}"))))?;
-    // Shutdown 會先 flush 再回空快照；讀不讀得到回應都不影響已送出的停止要求。
-    let _ =
-        ht_proto::read_message::<_, ht_proto::Response>(&mut stream, ht_proto::DEFAULT_MAX_FRAME);
-    Ok(())
+    .map_err(|error| format!("送出 Hello 失敗：{error}"))?;
+    match ht_proto::read_message::<_, ht_proto::Response>(stream, ht_proto::DEFAULT_MAX_FRAME) {
+        Ok(Some(ht_proto::Response::Ready { protocol, .. }))
+            if protocol == ht_proto::PROTOCOL_VERSION => {}
+        Ok(other) => return Err(format!("Hello 未得到 Ready：{other:?}")),
+        Err(error) => return Err(format!("讀取 Hello 回應失敗：{error}")),
+    }
+    let envelope = ht_proto::RequestEnvelope {
+        id: 0,
+        admin_token: admin_token.map(str::to_string),
+        request: ht_proto::Request::Shutdown,
+    };
+    ht_proto::write_message(stream, &envelope, ht_proto::DEFAULT_MAX_FRAME)
+        .map_err(|error| format!("送出 Shutdown 失敗：{error}"))?;
+    // Shutdown 會先 flush 再回空快照；回應讀不到（引擎已退出）不算失敗，
+    // 但明確的 Error 回應（例如未授權）要回報，不能假裝成功。
+    match ht_proto::read_message::<_, ht_proto::Response>(stream, ht_proto::DEFAULT_MAX_FRAME) {
+        Ok(Some(ht_proto::Response::Error { code, message })) => {
+            Err(format!("Shutdown 被引擎拒絕（{code:?}）：{message}"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// 不送任何請求，只確認 socket 上有引擎在聽。
@@ -502,22 +692,20 @@ fn stop_grace(lock_name: &str, socket: &Path) -> Duration {
 ///
 /// 呼叫前已先送過 `Shutdown`，所以這裡是「無法優雅收尾」的最後手段；回傳
 /// 是否真的執行過強制結束，讓呼叫端寫進 log。
+///
+/// ST-17 fail-closed：取不到目前 session 時**不**退回 machine-wide
+/// taskkill（會殺到其他登入使用者的引擎），直接回 `false` 讓呼叫端
+/// 把「沒結束乾淨」如實回報。只殺自己 session、且排除自己 pid。
 pub fn terminate_other_engines() -> bool {
     #[cfg(windows)]
     {
         let own = std::process::id().to_string();
-        let mut filters = vec![format!("PID ne {own}")];
-        match platform::current_session_id() {
-            Some(session) => {
-                filters.push(format!("SESSION eq {session}"));
-                log::warn!("只結束目前 session {session} 的引擎與 launcher");
-            }
-            None => {
-                log::warn!(
-                    "取不到目前 session；退回 machine-wide taskkill，可能影響其他登入使用者"
-                );
-            }
-        }
+        let Some(session) = platform::current_session_id() else {
+            log::warn!("取不到目前 session；拒絕 machine-wide taskkill（fail-closed）");
+            return false;
+        };
+        let filters = vec![format!("PID ne {own}"), format!("SESSION eq {session}")];
+        log::warn!("只結束目前 session {session} 的引擎與 launcher");
         for image in ["ht-engine.exe", "ht-engine-launcher.exe"] {
             let mut command = Command::new("taskkill");
             command.args(["/F", "/IM", image]);
@@ -538,8 +726,8 @@ pub fn terminate_other_engines() -> bool {
 ///
 /// 只看到鎖會誤判成「引擎已結束」。這裡送一次 `Shutdown` 讓它 flush，
 /// 等它關掉 socket；真的不結束才強制結束。回傳是否真的有 orphan。
-fn reap_orphan_engine(socket: &Path) -> bool {
-    if shutdown_engine(socket).is_err() {
+fn reap_orphan_engine(socket: &Path, admin_token: Option<&str>) -> bool {
+    if shutdown_engine_with_token(socket, admin_token).is_err() {
         return false;
     }
     log::warn!("單例鎖是空的，但 socket 仍有引擎；已送 Shutdown 讓它存檔");
@@ -572,12 +760,13 @@ fn wait_socket_gone(socket: &Path, timeout: Duration) -> bool {
 /// 即使單例鎖立刻拿得到，也會探一次 socket，避免漏掉 supervisor 死後留下的
 /// 引擎子行程。回傳 `Ok` 代表沒有殘留的引擎，可以安全替換檔案。
 pub fn stop(lock_name: &str, socket: &Path) -> Result<(), Error> {
+    let admin_token = read_admin_token(lock_name);
     let request = request_stop(lock_name)?;
     // 沒有身分檔時先探 socket：可能是新版身分檔寫入失敗，也可能是真的舊版。
     let grace = stop_grace(lock_name, socket);
     let result = match acquire_with_timeout(lock_name, grace) {
         Ok(lock) => {
-            let orphan = reap_orphan_engine(socket);
+            let orphan = reap_orphan_engine(socket, admin_token.as_deref());
             // 強制結束只涵蓋目前 session；其他 session 的 orphan 仍可能
             // 監聽同一條帳號範圍 pipe。socket 還在就不算成功。
             let gone = wait_socket_gone(socket, ORPHAN_GRACE);
@@ -600,7 +789,9 @@ pub fn stop(lock_name: &str, socket: &Path) -> Result<(), Error> {
         }
         Err(Error::StaleSupervisor { .. }) => {
             log::warn!("監督者在 {grace:?} 內沒有結束；先送 Shutdown 存檔，再強制結束");
-            let _ = shutdown_engine(socket);
+            if let Err(err) = shutdown_engine_with_token(socket, admin_token.as_deref()) {
+                log::debug!("送 Shutdown 給舊引擎失敗（改走強制結束）：{err}");
+            }
             let forced = terminate_other_engines();
             match acquire_with_timeout(lock_name, FORCE_GRACE) {
                 Ok(lock) => {
@@ -635,10 +826,33 @@ pub fn stop(lock_name: &str, socket: &Path) -> Result<(), Error> {
 /// * 版本或 SHA 不同、或根本沒有身分檔（舊版）：要求舊監督者停止，等它
 ///   放手後接手。安裝後不必登出，新引擎就會取代舊引擎。
 pub fn run(config: &SupervisorConfig) -> Result<(), Error> {
+    stop_legacy_supervisor(config);
     match InstanceLock::acquire(&config.lock_name) {
         Ok(lock) => run_locked(config, lock),
         Err(Error::AlreadyRunning { name }) => take_over(config, &name),
         Err(err) => Err(err),
+    }
+}
+
+/// ST-15 遷移：舊版監督者用無 session 後綴的帳號範圍鎖名，服務舊 pipe
+/// 名稱。新版啟動時若舊鎖還被持有，要求它停止（stop 檔＋寬限），
+/// 避免升級後舊引擎孤兒佔著檔案。新版自己的鎖名不含 legacy 名稱時
+/// （測試鎖名）不做這件事，免得測試碰到真的狀態目錄。
+fn stop_legacy_supervisor(config: &SupervisorConfig) {
+    if config.lock_name == SUPERVISOR_MUTEX_NAME
+        || !config.lock_name.starts_with(SUPERVISOR_MUTEX_NAME)
+    {
+        return;
+    }
+    match InstanceLock::acquire(SUPERVISOR_MUTEX_NAME) {
+        Ok(lock) => drop(lock),
+        Err(Error::AlreadyRunning { .. }) => {
+            log::warn!("偵測到舊版（無 session 後綴）監督者，要求它結束以便接手");
+            if let Err(err) = stop(SUPERVISOR_MUTEX_NAME, &config.socket) {
+                log::warn!("停止舊版監督者失敗（繼續啟動新版）：{err}");
+            }
+        }
+        Err(err) => log::warn!("檢查舊版監督者鎖失敗：{err}"),
     }
 }
 
@@ -668,9 +882,19 @@ fn run_locked(config: &SupervisorConfig, _lock: InstanceLock) -> Result<(), Erro
         }
     };
 
-    let stop_path = effective_stop_path(config);
-    let result = run_with(config, &|| stop_reason(config).is_some());
+    // 管理權杖：每次監督者啟動重新產生，寫入權杖檔供 --stop 讀取，
+    // spawn 子行程時經環境變數交給引擎（不進 argv）。結束時刪檔。
+    let mut config = config.clone();
+    let token = generate_admin_token();
+    let token_path = admin_token_path(&config.lock_name);
+    match write_atomic(&token_path, format!("{token}\n").as_bytes()) {
+        Ok(()) => config.admin_token = Some(token),
+        Err(err) => log::warn!("寫入管理權杖檔失敗，破壞性 op 只靠身分檢查：{err}"),
+    }
+    let stop_path = effective_stop_path(&config);
+    let result = run_with(&config, &|| stop_reason(&config).is_some());
     let _ = std::fs::remove_file(stop_path);
+    let _ = std::fs::remove_file(&token_path);
     if identity.is_some() {
         let _ = std::fs::remove_file(identity_path(&config.lock_name));
     }
@@ -716,7 +940,10 @@ fn take_over(config: &SupervisorConfig, name: &str) -> Result<(), Error> {
     }
 
     log::warn!("舊監督者沒有回應停止訊號；先送 Shutdown 存檔，再強制結束");
-    let _ = shutdown_engine(&config.socket);
+    let admin_token = read_admin_token(name);
+    if let Err(err) = shutdown_engine_with_token(&config.socket, admin_token.as_deref()) {
+        log::debug!("送 Shutdown 給舊監督者失敗（改走強制結束）：{err}");
+    }
     let forced = terminate_other_engines();
     let lock = match acquire_with_timeout(name, FORCE_GRACE) {
         Ok(lock) => lock,
@@ -901,7 +1128,7 @@ fn wait_child(
 fn stop_child(child: &mut Child, config: &SupervisorConfig, log: &SharedLog) {
     log_line(log, "停止子行程：先送 Shutdown 讓引擎存檔");
     let started = Instant::now();
-    if let Err(err) = shutdown_engine(&config.socket) {
+    if let Err(err) = shutdown_engine_with_token(&config.socket, config.admin_token.as_deref()) {
         log_line(log, format!("送 Shutdown 失敗（繼續等它自己結束）：{err}"));
     }
     let deadline = started + config.shutdown_grace;
@@ -1014,6 +1241,18 @@ fn spawn_child(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // DOC-7：子行程 cwd 固定在執行檔目錄，不繼承呼叫端的 cwd
+    //（相對路徑的資料／設定解析才不會被宿主 cwd 影響）。
+    if let Some(dir) = config
+        .program
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+    {
+        command.current_dir(dir);
+    }
+    if let Some(token) = &config.admin_token {
+        command.env(crate::ADMIN_TOKEN_ENV, token);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1066,12 +1305,14 @@ fn terminate(child: &mut Child, grace: Duration, log: &SharedLog) {
     #[cfg(unix)]
     {
         // SIGTERM 讓引擎有機會收尾；忽略錯誤是因為行程可能已經結束。
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         unsafe {
             libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
         }
     }
     #[cfg(windows)]
     {
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let ok = unsafe {
             windows_sys::Win32::System::Console::GenerateConsoleCtrlEvent(
                 windows_sys::Win32::System::Console::CTRL_BREAK_EVENT,
@@ -1339,6 +1580,7 @@ mod platform {
 
     /// 安裝 SIGINT、SIGTERM 的處理器；只設停止旗標，實際收尾在主迴圈。
     pub(super) fn install_shutdown_handlers() {
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         unsafe {
             libc::signal(
                 libc::SIGINT,
@@ -1438,6 +1680,7 @@ mod platform {
         let wide = super::wide(&path.to_string_lossy());
         // share mode 0：任何人（包括同一行程的第二次呼叫）都開不了第二個 handle。
         // 行程結束時作業系統關閉 handle，鎖自動釋放，檔案留下也沒關係。
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let handle = unsafe {
             CreateFileW(
                 wide.as_ptr(),
@@ -1458,6 +1701,7 @@ mod platform {
         }
         // SAFETY: handle 剛由 CreateFileW 建立，所有權交給 OwnedHandle。
         Ok(Some(Lock {
+            // SAFETY: handle 由本模組剛建立且尚未被擁有，轉移所有權給 OwnedHandle 後只關一次。
             _handle: unsafe { OwnedHandle::from_raw_handle(handle) },
         }))
     }
@@ -1469,14 +1713,17 @@ mod platform {
     }
 
     pub(super) fn create_child_group() -> io::Result<ChildGroup> {
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if job.is_null() {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: handle 剛由 CreateJobObjectW 建立。
         let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        // SAFETY: 該 Win32 結構全零是合法初始值，欄位隨後逐一填入。
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let ok = unsafe {
             SetInformationJobObject(
                 job.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
@@ -1493,12 +1740,14 @@ mod platform {
 
     pub(super) fn assign_child(group: &ChildGroup, pid: u32) -> io::Result<()> {
         // AssignProcessToJobObject 需要 PROCESS_SET_QUOTA；一併要 TERMINATE 才能收尾。
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let process = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
         if process.is_null() {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: handle 剛由 OpenProcess 建立。
         let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let ok = unsafe {
             AssignProcessToJobObject(
                 group.job.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
@@ -1524,6 +1773,7 @@ mod platform {
 
     impl Drop for StopEvent {
         fn drop(&mut self) {
+            // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
             unsafe {
                 let _ =
                     ResetEvent(self.0.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE);
@@ -1535,13 +1785,16 @@ mod platform {
     pub(super) fn signal_stop_event(lock_name: &str) -> io::Result<StopEvent> {
         let name = super::wide(&stop_event_name(lock_name));
         // 手動重設、初始未 signaled。名稱已存在時 CreateEventW 會開啟它。
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let handle = unsafe { CreateEventW(ptr::null(), 1, 0, name.as_ptr()) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let ok = unsafe { SetEvent(handle) };
         let error = io::Error::last_os_error();
         if ok == 0 {
+            // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
             unsafe {
                 let _ = CloseHandle(handle);
             }
@@ -1554,11 +1807,14 @@ mod platform {
     /// 監督者是否看到停止事件。沒有事件物件就是沒有停止要求。
     pub(super) fn stop_event_signaled(lock_name: &str) -> bool {
         let name = super::wide(&stop_event_name(lock_name));
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let handle = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
         if handle.is_null() {
             return false;
         }
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let signaled = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         unsafe {
             let _ = CloseHandle(handle);
         }
@@ -1568,12 +1824,14 @@ mod platform {
     /// 目前行程所屬的 Windows session；取不到時回 `None`。
     pub(super) fn current_session_id() -> Option<u32> {
         let mut session = 0_u32;
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
         (ok != 0).then_some(session)
     }
 
     /// 安裝 console 控制處理器：Ctrl+C、關機、登出都只設停止旗標。
     pub(super) fn install_shutdown_handlers() {
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         unsafe {
             SetConsoleCtrlHandler(Some(handle_ctrl), 1);
         }
@@ -1595,6 +1853,7 @@ mod platform {
     pub(super) fn watch_session_end() {
         let spawned = std::thread::Builder::new()
             .name("ht-supervisor-session".to_string())
+            // SAFETY: session_window 內部 Win32 呼叫的指標都來自本執行緒建立的視窗與靜態字串。
             .spawn(|| unsafe { session_window() });
         if spawned.is_err() {
             log::warn!("無法建立監聽 session 結束事件的執行緒");
@@ -1676,9 +1935,11 @@ mod platform {
     pub(super) fn health_ok(socket: &std::path::Path) -> bool {
         let name = super::pipe_path(socket);
         let wide = super::wide(&name);
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         if unsafe { WaitNamedPipeW(wide.as_ptr(), 1) } != 0 {
             return true;
         }
+        // SAFETY: Win32 呼叫的指標參數都指向本函式存活期間的本地緩衝／字串，handle 由本模組擁有；回傳值隨後檢查。
         (unsafe { GetLastError() }) == ERROR_SEM_TIMEOUT
     }
 }
@@ -2032,7 +2293,10 @@ mod tests {
     fn identity_round_trip_and_build_comparison() {
         let dir = temp_dir("identity");
         let path = identity_path_in(&dir, r"Local\hachitype-engine-supervisor");
-        let current = SupervisorIdentity::current().expect("讀取自己的身分");
+        let mut current = SupervisorIdentity::current().expect("讀取自己的身分");
+        // ST-17 身分驗證要求 exe 名稱含 ht-engine；測試 binary 不是，
+        // fixture 改用正式名稱（驗證邏輯本身由 identity_validation 測試覆蓋）。
+        current.exe = "C:\\HachiType\\ht-engine.exe".into();
         write_identity_at(&path, &current).expect("寫入身分檔");
 
         let read = read_identity_at(&path).expect("讀回身分檔");
@@ -2086,6 +2350,116 @@ mod tests {
             read_log(&log_path).contains("健康檢查失敗"),
             "子行程活著但連不上 socket 應警告"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ST-12：shutdown 先 Hello 再 Shutdown，用真 serve 驗證順序與結果。
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_handshakes_before_shutdown_on_real_serve() {
+        use std::os::unix::net::UnixStream;
+        let (mut client, server) = UnixStream::pair().expect("socket pair");
+        let worker = thread::spawn(move || {
+            let mut engine = crate::Engine::new();
+            let mut input = std::io::BufReader::new(&server);
+            let mut output = std::io::BufWriter::new(&server);
+            crate::serve(
+                &mut engine,
+                &mut input,
+                &mut output,
+                ht_proto::DEFAULT_MAX_FRAME,
+            )
+            .expect("serve 應正常結束");
+            engine.is_shutdown()
+        });
+        shutdown_on_stream(&mut client, None).expect("Hello 後 Shutdown 應成功");
+        drop(client);
+        assert!(
+            worker.join().expect("worker 不該 panic"),
+            "引擎應已 shutdown"
+        );
+    }
+
+    /// ST-12：對端不回 Ready 時 shutdown 回錯誤，不假裝成功。
+    #[test]
+    fn shutdown_fails_when_hello_is_refused() {
+        // 假對端：讀 Hello、回 Error。
+        struct Refusing {
+            input: std::io::Cursor<Vec<u8>>,
+            output: Vec<u8>,
+        }
+        impl Read for Refusing {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.input.read(buf)
+            }
+        }
+        impl Write for Refusing {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.output.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut wire = Vec::new();
+        ht_proto::write_message(
+            &mut wire,
+            &ht_proto::Response::error(ht_proto::ErrorCode::VersionMismatch, "版本不符"),
+            ht_proto::DEFAULT_MAX_FRAME,
+        )
+        .unwrap();
+        let mut stream = Refusing {
+            input: std::io::Cursor::new(wire),
+            output: Vec::new(),
+        };
+        let err = shutdown_on_stream(&mut stream, None).expect_err("Hello 被拒要回錯誤");
+        assert!(err.contains("Ready"), "{err}");
+    }
+
+    #[test]
+    fn identity_and_stop_and_token_files_are_validated() {
+        let dir = temp_dir("validate");
+        let identity_path = identity_path_in(&dir, "lock");
+        let mut identity = SupervisorIdentity::current().expect("自己的身分");
+        // 測試 binary 不是 ht-engine，valid_identity 會擋；改成引擎檔名驗證其餘欄位。
+        identity.exe = dir.join("ht-engine.exe");
+        write_identity_at(&identity_path, &identity).expect("寫身分檔");
+        assert_eq!(read_identity_at(&identity_path), Some(identity.clone()));
+
+        let mut forged = identity.clone();
+        forged.exe_sha256 = "not-hex".into();
+        write_identity_at(&identity_path, &forged).expect("寫偽造身分檔");
+        assert!(
+            read_identity_at(&identity_path).is_none(),
+            "SHA 格式不對要拒絕"
+        );
+
+        std::fs::write(
+            &identity_path,
+            vec![b'x'; (IDENTITY_MAX_BYTES + 1) as usize],
+        )
+        .unwrap();
+        assert!(
+            read_identity_at(&identity_path).is_none(),
+            "超大身分檔要拒絕"
+        );
+
+        let stop_path = dir.join("stop.req");
+        std::fs::write(&stop_path, b"stop\n").unwrap();
+        assert!(valid_stop_file(&stop_path));
+        std::fs::write(&stop_path, b"please stop now\n").unwrap();
+        assert!(!valid_stop_file(&stop_path));
+        std::fs::write(&stop_path, vec![b'x'; 100]).unwrap();
+        assert!(!valid_stop_file(&stop_path));
+
+        let token_path = admin_token_path_in(&dir, "lock");
+        let token = generate_admin_token();
+        assert!(ht_transport::is_admin_token_format(&token));
+        write_atomic(&token_path, format!("{token}\n").as_bytes()).unwrap();
+        assert_eq!(read_admin_token_at(&token_path), Some(token));
+        std::fs::write(&token_path, b"short").unwrap();
+        assert!(read_admin_token_at(&token_path).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

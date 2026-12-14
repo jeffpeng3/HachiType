@@ -65,7 +65,7 @@ if [[ ! -d ${root} ]]; then
 fi
 if [[ ! -f ${manifest} ]]; then
     echo "manifest 不存在：${manifest}" >&2
-    echo "先跑：cargo run -p ht-cli --release -- data manifest ${root} --out ${manifest}" >&2
+    echo "先跑：cargo run --locked -p ht-cli --release -- data manifest ${root} --out ${manifest}" >&2
     exit 2
 fi
 if ! [[ ${source_date_epoch} =~ ^[0-9]+$ ]]; then

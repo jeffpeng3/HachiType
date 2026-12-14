@@ -21,7 +21,8 @@ pub use format::{
     FileInfo, Manifest, Reader, LEXICON_MAGIC, LEXICON_VERSION, LM_MAGIC, LM_VERSION,
 };
 pub use ledger::{
-    chars_origin_map, check_origins, collect_origins, parse_ledger, words_origin_map, LedgerRow,
+    chars_origin_map, check_origins, collect_origins, parse_ledger, validate_ledger,
+    words_origin_map, LedgerRow, LICENSE_WHITELIST,
 };
 pub use lexicon::{
     Entries, EntryView, Lexicon, FLAG_CORRECTION, FLAG_RARE, FLAG_TIER_MASK, FLAG_TIER_SHIFT,

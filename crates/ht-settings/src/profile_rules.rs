@@ -30,7 +30,7 @@ pub(crate) fn rule_specs() -> Vec<RuleSpec> {
         },
         RuleSpec {
             key: "style-punctuation",
-            values: &["0c", "microsoft", "standard", "chewing"],
+            values: &["hachitype", "microsoft", "standard", "chewing"],
             get: |rules| rules.punctuation.clone(),
             set: |rules, value| rules.punctuation = value.to_string(),
         },

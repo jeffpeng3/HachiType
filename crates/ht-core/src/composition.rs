@@ -846,7 +846,9 @@ impl Composition {
             let Some((reading, surface)) = axis.reading_in(mark.start, mark.units) else {
                 continue;
             };
-            if reading_key(&reading) == reading_key(&mark.reading) {
+            // ST-4：讀音與詞面都相同才保留固定；同讀音換了詞面是新結果，
+            // 不能把舊 User 標記套上去。
+            if reading_key(&reading) == reading_key(&mark.reading) && surface == mark.surface {
                 kept.push(UserMark {
                     reading,
                     surface,

@@ -139,6 +139,78 @@ pub fn collect_origins(
     origins
 }
 
+/// 帳本授權白名單（子字串比對，允許複合寫法如 `CC-BY-SA-4.0／MIT`）。
+/// 不在白名單、或含 ND／NC／專有標記的授權一律拒絕：ND 資料不可改作
+/// 併入詞庫（與 zh-lexmerge 的標籤排除是雙重防線，任一層漏掉另一層擋）。
+pub const LICENSE_WHITELIST: &[&str] = &[
+    "CC-BY-SA-4.0",
+    "CC-BY-SA-3.0",
+    "CC-BY-4.0",
+    "CC0",
+    "MIT",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "Apache-2.0",
+    "PSF-2.0",
+    "政府資料開放授權條款",
+    "Public Domain",
+    "NAIST-IPAdic",
+    "ICOT",
+];
+
+fn pin_is_placeholder(pin: &str) -> bool {
+    let p = pin.trim();
+    p.is_empty()
+        || p.eq_ignore_ascii_case("tbd")
+        || p.eq_ignore_ascii_case("todo")
+        || p == "-"
+        || p.contains("待定")
+        || p.contains("未定")
+}
+
+/// 驗證整份帳本：每列 pin 非 placeholder、授權在白名單且不含 ND／NC，
+/// `bopomola*` origin 的 upstream 必須指向 BopoMola（查帳本防冒名）。
+/// 回傳所有違規（照帳本順序）。
+pub fn validate_ledger(ledger: &[LedgerRow]) -> Result<(), Vec<LedgerError>> {
+    let mut errors = Vec::new();
+    for row in ledger {
+        let mut bad = |message: &str| {
+            errors.push(LedgerError::MissingOrigin {
+                origin: row.origin.clone(),
+                message: message.to_string(),
+            })
+        };
+        if pin_is_placeholder(&row.pin) {
+            bad("pin 是空白或 TBD placeholder，必須填實際 commit／版本／hash");
+        }
+        let license = row.license.trim();
+        let upper = license.to_ascii_uppercase();
+        if license.is_empty()
+            || upper.contains("TBD")
+            || upper.contains("-ND")
+            || upper.contains(" ND")
+            || upper.contains("-NC")
+            || upper.contains(" NC")
+            || license.contains("不可改作")
+            || license.contains("專有")
+        {
+            bad("授權含 ND／NC／專有或 TBD，不可併入散布詞庫");
+        } else if !LICENSE_WHITELIST.iter().any(|ok| license.contains(ok)) {
+            bad("授權不在白名單（見 LICENSE_WHITELIST），先補法務帳本再用");
+        }
+        if row.origin.to_ascii_lowercase().starts_with("bopomola")
+            && !row.upstream.to_ascii_lowercase().contains("bopomola")
+        {
+            bad("bopomola origin 的 upstream 沒有指向 BopoMola，查帳本失敗");
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 /// build 的硬性檢查：`chars.tsv`／`words.tsv` 的每個 origin 都在帳本裡、且
 /// pin 非空。缺一個就回錯（呼叫端讓 build 失敗，不是警告）。
 ///
@@ -147,12 +219,13 @@ pub fn check_origins(
     origins: &BTreeSet<String>,
     ledger: &[LedgerRow],
 ) -> Result<(), Vec<LedgerError>> {
+    // 先驗整份帳本（授權白名單／pin 非 TBD／ND 排除／BopoMola 查帳）。
+    let mut errors = validate_ledger(ledger).err().unwrap_or_default();
     let pinned: std::collections::BTreeSet<&str> = ledger
         .iter()
-        .filter(|row| !row.pin.trim().is_empty())
+        .filter(|row| !pin_is_placeholder(&row.pin))
         .map(|row| row.origin.as_str())
         .collect();
-    let mut errors = Vec::new();
     for origin in origins {
         if !pinned.contains(origin.as_str()) {
             errors.push(LedgerError::MissingOrigin {
@@ -214,7 +287,7 @@ mod tests {
             origin: "cns11643".into(),
             upstream: "u".into(),
             pin: "p".into(),
-            license: "l".into(),
+            license: "MIT".into(),
             tier: "T3".into(),
             note: "n".into(),
         }];
@@ -235,13 +308,38 @@ mod tests {
             origin: "mcbopomofo".into(),
             upstream: "u".into(),
             pin: "  ".into(),
-            license: "l".into(),
+            license: "MIT".into(),
             tier: "T1".into(),
             note: "n".into(),
         }];
         let mut origins2 = BTreeSet::new();
         origins2.insert("mcbopomofo".to_string());
         let err2 = check_origins(&origins2, &ledger2).unwrap_err();
-        assert_eq!(err2.len(), 1);
+        // validate_ledger 的 pin 錯誤 + check_origins 的 origin 錯誤。
+        assert_eq!(err2.len(), 2);
+    }
+    #[test]
+    fn validate_ledger_rejects_tbd_nd_and_unlisted() {
+        let row = |pin: &str, license: &str| LedgerRow {
+            origin: "bopomola-acg".into(),
+            upstream: "https://github.com/Nanako0129/BopoMola".into(),
+            pin: pin.into(),
+            license: license.into(),
+            tier: "T1".into(),
+            note: "n".into(),
+        };
+        assert!(validate_ledger(&[row("b310201", "CC-BY-SA-4.0")]).is_ok());
+        assert!(
+            validate_ledger(&[row("TBD", "MIT")]).is_err(),
+            "pin TBD 要擋"
+        );
+        assert!(
+            validate_ledger(&[row("abc", "CC-BY-ND-3.0")]).is_err(),
+            "ND 授權要擋（雙重排除的帳本層）"
+        );
+        assert!(validate_ledger(&[row("abc", "Proprietary")]).is_err());
+        let mut fake = row("abc", "MIT");
+        fake.upstream = "https://example.invalid/other".into();
+        assert!(validate_ledger(&[fake]).is_err(), "bopomola 冒名要擋");
     }
 }

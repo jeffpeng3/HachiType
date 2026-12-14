@@ -160,7 +160,12 @@ load 又升高……在門檻附近反覆震盪。而且 `loadavg` 是過去 1 �
 CI 的 `linux` nextest 與 `test-compat` 都設 `HT_REQUIRE_DATA=1`，所以缺資料
 不會被跳過。`linux` job 另外跑 `cargo run -q -p ht-cli -- eval zh-golden` 當
 注音 golden gate：案例數必須是 43，且全部通過；未達 43/43 或案例數不是 43
-時 `ht-cli` 以非零 exit 結束，CI 就紅。
+時 `ht-cli` 以非零 exit 結束，CI 就紅。比對範圍：逐步全比（步數、preedit、
+游標 rune、候選清單順序與內容）加 commit 串接。expected 是前身協定快照，
+13 個案例因現行刻意行為漂移（候選模式游標停片段起點、候選混入 Mixed 解讀、
+select 只高亮、Shift+符號直接送 `<`、前身折疊 handled=false 的步驟）已在
+EVAL-2 重 bless 並逐案記理由（`testdata/golden/zh/README.md`）；
+`revision`／`mode`／`handled` 仍是前身協定欄位不比。
 
 注音 golden 與 mixed golden 已進版控，放在 repo 的 `testdata/golden/`。
 `eval zh-golden` 未指定 `--testdata` 時優先讀這一份，不需要 `HT_TESTDATA`；
@@ -193,11 +198,50 @@ commit；只重新上傳資料包不算完成。
   不要混用。
 - 排名用另一個 `max_candidates = 32` 的 session 重播同一串按鍵算出來，**不改變**
   快照記錄的 10 個候選與選字結果；改動只影響 `oracle` 欄位。
+- CI 必須比滿 31 案：bopomola 讀音缺席走 `report_missing`，`HT_REQUIRE_DATA=1`
+  時直接 panic，且比對結束斷言實際比了 31 案；本機／`test-windows` 無資料
+  且未設 `HT_REQUIRE_DATA` 時整支跳過，不 panic。bless 前也斷言湊滿 31 案，
+  缺讀音不會寫出殘缺 fixture。
 - 重新產生：`HT_BLESS=1 cargo nextest run -p ht-core --test candidate_golden`。
   `GOLDEN_VERSION` 是 2；格式再改就再 +1，舊 fixture 直接重 bless、不向後相容。
 - 測試 `renaming_the_goal_candidate_flips_only_oracle` 把目標句的那個候選改名，
   驗 `oracle` 變 `false` 而其餘快照不變；`fixture_oracle_rank_and_thresholds_agree`
   核對 fixture 的 rank 與兩個門檻一致。
+
+### ST-6 之後未知詞邊要付連接成本（`keys_fuzz_golden` 的 +1 是刻意修正）
+
+`crates/ht-core/src/lattice/lexicon.rs` 的 `UNKNOWN_POS` 原本是 `u16::MAX`，與
+`score::BOS_POS` 同值；未知詞邊後面的邊因此被當成「句首之後」，連接成本表
+查得到、算成 0。ST-6 把它改成 `u16::MAX - 1`，未知詞邊不再冒充 BOS，查表落空
+就退回 `DEFAULT_CONNECTION_COST`（`score.rs`，值 1）。所以**每一條含未知詞邊
+的路徑成本 +1**，含兩條就 +2。這是刻意的語意修正：未知詞不該有「句首」特權，
+否則未知＋任意詞的組合會被系統性低估；代價是未知詞候選的絕對成本各加 1。
+
+`keys_fuzz_golden` 凍結的是逐鍵行為加最後候選清單的 `surface`／`cost`，所以
+這 1 點差會出現在快照裡。2026-12-15 重 bless 的 diff：10 個案例（`seq-026`、
+`seq-039`、`seq-061`、`seq-067`、`seq-084`、`seq-104`、`seq-143`、`seq-245`、
+`seq-258`、`seq-285`）、79 筆 `candidates[].cost`，全部只增不減，增量只有
++1（74 筆）與 +2（5 筆：`seq-067` 三筆、`seq-245` 兩筆，各是兩條未知詞邊）；
+`seq-026` 的 `candidates[0]`（`親ㄍㄨㄞˊ警`）就是 51277 → 51278。
+`surface`、候選順序、`steps`、`left`、`final_commit`、`status` 一格都沒動，
+代表只改了計費、沒有改選字結果。
+
+要確認「只有計費變」的方法：把 `UNKNOWN_POS` 暫時改回 `u16::MAX` 再
+`HT_BLESS=1` 重跑，產出的 fixture 與重 bless 前**逐位元組相同**（實測 cmp 無
+差異）。所以那 10 個案例的漂移全部來自 ST-6，不是資料根、也不是其他行為變更。
+
+同一輪順手確認其他 golden 不受影響：`candidate_golden.json` 與
+`ja_candidates_golden.json` 用 `HT_BLESS=1` 重跑後檔案不變（`git status` 只有
+`keys_fuzz_golden.json` 有修改），`cargo run -q -p ht-cli -- eval zh-golden`
+仍是 43/43；兩個候選 golden 比的是 `surface` 與順序，`eval zh-golden` 比的是
+preedit／游標／候選文字／commit，都不看 `cost`。
+
+重新產生：`HT_BLESS=1 cargo nextest run -p ht-core --test keys_fuzz_golden`
+（會一併跑 `test_bless_writes_fixture`；只按 `-E 'test(keys_fuzz_golden)'` 不會
+選到 bless 那個測試，要另外用 `-E 'test(test_bless_writes_fixture)'` 或
+`--test keys_fuzz_golden` 全跑）。重 bless 前先把舊 fixture 另存，重 bless 後
+逐案看 diff，確認只有預期的欄位變動；只把「成本全體平移」當成預期結果，出現
+`surface` 或順序改變就代表是真的回歸，不能順手 bless 過去。
 
 ## 視窗解碼與 stateless n-best 的既知分歧（已由 settle 重解修正）
 
@@ -305,7 +349,7 @@ scripts/test.sh -p ht-core -E 'test(/session::mixed/)'
 
 `cargo`、`cargo nextest`、`mbx` 都直接在 PATH 上，指令不需要再包一層。
 `~/.local/bin/cargo` 目前是 mbx 的 shim；test 子命令會直接通過，要確定走
-真正的 cargo 時用 `/home/jeff/.cargo/bin/cargo`（或 `$CARGO`）。clippy／check
+真正的 cargo 時用 `$HOME/.cargo/bin/cargo`（或 `$CARGO`）。clippy／check
 走 `scripts/check.sh` 才用得到 mbx 快取。
 
 輸出範例：
@@ -325,7 +369,7 @@ scripts/test.sh -p ht-core -E 'test(/session::mixed/)'
 完整句輸入延遲的入口是 `crates/ht-engine/benches/input_latency.rs`：
 
 ```sh
-HT_TESTDATA=/mnt/work/jc/hachitype-data \
+HT_TESTDATA=<資料根> \
   cargo bench -p ht-engine --bench input_latency
 ```
 
@@ -370,7 +414,13 @@ CPU time**：unix 走 `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`，Windows 走
   斷言（3x、2x、p50 成長）維持相對語意，不改成絕對值。時間斷言只在
   release 生效，debug gate 不受影響。
 - 時間斷言只在 release 生效的測試，debug 建置只驗正確性；驗收數字以 release
-  為準。
+  為準。已確認的現況（2026-12-14）：`long_run_mixed_latency`、
+  `zh_long_latency` 與 `long_run_latency` 的 200 鍵預算以
+  `#[cfg(not(debug_assertions))]` 限 release；例外是 debug 也斷言的寬鬆
+  預算——`long_run_latency` 1600 鍵 debug 50ms（release 5ms）、`tone7`
+  `KEY_BUDGET` 50ms（debug／release 相同）。這些寬鬆值是防災難性退化的
+  網，不是延遲門檻；不要為了讓 debug 過而放寬 release 預算。release
+  延遲 CI job 屬 C 區，本文件只記錄現況、不新增 job。
 - `ht-engine` 的 IPC／子行程測試（`hardening`、`socket`、`client`）量的是
   wall：round-trip 本質是 wall，這些測試不在 CPU time 遷移範圍。`prewarm`
   量程序 CPU time：release 門檻是載入 4s、預熱 2s，可用

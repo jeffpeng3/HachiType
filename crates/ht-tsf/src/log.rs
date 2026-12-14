@@ -72,23 +72,37 @@ fn path() -> Option<PathBuf> {
 
 /// 除錯紀錄是否開啟：只有 `%LOCALAPPDATA%\hachitype\tsf-debug` 這個檔案存在時才寫
 /// （會記按鍵的虛擬鍵碼，等於記下輸入內容，日常不可開啟）。
+///
+/// SEC-12：**每次呼叫都重新檢查旗標檔**，不快取。舊版用 `OnceLock`
+/// 在行程生命週期內固定，旗標檔刪掉也關不掉，宿主不重啟就一直記錄
+/// 鍵碼。開啟時每個行程記一行警告，關閉後再開啟會再警告一次。
 pub fn debug_enabled() -> bool {
     #[cfg(test)]
     if let Some(on) = test_debug_override() {
         return on;
     }
-    use std::sync::OnceLock;
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|b| {
-                PathBuf::from(b)
-                    .join("hachitype")
-                    .join("tsf-debug")
-                    .is_file()
-            })
-            .unwrap_or(false)
-    })
+    debug_flag_present()
+}
+
+fn debug_flag_present() -> bool {
+    use std::sync::atomic::AtomicBool;
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let enabled = std::env::var_os("LOCALAPPDATA")
+        .map(|b| {
+            PathBuf::from(b)
+                .join("hachitype")
+                .join("tsf-debug")
+                .is_file()
+        })
+        .unwrap_or(false);
+    if enabled {
+        if !WARNED.swap(true, Ordering::Relaxed) {
+            log("警告：tsf-debug 已開啟，診斷紀錄會包含按鍵虛擬鍵碼；用完請刪除 tsf-debug 旗標檔");
+        }
+    } else {
+        WARNED.store(false, Ordering::Relaxed);
+    }
+    enabled
 }
 
 /// 寫一行事件紀錄（不含文字）。
@@ -101,6 +115,7 @@ pub fn log(msg: &str) {
         .unwrap_or(0);
     let line = format!("{} pid={} {}\n", now, std::process::id(), msg);
     if let Some(p) = path() {
+        restrict_log_acl_once(&p);
         if let Ok(meta) = std::fs::metadata(&p) {
             if meta.len() > MAX_BYTES {
                 let _ = std::fs::remove_file(&p);
@@ -122,6 +137,108 @@ pub fn log(msg: &str) {
     #[cfg(not(windows))]
     {
         let _ = line;
+    }
+}
+
+/// SEC-13（TSF 部分）：把 tsf.log 的 DACL 收緊為只有目前使用者。
+///
+/// log 可能含鍵碼（debug 開啟時），預設繼承目錄 ACL；目錄本身的 ACL
+/// 屬安裝器／個人資料範圍（A／C 區），這裡只處理 log 檔本身：每個
+/// 行程第一次寫入前設定一次 protected DACL。檔案由我們建立或已存在
+/// 都適用；設定失敗不擋紀錄（log 不能反過來弄壞輸入），只放棄收緊。
+/// PARTIAL：建立與收緊之間有短暫空窗，且目錄 ACL 不在此處理。
+fn restrict_log_acl_once(path: &std::path::Path) {
+    use std::sync::Once;
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        #[cfg(windows)]
+        restrict_log_acl(path);
+        #[cfg(not(windows))]
+        {
+            // Unix 測試環境：0600。
+            use std::os::unix::fs::PermissionsExt;
+            if path.exists() {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+fn restrict_log_acl(path: &std::path::Path) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::LocalFree;
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{
+        GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+    };
+
+    let Some(sid) = ht_transport::current_user_sid() else {
+        return;
+    };
+    // 先確保檔案存在，SetNamedSecurityInfoW 才有對象。
+    if OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .is_err()
+    {
+        return;
+    }
+    let sddl = format!("D:P(A;;GA;;;{sid})");
+    let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let mut size = 0u32;
+    // SAFETY: wide_sddl 以 NUL 結尾；descriptor／size 是輸出指標。
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR::from_raw(wide_sddl.as_ptr()),
+            1,
+            &mut descriptor,
+            Some(&mut size),
+        )
+    };
+    if converted.is_err() || descriptor.0.is_null() {
+        return;
+    }
+    let mut dacl_present = windows_core::BOOL(0);
+    let mut dacl = std::ptr::null_mut();
+    let mut dacl_defaulted = windows_core::BOOL(0);
+    // SAFETY: descriptor 由上面的轉換函式配置，DACL 指標指向其內部。
+    let got = unsafe {
+        GetSecurityDescriptorDacl(
+            descriptor,
+            &mut dacl_present,
+            &mut dacl,
+            &mut dacl_defaulted,
+        )
+    };
+    if got.is_ok() && dacl_present.as_bool() && !dacl.is_null() {
+        let wide_path: Vec<u16> = path
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: wide_path 以 NUL 結尾；dacl 在 descriptor 釋放前有效。
+        let _ = unsafe {
+            SetNamedSecurityInfoW(
+                PCWSTR::from_raw(wide_path.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(dacl),
+                None,
+            )
+        };
+    }
+    // SAFETY: descriptor 由 SDDL 轉換函式配置，只釋放一次。
+    unsafe {
+        let _ = LocalFree(Some(windows::Win32::Foundation::HLOCAL(descriptor.0)));
     }
 }
 
@@ -148,15 +265,24 @@ pub fn exe_name() -> &'static str {
 }
 
 /// panic 時記下發生位置（檔案:行號），再由 [`guarded`] 記下攔截到的入口。
+///
+/// ST-13：串接原本的 hook，不取代。宿主或 runtime 先裝的 hook（例如
+/// 崩潰回報）照常收到通知；我們的 log 失敗也不能擋住它。只裝一次，
+/// 重複呼叫不疊加。
 pub fn install_panic_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        std::panic::set_hook(Box::new(|info| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
             let at = info
                 .location()
                 .map(|l| format!("{}:{}", l.file(), l.line()))
                 .unwrap_or_else(|| "?".into());
-            log(&format!("panic 位置：{at}"));
+            // log 本身 panic（例如磁碟錯誤路徑）不能吞掉原本的通知。
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                log(&format!("panic 位置：{at}"));
+            }));
+            previous(info);
         }));
     });
 }

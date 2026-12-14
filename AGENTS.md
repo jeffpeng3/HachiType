@@ -123,7 +123,7 @@ mbx 只在明確呼叫時生效（`mbx ...`、`scripts/check.sh`）；plain `car
 `installer/build.ps1` 的 `$shippedBins` 一致）。開發工具靠
 `required-features = ["dev"]` 擋住，要 `--features dev` 才建：`ht-cli` 有
 `candle-zh-check`、`ja-cost`、`ja-eval`、`jinen-eval`、`jinen-gate`、
-`zh-calibrate`、`zh-lexmerge`；`ht-jadic` 在 `ht-jadic`、`ht-englishpack` 在
+`zh-calibrate`、`zh-lexmerge`、`settle-eval`；`ht-jadic` 在 `ht-jadic`、`ht-englishpack` 在
 `ht-englishpack`。跑它們時要自己帶 feature
 與 `-p`，例如 `cargo run --release -p ht-cli --features dev --bin jinen-gate -- ...`。
 新增 bin 時先決定出貨還是開發：開發工具就標 `required-features = ["dev"]`，
@@ -156,7 +156,7 @@ export HT_TESTDATA="$(git rev-parse --path-format=absolute --git-common-dir)/../
 
 - `legal/THIRD-PARTY-NOTICES.md` 與 `legal/RUST-THIRD-PARTY-NOTICES.md`：AGPL-3.0 出處與移植檔案清單。
 - `docs/history.md`、`README.md`：專案沿革與資料來源。
-- 資料檔的 `0CJADIC` 檔頭 magic：沿用前身的資料格式，不是品牌字串。
+- 資料檔的舊 `0CJADIC` 檔頭 magic：2026-12-14 起改為 `HTJADIC`，舊 magic 只保留在拒絕舊 pack 的明確錯誤與測試裡，不是品牌字串；前身出處仍保留在 legal／history／README 沿革。
 
 `scripts/check-brand.py` 是全 repo 的舊品牌前綴守門（已接進 lint 與 CI 的 `linux` job）；它的 allowlist 只放寬上述出處與 repo 外部的資料根路徑，不要放寬到品牌字串本身。
 
@@ -164,7 +164,7 @@ export HT_TESTDATA="$(git rev-parse --path-format=absolute --git-common-dir)/../
 
 - 驗的是「疊在最新 main 上」的狀態，不是分支自己的 base。在 repo 上一層的 `../wt/check-<name>` 開 scratch worktree，`git worktree add --detach` 到最新 `main`，再依序 cherry-pick 要驗的 commit；驗完 `git worktree remove --force`。
 - 分支落後 main 就回報落後，不要自己 rebase。
-- 建置產物一律留在 worktree 的 `target/`（mbx 會接管），不要設 `CARGO_TARGET_DIR` 到 `/tmp`。曾經有 31 個 checker 把 `CARGO_TARGET_DIR=/tmp/opencode/*-head-target` 留在 `/tmp`，每個 17–20 GB，累積 420 GB 把 root 塞滿（`/` 與 `/tmp` 同一顆 NVMe）。真的要另一個產物目錄，用 `/mnt/work/targets/<name>`，驗完自己 `rm -rf`。
+- 建置產物一律留在 worktree 的 `target/`（mbx 會接管），不要設 `CARGO_TARGET_DIR` 到 `/tmp`。曾經有 31 個 checker 把 `CARGO_TARGET_DIR=/tmp/opencode/*-head-target` 留在 `/tmp`，每個 17–20 GB，累積 420 GB 把 root 塞滿（`/` 與 `/tmp` 同一顆 NVMe）。真的要另一個產物目錄，用 `<建置根>/targets/<name>`（本機外部目錄），驗完自己 `rm -rf`。
 - 重測試不用拿鎖：延遲預算測試自 2026-12-07 改量 CPU time（共用 helper `ht_testdata::cpu`），同時跑多個 nextest 不會再讓時間斷言偽失敗，gate 已移除 `flock /tmp/opencode/cargo-test.lock`。綁固定資源的測試一律用 per-process 唯一路徑（pid＋時間戳）；2026-12-07 稽核沒有需要序列化的測試。剩下的 wall-clock 斷言只有 `ht-engine` 的 `prewarm`（載入＋預熱 < 5s／首鍵中位 < 500ms，IO-bound，門檻寬）；若因平行負載偽失敗，重跑該測試即可，不要把鎖加回 gate。
 - 有動 Windows 專屬程式時，`x86_64-pc-windows-msvc` 與 `i686-pc-windows-msvc` 都要 `cargo check` 與 `cargo clippy -D warnings`。Windows target 的 clippy 排除 `ht-settings-ui`、跑整個 workspace（它的 GPUI C 資源只能在 Windows 編，Linux 上 build.rs 會失敗；2026-12-11 實測兩 target 各約 26 秒通過）：
 
@@ -201,7 +201,7 @@ export HT_TESTDATA="$(git rev-parse --path-format=absolute --git-common-dir)/../
 
 ```sh
 git worktree list
-df -h / /mnt/work
+df -h / <建置根>
 ```
 
 - 分支一進 main（即使是「只併不發版」）就可以刪，不要累積。
@@ -211,7 +211,7 @@ df -h / /mnt/work
 - `herdr worktree remove` 預設會拒絕有未提交變更的 worktree；確定要丟掉才加 `--force`。
 - 關 tab 會一起殺掉裡面的 agent。收尾前確認該 agent 已經沒有工作；還要用 checker／merger 就一直留著 tab。
 - 刪分支前先確認 patch 已在 main：`git cherry main <branch>` 沒有 `+` 開頭的行。曾經併入但被改寫過的分支（cherry-pick 後 SHA 不同）要用 `-D`。
-- `/tmp/opencode` 只放小檔案與短命產物；建置產物要在 `/mnt/work`。看到 `/tmp/opencode/*-target`、`*-target-*` 這類目錄就直接 `rm -rf`。
+- `/tmp/opencode` 只放小檔案與短命產物；建置產物要在 `<建置根>`（本機外部目錄）。看到 `/tmp/opencode/*-target`、`*-target-*` 這類目錄就直接 `rm -rf`。
 - 磁碟超過 70% 時清 `target/debug`（`cargo clean --profile dev`），保留 release 與 Windows target；mbx 的空間另外用 `scripts/mbx-gc.sh`（先 dry-run）回收，`cargo clean` 清不到它。
 
 小心 `herdr workspace close <id> --group`：它會關掉整個 linked-worktree group，包含其他還在跑的 task workspace。收尾一律用 `team.cleanup`，不要用 `workspace close --group`。

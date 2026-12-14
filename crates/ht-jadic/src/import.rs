@@ -17,12 +17,11 @@ use crate::reading::normalize_reading;
 pub const PACK_FILE: &str = "ja-lexicon-mozc-v2.pack";
 /// 產出的 manifest 檔名。
 pub const MANIFEST_FILE: &str = "ja-lexicon-mozc-v2.manifest.json";
-/// Mozc OSS 3.35.6354 的 context 數量。
+/// Mozc OSS 的 context 數量（格式層級的期望值；版本／commit 不寫死，
+/// 由實際輸入決定，見 [`ImportOptions::commit`]）。
 pub const EXPECTED_CONTEXT_COUNT: u32 = 2672;
-/// Mozc OSS 的 commit。
-pub const MOZC_COMMIT: &str = "0136c35782536cb43d710575c311cd4185982738";
 /// manifest schema。
-pub const MANIFEST_SCHEMA: &str = "0c-lexicon-manifest/1";
+pub const MANIFEST_SCHEMA: &str = "ht-lexicon-manifest/1";
 
 /// 匯入選項。
 #[derive(Debug, Clone)]
@@ -31,6 +30,12 @@ pub struct ImportOptions {
     pub mozc_dir: PathBuf,
     /// pack 與 manifest 的輸出目錄。
     pub out_dir: PathBuf,
+    /// 上游 commit。`None` 時嘗試 `git -C <mozc_dir> rev-parse HEAD`
+    /// 讀實際 checkout；讀不到就報錯，不寫死任何 commit。
+    pub commit: Option<String>,
+    /// 上游 tag（例如版本號）。`None` 時 manifest 記為空字串並在
+    /// attribution 註明未提供，不捏造。
+    pub tag: Option<String>,
 }
 
 /// 匯入統計。
@@ -115,10 +120,18 @@ pub fn import(options: &ImportOptions) -> Result<ImportReport, ImportError> {
     };
     let encoded = pack::encode(&data)?;
 
+    // 授權全文必須來自實際輸入：LICENSE 與 README.txt 缺一就報錯，
+    // 不用寫死的 license 字串代替。commit 同理讀實際輸入。
+    let commit = resolve_commit(options)?;
+    let license_texts = read_license_files(mozc_dir)?;
+
     fs::create_dir_all(&options.out_dir).map_err(|source| ImportError::Write {
         path: options.out_dir.clone(),
         source,
     })?;
+    for (name, bytes) in &license_texts {
+        write_atomic(&options.out_dir.join(name), bytes)?;
+    }
     let pack_path = options.out_dir.join(PACK_FILE);
     let manifest_path = options.out_dir.join(MANIFEST_FILE);
     write_atomic(&pack_path, &encoded.bytes)?;
@@ -129,9 +142,14 @@ pub fn import(options: &ImportOptions) -> Result<ImportReport, ImportError> {
         mozc_dir,
         &id_table,
         &stats,
-        encoded.bytes.len() as u64,
-        &pack_sha256,
-        &payload_sha256,
+        &PackSummary {
+            bytes: encoded.bytes.len() as u64,
+            sha256: &pack_sha256,
+            payload_sha256: &payload_sha256,
+        },
+        &commit,
+        options.tag.as_deref(),
+        &license_texts,
     )?;
     let mut manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest 一定可以序列化");
     manifest_bytes.push(b'\n');
@@ -251,13 +269,13 @@ struct Manifest {
     schema: &'static str,
     lexicon: &'static str,
     target: &'static str,
-    pack_license: &'static str,
+    pack_license: String,
     license_policy: &'static str,
     reading_script: &'static str,
     pack_format: PackFormat,
     counts: Counts,
     allowed_sources: Vec<&'static str>,
-    attribution: Vec<&'static str>,
+    attribution: Vec<String>,
     sources: Vec<Source>,
     outputs: Outputs,
 }
@@ -287,11 +305,11 @@ struct Counts {
 #[derive(Debug, Serialize)]
 struct Source {
     id: &'static str,
-    name: &'static str,
+    name: String,
     repository: &'static str,
-    commit: &'static str,
-    tag: &'static str,
-    license: &'static str,
+    commit: String,
+    tag: String,
+    license: String,
     license_class: &'static str,
     license_files: Vec<&'static str>,
     path: String,
@@ -319,13 +337,78 @@ struct PackOutput {
     payload_sha256: String,
 }
 
+/// 讀實際輸入的 commit：選項優先，否則 git checkout 的 HEAD；
+/// 都沒有就報錯（不寫死 commit 冒充來源）。
+fn resolve_commit(options: &ImportOptions) -> Result<String, ImportError> {
+    if let Some(commit) = &options.commit {
+        let commit = commit.trim();
+        if commit.is_empty() {
+            return Err(ImportError::Parse {
+                path: options.mozc_dir.clone(),
+                line: 0,
+                reason: "--commit 是空字串".into(),
+            });
+        }
+        return Ok(commit.to_string());
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&options.mozc_dir)
+        .args(["rev-parse", "HEAD"])
+        .output();
+    if let Ok(output) = output {
+        if output.status.success() {
+            let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Ok(commit);
+            }
+        }
+    }
+    Err(ImportError::Parse {
+        path: options.mozc_dir.clone(),
+        line: 0,
+        reason:
+            "無法從輸入目錄讀到上游 commit（不是 git checkout）；請用 --commit 明確提供實際 commit"
+                .into(),
+    })
+}
+
+/// 讀輸入目錄的授權全文（LICENSE＋README.txt）；缺席就報錯。
+fn read_license_files(mozc_dir: &Path) -> Result<Vec<(String, Vec<u8>)>, ImportError> {
+    let mut out = Vec::new();
+    for name in ["LICENSE", "README.txt"] {
+        let path = mozc_dir.join(name);
+        let bytes = fs::read(&path).map_err(|source| ImportError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if bytes.is_empty() {
+            return Err(ImportError::Parse {
+                path,
+                line: 0,
+                reason: "授權全文是空檔".into(),
+            });
+        }
+        out.push((name.to_string(), bytes));
+    }
+    Ok(out)
+}
+
+/// 產出 pack 的大小與兩層雜湊，交給 manifest 記錄。
+struct PackSummary<'a> {
+    bytes: u64,
+    sha256: &'a str,
+    payload_sha256: &'a str,
+}
+
 fn build_manifest(
     mozc_dir: &Path,
     table: &IdTable,
     stats: &ImportStats,
-    pack_bytes: u64,
-    pack_sha256: &str,
-    payload_sha256: &str,
+    pack: &PackSummary<'_>,
+    commit: &str,
+    tag: Option<&str>,
+    license_texts: &[(String, Vec<u8>)],
 ) -> Result<Manifest, ImportError> {
     let mut files = Vec::new();
     for path in mozc::dictionary_files(mozc_dir)?.into_iter().chain([
@@ -334,23 +417,32 @@ fn build_manifest(
     ]) {
         files.push(describe_file(&path)?);
     }
-    for name in ["LICENSE", "README.txt"] {
-        let path = mozc_dir.join(name);
-        if path.is_file() {
-            files.push(describe_file(&path)?);
-        }
+    for (name, bytes) in license_texts {
+        files.push(SourceFile {
+            name: name.clone(),
+            bytes: bytes.len() as u64,
+            sha256: sha256_hex(bytes),
+        });
     }
+    let license_hashes: Vec<String> = license_texts
+        .iter()
+        .map(|(name, bytes)| format!("{name} sha256:{}", sha256_hex(bytes)))
+        .collect();
+    let license_desc = format!(
+        "依輸入目錄隨附授權全文（{}），已複製到輸出目錄",
+        license_hashes.join("、")
+    );
     let mozc_path = mozc_dir.to_string_lossy().into_owned();
 
     Ok(Manifest {
         schema: MANIFEST_SCHEMA,
         lexicon: "mozc",
         target: "mozc-pack",
-        pack_license: "permissive-notice",
-        license_policy: "mozc-bsd",
+        pack_license: license_desc.clone(),
+        license_policy: "per-input-license-file",
         reading_script: "hiragana",
         pack_format: PackFormat {
-            name: "0c-jadic",
+            name: "ht-jadic",
             version: pack::FORMAT_VERSION,
             entry_size: pack::ENTRY_SIZE,
             context_count: table.context_count,
@@ -368,16 +460,17 @@ fn build_manifest(
             context_count: table.context_count,
         },
         allowed_sources: vec!["ja-mozc"],
-        attribution: vec![
-            "Mozc OSS dictionary_oss 3.35.6354 (https://github.com/google/mozc, commit 0136c35782536cb43d710575c311cd4185982738): BSD-3-Clause (Copyright 2010-2018, Google Inc.); ship LICENSE and README.txt with the pack",
-        ],
+        attribution: vec![format!(
+            "Mozc OSS dictionary_oss{} (https://github.com/google/mozc, commit {commit}): 授權見隨附 LICENSE／README.txt 全文（已複製到輸出目錄）",
+            tag.map(|t| format!(" {t}")).unwrap_or_default()
+        )],
         sources: vec![Source {
             id: "ja-mozc",
-            name: "Mozc OSS dictionary_oss 3.35.6354",
+            name: format!("Mozc OSS dictionary_oss{}", tag.map(|t| format!(" {t}")).unwrap_or_default()),
             repository: "https://github.com/google/mozc",
-            commit: MOZC_COMMIT,
-            tag: "3.35.6354",
-            license: "BSD-3-Clause",
+            commit: commit.to_string(),
+            tag: tag.unwrap_or_default().to_string(),
+            license: license_desc,
             license_class: "permissive",
             license_files: vec!["LICENSE", "README.txt"],
             path: mozc_path,
@@ -387,9 +480,9 @@ fn build_manifest(
         outputs: Outputs {
             pack: PackOutput {
                 path: PACK_FILE.to_owned(),
-                bytes: pack_bytes,
-                sha256: pack_sha256.to_owned(),
-                payload_sha256: payload_sha256.to_owned(),
+                bytes: pack.bytes,
+                sha256: pack.sha256.to_owned(),
+                payload_sha256: pack.payload_sha256.to_owned(),
             },
         },
     })

@@ -106,6 +106,10 @@ pub struct ZhInput {
     cursor: usize,
     tone_blocked: bool,
     tone_gate: ToneGate,
+    /// 聲調閘門世代（PERF-5）：每次 `set_tone_gate` 遞增，讓快取／
+    /// 測試能分辨「閘門換了」；閘門本身的 retry 狀態在 closure 內，
+    /// 重裝即重置，這個世代就是那次重置的可觀察證據。
+    tone_gate_gen: u64,
 }
 
 /// 只列出組字狀態；聲調閘門是策略，不印出內容。
@@ -150,6 +154,7 @@ impl ZhInput {
             cursor: 0,
             tone_blocked: false,
             tone_gate: Arc::new(allow_all_tones),
+            tone_gate_gen: 0,
         }
     }
 
@@ -224,6 +229,12 @@ impl ZhInput {
         G: Fn(&str, &Syllable) -> bool + Send + Sync + 'static,
     {
         self.tone_gate = Arc::new(gate);
+        self.tone_gate_gen = self.tone_gate_gen.wrapping_add(1);
+    }
+
+    /// 目前聲調閘門的世代（每次重裝 +1）。
+    pub fn tone_gate_gen(&self) -> u64 {
+        self.tone_gate_gen
     }
 
     /// 目前是否有音節在等待聲調。

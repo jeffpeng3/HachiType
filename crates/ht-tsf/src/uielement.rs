@@ -43,6 +43,10 @@ pub struct Candidates {
     pub candidates: Vec<String>,
     /// 目前反白的候選索引。
     pub highlight: i64,
+    /// 各頁起始索引（DOC-7）；空代表單頁 `[0]`。
+    pub page_index: Vec<u32>,
+    /// 目前頁碼。
+    pub current_page: u32,
 }
 
 impl<'a> From<&'a Snapshot> for Candidates {
@@ -55,6 +59,8 @@ impl<'a> From<&'a Snapshot> for Candidates {
                 .map(|(_, text)| text.clone())
                 .collect(),
             highlight: snapshot.highlight,
+            page_index: vec![0],
+            current_page: 0,
         }
     }
 }
@@ -71,6 +77,8 @@ impl<'a> From<&'a crate::ui::UiMessage> for Candidates {
                 .map(|candidate| candidate.text.clone())
                 .collect(),
             highlight: message.highlight,
+            page_index: vec![0],
+            current_page: 0,
         }
     }
 }
@@ -79,6 +87,8 @@ impl<'a> From<&'a crate::ui::UiMessage> for Candidates {
 struct CandidateList {
     items: RefCell<Vec<String>>,
     selection: Cell<u32>,
+    page_index: RefCell<Vec<u32>>,
+    current_page: Cell<u32>,
     document: RefCell<Option<ITfDocumentMgr>>,
     flags: Cell<u32>,
     /// 外殼是否該畫自己的候選窗：BeginUIElement 的 pbShow，之後宿主可用 Show 改變。
@@ -146,25 +156,47 @@ impl ITfCandidateListUIElement_Impl for CandidateList_Impl {
         size: u32,
         count: *mut u32,
     ) -> windows_core::Result<()> {
-        // 只有一頁，從 0 開始。index 為 null 時只回頁數（宿主先問大小）。
         crate::guarded("UIElement.GetPageIndex", || {
             if count.is_null() {
                 return Err(E_POINTER.into());
             }
+            let pages = self.page_index.borrow();
+            let pages: &[u32] = if pages.is_empty() { &[0] } else { &pages };
             unsafe {
-                count.write(1);
-                if !index.is_null() && size >= 1 {
-                    index.write(0);
+                count.write(pages.len() as u32);
+                if !index.is_null() {
+                    let writable = (size as usize).min(pages.len());
+                    std::ptr::copy_nonoverlapping(pages.as_ptr(), index, writable);
                 }
             }
             Ok(())
         })
     }
-    fn SetPageIndex(&self, _index: *const u32, _count: u32) -> windows_core::Result<()> {
-        crate::guarded("UIElement.SetPageIndex", || Err(E_NOTIMPL.into()))
+    fn SetPageIndex(&self, index: *const u32, count: u32) -> windows_core::Result<()> {
+        // DOC-7：宿主設定分頁。驗證：至少一頁、第一頁從 0 開始、
+        // 嚴格遞增、每頁起點在候選範圍內；不合法回 E_INVALIDARG 且不改狀態。
+        crate::guarded("UIElement.SetPageIndex", || {
+            if index.is_null() || count == 0 {
+                return Err(E_INVALIDARG.into());
+            }
+            let pages = unsafe { std::slice::from_raw_parts(index, count as usize) };
+            let total = self.items.borrow().len() as u32;
+            let valid = pages.first() == Some(&0)
+                && pages.windows(2).all(|pair| pair[0] < pair[1])
+                && pages.iter().all(|start| *start < total.max(1));
+            if !valid {
+                return Err(E_INVALIDARG.into());
+            }
+            *self.page_index.borrow_mut() = pages.to_vec();
+            if self.current_page.get() >= count {
+                self.current_page.set(count - 1);
+            }
+            self.flags.set(self.flags.get() | TF_CLUIE_PAGEINDEX);
+            Ok(())
+        })
     }
     fn GetCurrentPage(&self) -> windows_core::Result<u32> {
-        crate::guarded("UIElement.GetCurrentPage", || Ok(0))
+        crate::guarded("UIElement.GetCurrentPage", || Ok(self.current_page.get()))
     }
 }
 
@@ -183,6 +215,8 @@ impl Elements {
             element: ComObject::new(CandidateList {
                 items: RefCell::new(Vec::new()),
                 selection: Cell::new(0),
+                page_index: RefCell::new(vec![0]),
+                current_page: Cell::new(0),
                 document: RefCell::new(None),
                 flags: Cell::new(0),
                 shown: Cell::new(true),
@@ -207,6 +241,12 @@ impl Elements {
         element
             .selection
             .set(view.highlight.clamp(0, view.candidates.len() as i64 - 1) as u32);
+        *element.page_index.borrow_mut() = if view.page_index.is_empty() {
+            vec![0]
+        } else {
+            view.page_index.clone()
+        };
+        element.current_page.set(view.current_page);
         *element.document.borrow_mut() = document;
         element.flags.set(ALL_FLAGS);
         match self.id {
@@ -258,7 +298,9 @@ mod tests {
     //! 由本模組的 `Candidates` 取代：補全提示、提示訊息、加詞標示沒有候選文字，等價於
     //! `show: true` 且 `candidates` 空白，仍要檢查「無候選不畫視窗」（#159）。
     use super::*;
-    use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl};
+    use windows::Win32::UI::TextServices::{
+        IEnumTfUIElements, ITfCandidateListUIElement_Impl, ITfUIElement, ITfUIElementMgr_Impl,
+    };
     use windows_core::Ref;
 
     /// 模擬宿主的 UI 元件管理員：BeginUIElement 回傳指定的 pbShow，並記下呼叫次數。
@@ -322,6 +364,7 @@ mod tests {
             show: true,
             candidates: vec!["價".into()],
             highlight: 0,
+            ..Default::default()
         }
     }
 
@@ -359,6 +402,8 @@ mod tests {
         ComObject::new(CandidateList {
             items: RefCell::new(vec!["我".into(), "窩".into()]),
             selection: Cell::new(1),
+            page_index: RefCell::new(vec![0]),
+            current_page: Cell::new(0),
             document: RefCell::new(None),
             flags: Cell::new(ALL_FLAGS),
             shown: Cell::new(true),
@@ -367,7 +412,10 @@ mod tests {
 
     #[test]
     fn candidate_list_reports_current_page_to_host() {
-        let element: ITfCandidateListUIElement = list().into_interface();
+        // 分頁設定走 impl 方法（指標＋頁數）；介面的 `SetPageIndex(&[u32])`
+        // 由 windows crate 帶出頁數，測不到「頁數與內容不一致」的驗證。
+        let candidate_list = list();
+        let element: ITfCandidateListUIElement = candidate_list.clone().into_interface();
         unsafe {
             assert_eq!(element.GetCount().unwrap(), 2);
             assert_eq!(element.GetSelection().unwrap(), 1);
@@ -386,6 +434,20 @@ mod tests {
             element.GetPageIndex(&mut index, &mut pages).unwrap();
             assert_eq!(index, [0]);
             assert_eq!(element.GetCurrentPage().unwrap(), 0);
+            // SetPageIndex：合法分頁存下並可讀回；不合法不改狀態。
+            let set =
+                |pages: &[u32]| candidate_list.SetPageIndex(pages.as_ptr(), pages.len() as u32);
+            set(&[0, 1]).unwrap();
+            let mut pages = 0;
+            let mut index = [9u32; 2];
+            element.GetPageIndex(&mut index, &mut pages).unwrap();
+            assert_eq!((pages, index), (2, [0, 1]));
+            assert!(set(&[1]).is_err(), "第一頁必須從 0");
+            assert!(set(&[0, 0]).is_err(), "必須嚴格遞增");
+            assert!(set(&[0, 5]).is_err(), "起點超出候選範圍");
+            let mut index = [9u32; 2];
+            element.GetPageIndex(&mut index, &mut pages).unwrap();
+            assert_eq!(index, [0, 1], "失敗的 SetPageIndex 不改狀態");
             let base: ITfUIElement = windows_core::Interface::cast(&element).unwrap();
             assert!(base.IsShown().unwrap().as_bool());
             base.Show(false).unwrap();

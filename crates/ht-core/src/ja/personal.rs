@@ -212,14 +212,37 @@ impl<'a> UnifiedLearning<'a> {
         if self.is_empty() {
             return;
         }
-        results.sort_by(|a, b| {
-            let score_a = a.score + self.score(&a.clauses, left);
-            let score_b = b.score + self.score(&b.clauses, left);
-            score_b
-                .total_cmp(&score_a)
-                .then_with(|| b.score.total_cmp(&a.score))
-                .then_with(|| a.surface().cmp(&b.surface()))
+        // PERF-4②：分數每項只算一次（舊版比較器每次比較重算兩邊的
+        // clause_bonus，O(n log n) 次查表）；排序鍵與 tie-break 不變。
+        let scores: Vec<f64> = results
+            .iter()
+            .map(|result| result.score + self.score(&result.clauses, left))
+            .collect();
+        let mut order: Vec<usize> = (0..results.len()).collect();
+        order.sort_by(|&a, &b| {
+            scores[b]
+                .total_cmp(&scores[a])
+                .then_with(|| results[b].score.total_cmp(&results[a].score))
+                .then_with(|| results[a].surface().cmp(&results[b].surface()))
         });
+        // 依 order 原地重排（cycle following，避免 clone 整份結果）。
+        let mut done = vec![false; results.len()];
+        for start in 0..results.len() {
+            if done[start] || order[start] == start {
+                done[start] = true;
+                continue;
+            }
+            let mut cycle = Vec::new();
+            let mut at = start;
+            while !done[at] {
+                done[at] = true;
+                cycle.push(at);
+                at = order[at];
+            }
+            for pair in cycle.windows(2) {
+                results.swap(pair[0], pair[1]);
+            }
+        }
     }
 
     /// 依學習加成重排候選；只調整轉換來源的候選。

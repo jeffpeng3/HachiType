@@ -15,17 +15,17 @@ if [[ ${HT_NO_MBX:-0} == 1 ]]; then
   real=${CARGO:-$HOME/.cargo/bin/cargo}
   if [[ -x $real ]]; then
     echo "使用 cargo（HT_NO_MBX=1，走真正的 cargo：${real}）"
-    exec "$real" clippy "$@"
+    exec "$real" clippy --locked "$@"
   fi
   fallback=$(command -v cargo || true)
   echo "使用 cargo（HT_NO_MBX=1，${real} 不可用；退回 ${fallback:-cargo}，可能仍是 mbx shim）" >&2
-  exec "${fallback:-cargo}" clippy "$@"
+  exec "${fallback:-cargo}" clippy --locked "$@"
 fi
 
 if ! command -v mbx >/dev/null 2>&1; then
   echo '使用 cargo（找不到 mbx）'
-  exec cargo clippy "$@"
+  exec cargo clippy --locked "$@"
 fi
 
 echo '使用 mbx（共用快取）'
-exec mbx clippy "$@"
+exec mbx clippy --locked "$@"

@@ -9,11 +9,8 @@ use thiserror::Error;
 /// `Rules` 的格式版本。
 pub const VERSION: i32 = 1;
 
-/// 現行內建風格的代號。舊版用 `0c`，由 `ht-settings` 讀取舊設定檔時映射。
+/// 現行內建風格的代號。
 pub const BUILTIN_ID: &str = "hachitype";
-
-/// 舊版內建風格的代號；只用於映射舊設定檔，不是現行有效的風格。
-pub const LEGACY_BUILTIN_ID: &str = "0c";
 
 /// 現行內建風格的顯示名稱。
 pub const BUILTIN_NAME: &str = "HachiType";
@@ -93,10 +90,10 @@ impl Rules {
             (
                 "candidate_navigation",
                 &self.candidate_navigation,
-                &["0c", "horizontal"],
+                &["hachitype", "horizontal"],
             ),
-            ("shift_delete", &self.shift_delete, &["0c", "tone"]),
-            ("up", &self.up, &["0c", "cycle"]),
+            ("shift_delete", &self.shift_delete, &["hachitype", "tone"]),
+            ("up", &self.up, &["hachitype", "cycle"]),
             (
                 "candidate_tab",
                 &self.candidate_tab,
@@ -105,14 +102,14 @@ impl Rules {
             (
                 "punctuation",
                 &self.punctuation,
-                &["0c", "microsoft", "standard", "chewing"],
+                &["hachitype", "microsoft", "standard", "chewing"],
             ),
             (
                 "shift_space",
                 &self.shift_space,
                 &["disabled", "fullwidth", "space", "single"],
             ),
-            ("tab", &self.tab, &["0c", "cycle", "segment"]),
+            ("tab", &self.tab, &["hachitype", "cycle", "segment"]),
             (
                 "candidate_space",
                 &self.candidate_space,
@@ -228,14 +225,14 @@ pub fn get_for_platform(id: &str, goos: &str) -> Option<Preset> {
     }
     let rules = Rules {
         version: VERSION,
-        candidate_navigation: "0c".to_string(),
-        shift_delete: "0c".to_string(),
-        up: "0c".to_string(),
+        candidate_navigation: "hachitype".to_string(),
+        shift_delete: "hachitype".to_string(),
+        up: "hachitype".to_string(),
         candidate_tab: "length".to_string(),
         candidate_page_size: 10,
-        punctuation: "0c".to_string(),
+        punctuation: "hachitype".to_string(),
         shift_space: "disabled".to_string(),
-        tab: "0c".to_string(),
+        tab: "hachitype".to_string(),
         candidate_space: "page".to_string(),
         shift_letter: "inline".to_string(),
     };

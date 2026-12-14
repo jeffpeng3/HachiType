@@ -523,6 +523,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn penalty_scales_are_milli_cost_not_unit_cost() {
+        // PERF-6 量級結論：詞典成本是 -ln(p)*1000 的毫成本（常見詞
+        // 約 5_000–15_000），3000 的 penalty 約等於機率差 e^3≈20 倍，
+        // 是「小額折抵」而非硬覆寫；unknown/length 是另一套小整數尺度
+        // （8／1），兩者不可直接相加比較——既有文件已分別註明。
+        assert_eq!(probability_cost(0.01), 4605);
+        assert!(NON_PRIMARY_READING_PENALTY < probability_cost(0.001));
+        assert_eq!(probability_cost(f64::NAN), 100_000);
+        assert_eq!(probability_cost(f64::INFINITY), 100_000);
+    }
+
+    #[test]
     fn default_matches_predecessor_numbers() {
         let ctx = ScoreContext::default();
         assert_eq!(ctx.unknown_cost, 8);

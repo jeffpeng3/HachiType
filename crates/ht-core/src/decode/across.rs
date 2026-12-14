@@ -92,8 +92,10 @@ impl Decoder<'_> {
     }
 }
 
+/// ST-5：成本是毫 nat，權重用 `exp(-cost/1000)`；舊 `exp(-cost)` 在
+/// 真實成本（3000–8000）下全部 underflow 成 0，比例退化。
 fn weight(cost: i32) -> f64 {
-    (-f64::from(cost)).exp()
+    (-f64::from(cost) / 1000.0).exp()
 }
 
 #[cfg(test)]
@@ -140,5 +142,24 @@ mod tests {
         for from in [1usize, 2] {
             assert!(!d.complete_across(&lat, &path, from).2);
         }
+    }
+
+    #[test]
+    fn complete_across_realistic_costs_do_not_underflow() {
+        // ST-5：真實成本尺度 3000–8000。
+        let mut lex = InMemoryLexicon::new();
+        lex.push(entry("沒有", "ㄇㄟˊ ㄧㄡˇ", 5000));
+        lex.push(entry("不", "ㄅㄨˋ", 4000));
+        lex.push(entry("沒有不同", "ㄇㄟˊ ㄧㄡˇ ㄅㄨˋ ㄊㄨㄥˊ", 3000));
+        lex.push(entry("沒有不透", "ㄇㄟˊ ㄧㄡˇ ㄅㄨˋ ㄊㄡˋ", 8000));
+        let ctx = ctx();
+        let lat = Lattice::build(&["ㄇㄟˊ", "ㄧㄡˇ", "ㄅㄨˋ"], &lex, &ctx).expect("建立詞格");
+        let d = Decoder::new(&lex, &ctx);
+        let path = vec![Seg::new("沒有", 0, 2), Seg::partial("不", 2, 3)];
+        let (c, ratio, ok) = d.complete_across(&lat, &path, 0);
+        assert!(ok, "成本 3000-8000 不得 underflow 成無結果");
+        assert_eq!(c.entry.surface, "沒有不同");
+        assert!(ratio > 0.0 && ratio < 1.0, "ratio={ratio}");
+        assert!(c.conf > 0.9, "低成本詞群應占絕大部分 conf={}", c.conf);
     }
 }

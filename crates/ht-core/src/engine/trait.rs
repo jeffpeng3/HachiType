@@ -4,23 +4,25 @@
 //! [`Hypothesis`]，`candidates()` 提供候選。畫面、組字與提交仍由
 //! [`crate::session::Session`] 執行。
 //!
-//! Phase 3a 依 `docs/core-invariants.md` §4 補齊介面：`units()`、
-//! `cursor_unit()`、`boundary()`、`snapshot()`、`candidates()`、`apply()`、
-//! `delete()`、`on_idle()`。目前都是骨架（預設實作或空回傳），Phase 4 的
-//! 引擎實作才會接上 production；這一包不改任何既有行為。
-
-use std::cell::RefCell;
-use std::time::Instant;
+//! `units()`／`cursor_unit()`／`boundary()`／`snapshot()`／`candidates()`
+//! 在各 adapter 都有真實實作與測試，但 production 仍走 `Session` 既有路徑
+//! 與 `candidates_for()`；它們是契約／測試面，不是逐鍵 production 入口
+//! （PERF-2 文件標明）。`apply()`／`delete()`／`on_idle()`／`release()`
+//! 從未有覆寫或呼叫者，已刪除，不要復活骨架。
 
 use crate::candidate::{Candidate, LearningHint};
 use crate::key::Key;
 use crate::session::{CandidateAction, DisplayUnit, EditWindow, SessionConfig};
 use crate::zh::keyboard::Keyboard;
+use std::cell::RefCell;
 
 use super::{
-    ApplyAction, ApplyOutcome, CommitUnit, Cursor, DeleteOutcome, Dir, Hypothesis, IdleOutcome,
-    InputContext, Interest, LanguageId, LanguageSnapshot, Released, StyleHint, Unit, UnitRange,
+    CommitUnit, Cursor, Dir, Hypothesis, InputContext, Interest, LanguageId, LanguageSnapshot,
+    StyleHint, Unit, UnitRange,
 };
+
+/// 模糊音候選快取：鍵是（讀音清單、模糊配對），值是候選。
+pub type FuzzyCache = Option<((Vec<String>, Vec<(char, char)>), Vec<Candidate>)>;
 
 /// 引擎種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +59,7 @@ pub(crate) struct CandidateContext<'a> {
     /// 整段組字的顯示 unit；注音用它把讀音換回 `start`／`span`。
     pub units: &'a [DisplayUnit],
     /// 模糊音候選快取（與注音 lane 共用同一份）。
-    pub fuzzy_cache: &'a RefCell<Option<(Vec<String>, Vec<Candidate>)>>,
+    pub fuzzy_cache: &'a RefCell<FuzzyCache>,
     /// Session 設定（學習、模糊音、候選上限）。
     pub config: &'a SessionConfig,
     /// 注音鍵盤；由 `keys` 還原讀音時使用。
@@ -112,13 +114,13 @@ pub trait LanguageEngine: Send {
     /// 目前的 unit 串（§3）。
     ///
     /// 預設空：Phase 3a 的 adapter 還沒有 [`Unit`] 狀態，Phase 4 才產生。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4 的引擎實作才會覆寫。
+    #[allow(dead_code)] // 契約／測試面；production 走 candidates_for。
     fn units(&self) -> &[Unit] {
         &[]
     }
 
     /// `at` 這個游標落在哪個 unit（§3）；不在任何 unit 就回 `None`。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4 的游標流程才會呼叫。
+    #[allow(dead_code)] // 契約／測試面；production 游標走 Session。
     fn cursor_unit(&self, _at: Cursor) -> Option<usize> {
         None
     }
@@ -127,7 +129,7 @@ pub trait LanguageEngine: Send {
     ///
     /// 不得真的移動游標；core 會 clamp 到合法 char boundary（I-1）。
     /// 預設原樣回傳：不可拆的 unit 只能停在邊界。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4 的方向鍵流程才會呼叫。
+    #[allow(dead_code)] // 契約／測試面；production 方向鍵走 Session。
     fn boundary(&self, at: Cursor, _dir: Dir) -> Cursor {
         at
     }
@@ -135,7 +137,7 @@ pub trait LanguageEngine: Send {
     /// owned、便宜的狀態快照（§4）。
     ///
     /// 平行 job 只能用這份快照，不得借用 `&mut Session`。預設空快照。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4c 的平行 feed 才會呼叫。
+    #[allow(dead_code)] // 契約／測試面；平行 feed 未接。
     fn snapshot(&self) -> LanguageSnapshot {
         LanguageSnapshot::default()
     }
@@ -145,7 +147,7 @@ pub trait LanguageEngine: Send {
     /// 可快取但不可改 [`Unit`]；不得放大 `range`。`hint` 是學習引擎的事前
     /// 給分（P8 才接）；預設空。注音 production 由
     /// [`crate::engine::ZhEngine::assemble_candidates`] 產生。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4 的開窗流程才會呼叫。
+    #[allow(dead_code)] // 契約／測試面；production 開窗走 candidates_for。
     fn candidates(
         &mut self,
         _range: UnitRange,
@@ -172,39 +174,6 @@ pub trait LanguageEngine: Send {
         CandidateOffer::default()
     }
 
-    /// 套用 `Select`，回要換掉的 `range` 與新 units（§4、§7.3）。
-    ///
-    /// 語言只回 [`ApplyOutcome`]，不直接改 session 的 units、自己 commit、
-    /// 自己記學習。預設空結果：無所替換。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4 的選字流程才會呼叫。
-    fn apply(&mut self, _action: ApplyAction) -> ApplyOutcome {
-        ApplyOutcome {
-            replace: UnitRange::default(),
-            units: Vec::new(),
-        }
-    }
-
-    /// 對 `at` 往 `dir` 刪最小可刪單位（§4）。
-    ///
-    /// 回要替換的 `range`、剩餘 units 與新游標提議；不得刪整段、不得把
-    /// 游標移到尾端、不得從 `surface` 反推 keys。預設無所替換、游標不動。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4 的刪除流程才會呼叫。
-    fn delete(&mut self, at: Cursor, _dir: Dir) -> DeleteOutcome {
-        DeleteOutcome {
-            replace: UnitRange::default(),
-            units: Vec::new(),
-            cursor: at,
-        }
-    }
-
-    /// 時間到才動作；只回可覆寫 [`Unit`] 的新版本，沒有就 `None`（§4、§7.5）。
-    ///
-    /// 不得 commit、移動游標、碰 `User` unit。
-    #[allow(dead_code)] // Phase 3a 骨架；Phase 4b 的 live 流程才會呼叫。
-    fn on_idle(&mut self, _now: Instant) -> Option<IdleOutcome> {
-        None
-    }
-
     /// Enter／空白一次送出的單位。
     #[allow(dead_code)] // P1 只保留介面；P2 的 commit 流程會用。
     fn commit_unit(&self) -> CommitUnit;
@@ -212,12 +181,6 @@ pub trait LanguageEngine: Send {
     /// 顯示風格。
     #[allow(dead_code)] // P1 只保留介面；P2 的顯示流程會用。
     fn style(&self) -> StyleHint;
-
-    /// 把先前吃掉的按鍵交回 router；沒有就回 `None`。
-    #[allow(dead_code)] // P1 的 handoff 仍由 Session 舊函式執行。
-    fn release(&mut self) -> Option<Released> {
-        None
-    }
 
     /// 清空這次組字；取消、提交、換 session 時呼叫。
     #[allow(dead_code)] // P1 的 Session 清除仍走舊路徑。

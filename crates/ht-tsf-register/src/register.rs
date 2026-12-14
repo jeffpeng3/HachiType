@@ -26,7 +26,7 @@
 //! `HKLM\SOFTWARE\Microsoft\CTF`（profile 與分類）不是 WOW64 轉向機碼，兩個
 //! 架構讀寫的是同一份資料，所以 profile 只會有一組。
 //!
-//! 註冊八件事：
+//! 註冊九件事：
 //!
 //! 1. `HKCR\CLSID\{CLSID}\InprocServer32` 指到這個 DLL，`ThreadingModel`
 //!    為 `Apartment`。
@@ -45,6 +45,10 @@
 //!    否則工作列顯示「中」但按鍵直接以英文送出。
 //! 8. 註冊 `GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER`，Windows 才會用這個 CLSID
 //!    的 `ITfDisplayAttributeProvider` 解讀組字底線的顯示屬性 atom。
+//! 9. 註冊 `GUID_TFCAT_TIPCAP_SECUREMODE`（DOC-7），secure desktop／
+//!    登入畫面等 secure mode 宿主才會載入；privacy 判定在該模式下
+//!    fail-closed。注意：`installer/ht-tip-register` 有同一份清單（C 區），
+//!    MSI 路徑需同步加上這一項，否則手動 regsvr32 與 MSI 註冊不一致。
 //!
 //! **不啟用 profile**：讓使用者在系統設定裡自己選，不偷改使用者的預設輸入法。
 
@@ -67,8 +71,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr,
     ITfInputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
-    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-    GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SECUREMODE,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
 };
 
 use crate::guids::{
@@ -86,7 +90,7 @@ static NO_ICON: [u16; 1] = [0];
 ///
 /// 順序與日誌名稱固定；`installer/ht-tip-register` 有一份同樣的清單，
 /// 兩邊的測試各自鎖住內容。
-const CATEGORIES: [(&str, GUID); 6] = [
+const CATEGORIES: [(&str, GUID); 7] = [
     ("GUID_TFCAT_TIP_KEYBOARD", GUID_TFCAT_TIP_KEYBOARD),
     (
         "GUID_TFCAT_TIPCAP_UIELEMENTENABLED",
@@ -105,6 +109,7 @@ const CATEGORIES: [(&str, GUID); 6] = [
         "GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER",
         GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     ),
+    ("GUID_TFCAT_TIPCAP_SECUREMODE", GUID_TFCAT_TIPCAP_SECUREMODE),
 ];
 
 /// 一組可註冊的 TSF 身分。
@@ -189,66 +194,130 @@ pub fn register_with(reg: &Registration) -> Result<()> {
             return Err(error);
         }
     };
-    if let Err(error) = write_com_registration(&dll, reg) {
-        install_log(&format!("寫入 InprocServer32：失敗（{error}）"));
-        return Err(error);
+
+    // DOC-7 rollback：記錄已完成的步驟，任一步失敗就逆序撤銷，
+    // 不留下半註冊狀態（例如 CLSID 在、profile 不在）。
+    #[derive(Clone, Copy)]
+    enum Done {
+        ComRegistration,
+        Profile,
+        LanguageProfile,
+        Category(&'static str, GUID),
     }
-    install_log("寫入 InprocServer32：成功");
+    let mut done: Vec<Done> = Vec::new();
+    let mut profiles: Option<ITfInputProcessorProfiles> = None;
+    let mut categories: Option<ITfCategoryMgr> = None;
 
-    // SAFETY: CoInitializeEx 對已初始化的執行緒是無害的；regsvr32 通常已經做過。
-    unsafe {
-        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        install_log(&format!("CoInitializeEx = 0x{:08X}", hr.0 as u32));
+    let attempt = (|| -> Result<()> {
+        write_com_registration(&dll, reg).map_err(|error| {
+            install_log(&format!("寫入 InprocServer32：失敗（{error}）"));
+            error
+        })?;
+        done.push(Done::ComRegistration);
+        install_log("寫入 InprocServer32：成功");
 
-        let profiles: ITfInputProcessorProfiles =
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
-                .map_err(|error| {
-                    install_log(&format!(
-                        "CoCreateInstance(CLSID_TF_InputProcessorProfiles)：失敗（{error}）"
-                    ));
-                    error
-                })?;
-        install_log("CoCreateInstance(CLSID_TF_InputProcessorProfiles)：成功");
+        // SAFETY: CoInitializeEx 對已初始化的執行緒是無害的；regsvr32 通常已經做過。
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            install_log(&format!("CoInitializeEx = 0x{:08X}", hr.0 as u32));
 
-        let result = profiles.Register(&reg.clsid);
-        log_result("ITfInputProcessorProfiles::Register", &result);
-        result?;
+            let profiles_obj: ITfInputProcessorProfiles =
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|error| {
+                        install_log(&format!(
+                            "CoCreateInstance(CLSID_TF_InputProcessorProfiles)：失敗（{error}）"
+                        ));
+                        error
+                    })?;
+            install_log("CoCreateInstance(CLSID_TF_InputProcessorProfiles)：成功");
 
-        let description = crate::wide(reg.description);
-        // 去掉結尾的 NUL：cchDesc 是字元數，不是緩衝長度。
-        let description = &description[..description.len() - 1];
-        // `&[]` 的 as_ptr() 是非 NULL 的對齊位址，msctf 可能先讀再判斷長度；
-        // 指向真正的 NUL、長度 0 才是「沒有圖示」。
-        let result = profiles.AddLanguageProfile(
-            &reg.clsid,
-            reg.langid,
-            &reg.profile,
-            description,
-            &NO_ICON[..0],
-            0,
-        );
-        log_result("ITfInputProcessorProfiles::AddLanguageProfile", &result);
-        result?;
-
-        install_log("CoCreateInstance(CLSID_TF_CategoryMgr)：開始");
-        let categories: ITfCategoryMgr =
-            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER).map_err(
-                |error| {
-                    install_log(&format!(
-                        "CoCreateInstance(CLSID_TF_CategoryMgr)：失敗（HRESULT 0x{:08X}：{error}）",
-                        error.code().0 as u32
-                    ));
-                    error
-                },
-            )?;
-        install_log("CoCreateInstance(CLSID_TF_CategoryMgr)：成功（HRESULT 0x00000000）");
-
-        for (label, category) in CATEGORIES {
-            install_log(&format!("RegisterCategory({label})：開始"));
-            let result = categories.RegisterCategory(&reg.clsid, &category, &reg.clsid);
-            log_result(&format!("RegisterCategory({label})"), &result);
+            let result = profiles_obj.Register(&reg.clsid);
+            log_result("ITfInputProcessorProfiles::Register", &result);
             result?;
+            done.push(Done::Profile);
+
+            let description = crate::wide(reg.description);
+            let description = &description[..description.len() - 1];
+            let result = profiles_obj.AddLanguageProfile(
+                &reg.clsid,
+                reg.langid,
+                &reg.profile,
+                description,
+                &NO_ICON[..0],
+                0,
+            );
+            log_result("ITfInputProcessorProfiles::AddLanguageProfile", &result);
+            result?;
+            done.push(Done::LanguageProfile);
+            profiles = Some(profiles_obj);
+
+            install_log("CoCreateInstance(CLSID_TF_CategoryMgr)：開始");
+            let categories_obj: ITfCategoryMgr =
+                CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER).map_err(
+                    |error| {
+                        install_log(&format!(
+                    "CoCreateInstance(CLSID_TF_CategoryMgr)：失敗（HRESULT 0x{:08X}：{error}）",
+                    error.code().0 as u32
+                ));
+                        error
+                    },
+                )?;
+            install_log("CoCreateInstance(CLSID_TF_CategoryMgr)：成功（HRESULT 0x00000000）");
+
+            for (label, category) in CATEGORIES {
+                install_log(&format!("RegisterCategory({label})：開始"));
+                let result = categories_obj.RegisterCategory(&reg.clsid, &category, &reg.clsid);
+                log_result(&format!("RegisterCategory({label})"), &result);
+                result?;
+                done.push(Done::Category(label, category));
+            }
+            categories = Some(categories_obj);
         }
+        Ok(())
+    })();
+
+    if let Err(error) = attempt {
+        install_log(&format!(
+            "ht-tsf register：失敗（{error}），開始 rollback {} 步",
+            done.len()
+        ));
+        // Rollback 本身 best-effort：每步記 log，失敗不阻止其餘撤銷，
+        // 最後仍回傳原始錯誤。
+        for step in done.iter().rev() {
+            // SAFETY: profiles/categories 是上面建立的 COM 物件，同執行緒使用。
+            unsafe {
+                match step {
+                    Done::Category(label, category) => {
+                        if let Some(categories) = &categories {
+                            let result =
+                                categories.UnregisterCategory(&reg.clsid, category, &reg.clsid);
+                            log_result(&format!("rollback UnregisterCategory({label})"), &result);
+                        }
+                    }
+                    Done::LanguageProfile => {
+                        if let Some(profiles) = &profiles {
+                            let result = profiles.RemoveLanguageProfile(
+                                &reg.clsid,
+                                reg.langid,
+                                &reg.profile,
+                            );
+                            log_result("rollback RemoveLanguageProfile", &result);
+                        }
+                    }
+                    Done::Profile => {
+                        if let Some(profiles) = &profiles {
+                            let result = profiles.Unregister(&reg.clsid);
+                            log_result("rollback ITfInputProcessorProfiles::Unregister", &result);
+                        }
+                    }
+                    Done::ComRegistration => {
+                        let result = delete_clsid_tree(reg);
+                        log_result("rollback delete_clsid_tree", &result);
+                    }
+                }
+            }
+        }
+        return Err(error);
     }
 
     // 刻意不呼叫 ITfInputProcessorProfileMgr::ActivateProfile。
@@ -267,33 +336,73 @@ pub fn unregister_with(reg: &Registration) -> Result<()> {
         "ht-tsf unregister：開始（CLSID {}）",
         registry_key(&reg.clsid)
     ));
-    // SAFETY: 與註冊相同，COM 沒有初始化時 CoCreateInstance 會失敗，忽略即可。
+    // DOC-7：彙總所有步驟的錯誤——全部都嘗試，最後回第一個錯誤，
+    // 每個失敗都記 log，不再只回 delete_clsid_tree 的結果。
+    let mut errors: Vec<(String, windows::core::Error)> = Vec::new();
+    let mut record = |label: &str, result: Result<()>| {
+        log_result(label, &result);
+        if let Err(error) = result {
+            errors.push((label.to_string(), error));
+        }
+    };
+    // SAFETY: 與註冊相同，COM 沒有初始化時 CoCreateInstance 會失敗，記入彙總。
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if let Ok(profiles) = CoCreateInstance::<_, ITfInputProcessorProfiles>(
+        match CoCreateInstance::<_, ITfInputProcessorProfiles>(
             &CLSID_TF_InputProcessorProfiles,
             None,
             CLSCTX_INPROC_SERVER,
         ) {
-            let _ = profiles.RemoveLanguageProfile(&reg.clsid, reg.langid, &reg.profile);
-            let _ = profiles.Unregister(&reg.clsid);
-        }
-        if let Ok(categories) =
-            CoCreateInstance::<_, ITfCategoryMgr>(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
-        {
-            for (_, category) in CATEGORIES {
-                let _ = categories.UnregisterCategory(&reg.clsid, &category, &reg.clsid);
+            Ok(profiles) => {
+                record(
+                    "RemoveLanguageProfile",
+                    profiles.RemoveLanguageProfile(&reg.clsid, reg.langid, &reg.profile),
+                );
+                record(
+                    "ITfInputProcessorProfiles::Unregister",
+                    profiles.Unregister(&reg.clsid),
+                );
             }
+            Err(error) => record(
+                "CoCreateInstance(CLSID_TF_InputProcessorProfiles)",
+                Err(error),
+            ),
+        }
+        match CoCreateInstance::<_, ITfCategoryMgr>(
+            &CLSID_TF_CategoryMgr,
+            None,
+            CLSCTX_INPROC_SERVER,
+        ) {
+            Ok(categories) => {
+                for (label, category) in CATEGORIES {
+                    record(
+                        &format!("UnregisterCategory({label})"),
+                        categories.UnregisterCategory(&reg.clsid, &category, &reg.clsid),
+                    );
+                }
+            }
+            Err(error) => record("CoCreateInstance(CLSID_TF_CategoryMgr)", Err(error)),
         }
     }
 
     // 只刪這份 DLL 自己那個檢視；另一個檢視由另一個架構的 DLL（或安裝器）負責。
-    let result = delete_clsid_tree(reg);
-    match &result {
-        Ok(()) => install_log("ht-tsf unregister：成功"),
-        Err(error) => install_log(&format!("delete_clsid_tree：失敗（{error}）")),
+    record("delete_clsid_tree", delete_clsid_tree(reg));
+
+    if errors.is_empty() {
+        install_log("ht-tsf unregister：成功");
+        Ok(())
+    } else {
+        let summary = errors
+            .iter()
+            .map(|(label, error)| format!("{label}（HRESULT 0x{:08X}）", error.code().0 as u32))
+            .collect::<Vec<_>>()
+            .join("、");
+        install_log(&format!(
+            "ht-tsf unregister：{} 步失敗：{summary}",
+            errors.len()
+        ));
+        Err(errors.into_iter().next().unwrap().1)
     }
-    result
 }
 
 /// 刪掉這個檢視的 `HKCR\CLSID\{...}` 整棵樹。
@@ -510,10 +619,16 @@ mod tests {
         );
     }
 
-    /// 六個分類都要有，而且互不相同；註冊與反註冊共用同一份清單。
+    /// 七個分類都要有，而且互不相同；註冊與反註冊共用同一份清單。
     #[test]
-    fn categories_are_six_distinct_guids() {
-        assert_eq!(CATEGORIES.len(), 6);
+    fn categories_are_seven_distinct_guids() {
+        assert_eq!(CATEGORIES.len(), 7);
+        assert!(
+            CATEGORIES
+                .iter()
+                .any(|(_, category)| *category == GUID_TFCAT_TIPCAP_SECUREMODE),
+            "CATEGORIES 必須包含 GUID_TFCAT_TIPCAP_SECUREMODE"
+        );
         for (index, (label, category)) in CATEGORIES.iter().enumerate() {
             assert!(!label.is_empty());
             assert!(

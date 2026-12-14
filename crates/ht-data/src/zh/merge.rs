@@ -1,7 +1,7 @@
 //! 把 BopoMola 可散布詞庫併進 ht 的注音詞庫。
 //!
 //! 資料來源：BopoMola 的本機參考克隆 `/mnt/work/jc/ref/bopomola`（repo 外，
-//! 不進版控；HEAD `b310201`）。納入範圍與
+//! 不進版控；實際 commit 由 zh-lexmerge 讀 checkout 並對帳本 pin）。納入範圍與
 //! 排除規則見 task brief；這裡只做純邏輯：解析 TSV、比對既有詞庫、
 //! softmax 算 `P(r|w)`、產生衝突報告。讀檔與寫檔在 `ht-cli` 的開發用
 //! bin（`zh-lexmerge`），不進 release pack。
@@ -231,7 +231,7 @@ pub const GOV_ROSTER_ORIGINS: &[&str] = &[
 
 /// BopoMola 的封頂分數：這些值是「沒有真實頻率」時填入的佔位，不是觀測頻率。
 ///
-/// 來源見 BopoMola `overlay-add.tsv`／`acg-add.tsv` 等；值固定（pin `b310201`）。
+/// 來源見 BopoMola `overlay-add.tsv`／`acg-add.tsv` 等；上游改版時須重新確認封頂值，實際 commit 見合併 manifest。
 pub const BOPOMOLA_CAPPED_SCORES: &[f64] = &[-7.17149945, -7.04116568, -6.60980192];
 
 /// 封頂分數的比較容差：來源字串固定，解析後的 f64 與常數逐位元相等；

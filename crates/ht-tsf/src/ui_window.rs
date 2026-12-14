@@ -59,16 +59,19 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Accessibility::NotifyWinEvent;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowRect, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW,
-    GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY,
-    WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, CS_DROPSHADOW, CS_HREDRAW,
+    CS_VREDRAW, GWLP_USERDATA, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEACTIVATE,
+    WM_NCDESTROY, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows_core::{w, Interface, PCWSTR};
 
@@ -80,6 +83,58 @@ use crate::render_fallback::RenderRetry;
 use crate::ui::{UiMessage, WM_SELECT_CANDIDATE};
 
 const CLASS_NAME: PCWSTR = w!("htCandidateUiWindow");
+
+/// DOC-7：候選窗建立與呈現期間把執行緒 DPI awareness 切到
+/// PerMonitorAwareV2，結束還原宿主原本的 context。TIP 在宿主行程內，
+/// 不能永久改宿主的 DPI 模式；不切的話 DPI-unaware 宿主會讓候選窗
+/// 被系統縮放、座標與 GetDpiForWindow 不一致。
+struct DpiContextGuard(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+
+impl DpiContextGuard {
+    fn per_monitor_v2() -> Self {
+        // SAFETY: 只切換目前執行緒的 awareness context，回傳舊值供還原。
+        let previous =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        Self(previous)
+    }
+}
+
+impl Drop for DpiContextGuard {
+    fn drop(&mut self) {
+        if !self.0 .0.is_null() {
+            // SAFETY: 還原進入時取得的舊 context。
+            unsafe {
+                let _ = SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+}
+
+/// MSAA accessible name（DOC-7 最小實作）：視窗標題即 accessible name，
+/// 內容變更時發 EVENT_OBJECT_NAMECHANGE 讓輔助技術收到通知。
+/// 完整 UIA provider（IRawElementProviderSimple）是 PARTIAL，見回報。
+fn set_accessible_name(hwnd: HWND, message: &UiMessage) {
+    const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
+    let selected = message
+        .candidates
+        .get(
+            message
+                .highlight
+                .clamp(0, message.candidates.len().saturating_sub(1) as i64) as usize,
+        )
+        .map(|candidate| candidate.text.as_str())
+        .unwrap_or("");
+    let name = if selected.is_empty() {
+        "候選字".to_string()
+    } else {
+        format!("候選字：{selected}")
+    };
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR::from_raw(wide.as_ptr()));
+        NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd, 0, 0);
+    }
+}
 /// 候選窗與插入點的距離（DIP）。
 const GAP_DIP: f32 = 4.0;
 
@@ -793,6 +848,7 @@ pub struct LocalWindow {
 
 impl LocalWindow {
     pub fn new() -> windows_core::Result<Box<LocalWindow>> {
+        let _dpi = DpiContextGuard::per_monitor_v2();
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
             // 類別是行程內的，不帶資源；重複註冊（多個 TSF 執行緒）由系統忽略錯誤。
@@ -892,6 +948,8 @@ impl LocalWindow {
         if self.updating {
             return Ok(());
         }
+        let _dpi = DpiContextGuard::per_monitor_v2();
+        set_accessible_name(self.hwnd, message);
         self.updating = true;
         let result = self.present_inner(message);
         self.updating = false;

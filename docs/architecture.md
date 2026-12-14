@@ -40,17 +40,18 @@ ht-platform ── wrapper 契約                    （引擎尚未依賴它）
 
 Linux／macOS adapter 尚未實作；`ht-transport` 已支援 AF_UNIX local socket（Linux abstract namespace／macOS `/tmp/` 路徑），未來分別建立 `ht-fcitx5`、`ht-ibus`、`ht-macos`，不建 `ht-linux`／`ht-mac`。
 
-workspace 目前 20 個成員：`ht-core`、`ht-testdata`、`ht-data`、`ht-infer`、
-`ht-ja`、`ht-zh`、`ht-proto`、`ht-platform`、`ht-eval`、`ht-engine`、
+workspace 目前 22 個成員：`ht-core`、`ht-testdata`、`ht-data`、`ht-infer`、
+`ht-modelgen`、`ht-proto`、`ht-platform`、`ht-eval`、`ht-engine`、
 `ht-engine-launcher`、`ht-transport`、`ht-cli`、`ht-jadic`、`ht-englishpack`、
-`ht-settings`、`ht-tsf`、`ht-tsf-register`、`ht-settings-ui`、`ht-tsf-smoke`。
+`ht-settings`、`ht-tsf`、`ht-tsf-dll`、`ht-tsf-register`、`ht-settings-ui`、
+`ht-tsf-smoke`、`ht-ja`、`ht-zh`。
 
 ## 責任
 
 | 元件 | 負責 | 不負責 |
 |---|---|---|
 | `ht-core` | 注音音節與鍵盤、候選詞格與解碼、注音解碼、日文輸入與解碼、Mixed 路由、session、神經 runtime worker、輸出 | 檔案格式、IPC、任何 OS API |
-| `ht-data` | 日文 `0CJADIC` pack v1／v2、注音 `lexicon.bin`／`lm.bin` 的 mmap 讀取、manifest 驗證、連接矩陣與 bigram 查詢 | 匯入與寫檔（屬 `ht-jadic`）、轉換決策 |
+| `ht-data` | 日文 `HTJADIC` pack v1／v2、注音 `lexicon.bin`／`lm.bin` 的 mmap 讀取、manifest 驗證、連接矩陣與 bigram 查詢 | 匯入與寫檔（屬 `ht-jadic`）、轉換決策 |
 | `ht-jadic` | Mozc `dictionary_oss` 解析、去重排序、pack v2 與 manifest 寫出 | 執行期轉換 |
 | `ht-infer` | 共用推論 primitive：錯誤型別、量化矩陣乘法、GGUF 載入、張量 helper | 語言特定的 prompt、tokenizer 與輸出解碼 |
 | `ht-ja` | Jinen、SentencePiece tokenizer、模型 manifest | 解碼排序、個人化、session |

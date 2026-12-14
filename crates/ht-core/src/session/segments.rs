@@ -425,6 +425,7 @@ impl Session {
             return false;
         };
         *slot = segment;
+        self.bump_epoch();
         true
     }
 
@@ -442,6 +443,7 @@ impl Session {
             return false;
         }
         editable.insert(index, segment);
+        self.bump_epoch();
         true
     }
 
@@ -456,6 +458,7 @@ impl Session {
             return false;
         }
         editable.remove(index);
+        self.bump_epoch();
         true
     }
 
@@ -493,6 +496,7 @@ impl Session {
             return false;
         }
         self.segment_manual = None;
+        self.bump_epoch();
         self.rebuild();
         true
     }
@@ -507,6 +511,7 @@ impl Session {
         let changed = self.demote_zh_syllables(start, end - start);
         if changed {
             self.segment_manual = None;
+            self.bump_epoch();
             self.rebuild();
         }
         changed

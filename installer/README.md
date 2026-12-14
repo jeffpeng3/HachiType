@@ -37,7 +37,7 @@ payload 只有 `build.ps1` 的 `$shippedBins` 與資料 `shipped` 清單，不�
 | `ht-engine.exe`、`ht-engine-launcher.exe`、`ht-cli.exe`、`ht-settings-ui.exe`、`ht-tsf-smoke.exe` | 是（`$shippedBins`） |
 | `ht-tsf.dll`、`ht-tsf-x86.dll`、`ht-tip-register.exe` | 是 |
 | `post-install-doctor.ps1`、`LICENSE`、`NOTICE`、`legal/` | 是 |
-| `data/`：manifest 的 `shipped: true` 項目（13 個檔）＋ `manifest.json` | 是 |
+| `data/`：manifest 的 `shipped: true` 項目（15 個檔）＋ `manifest.json` | 是 |
 | `candle-zh-check`、`ja-cost`、`ja-eval`、`jinen-eval`、`jinen-gate`、`zh-calibrate`、`zh-lexmerge`、`ht-jadic`、`ht-englishpack` | 否（`--features dev` 才建） |
 | `models/zh-select/model.onnx` 與轉檔中間的 `model.safetensors` | 否（dev_only，不在 `ht-data` 的 catalog） |
 
@@ -115,7 +115,7 @@ x64 與 x86 的 TSF DLL）。
                                   ht-tsf-smoke.exe、ht-tip-register.exe
 %ProgramFiles%\hachitype\legal\      LICENSE、NOTICE、THIRD-PARTY-NOTICES.md
 %ProgramFiles%\hachitype\legal\licenses\  legal/licenses/ 的 17 份授權全文
-%ProgramData%\hachitype\data\        manifest.json 與 13 個 shipped 資料檔
+%ProgramData%\hachitype\data\        manifest.json 與 15 個 shipped 資料檔
 %LOCALAPPDATA%\hachitype\            settings.json、personal.json、tsf.log（使用者資料，
                                   由程式建立；安裝器不寫入）
 ```

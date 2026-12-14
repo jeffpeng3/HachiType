@@ -719,6 +719,25 @@ fn test_capabilities_v1_has_no_context_costs() {
     assert!(!caps.connection_matrix);
 }
 
+/// DATA-5：mmap 的前提是檔案在 Pack 存活期間不被替換；Linux 用共享鎖擋合作
+/// 寫入端（更新器）的專用鎖。Windows 的拒寫 share mode 在 Windows CI／實機驗。
+#[cfg(unix)]
+#[test]
+fn pack_open_holds_shared_flock_until_drop() {
+    use std::os::unix::io::AsRawFd;
+
+    let path = temp_file("flock", &sample_pack());
+    let pack = Pack::open(&path).expect("開啟 pack");
+    let other = std::fs::File::open(&path).expect("另開 handle");
+    // SAFETY: fd 由 other 持有，呼叫期間有效。
+    let conflicted = unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_ne!(conflicted, 0, "Pack 開啟期間不得能拿專用鎖（更新器要被拒）");
+    drop(pack);
+    // SAFETY: 同上；Pack 已釋放共享鎖。
+    let acquired = unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    assert_eq!(acquired, 0, "Pack 關閉後專用鎖應可用");
+}
+
 #[test]
 fn test_parse_rejects_structural_corruption() {
     let base = sample_pack();
@@ -734,6 +753,18 @@ fn test_parse_rejects_structural_corruption() {
         ("magic", mutate(base.clone(), 0, b'X'), |e| {
             matches!(e, PackError::BadMagic)
         }),
+        (
+            "legacy-magic",
+            {
+                let mut legacy = base.clone();
+                legacy[..8].copy_from_slice(b"0CJADIC\0");
+                legacy
+            },
+            |e| {
+                matches!(e, PackError::LegacyMagic)
+                    && e.to_string().contains("重新產生 HTJADIC pack")
+            },
+        ),
         ("version", put_u16_at(base.clone(), 8, 3), |e| {
             matches!(e, PackError::UnsupportedVersion { actual: 3, .. })
         }),
@@ -1210,7 +1241,7 @@ fn sample_manifest(pack: &Pack) -> Manifest {
         lexicon: "synthetic".to_owned(),
         target: "synthetic-pack".to_owned(),
         pack_format: super::PackFormat {
-            name: "0c-jadic".to_owned(),
+            name: "ht-jadic".to_owned(),
             version: pack.format_version() as i64,
             entry_size: Some(pack.entry_size() as i64),
             context_count: (pack.context_count() != 0).then(|| pack.context_count() as i64),
@@ -1248,6 +1279,36 @@ fn test_manifest_verify() {
     manifest.verify(&pack).expect("katakana 應接受");
 }
 
+/// manifest 識別字自 2026-12-14 起用 `ht-` 前綴；舊 `0c-` 值只走錯誤路徑。
+#[test]
+fn test_manifest_identifiers_use_ht_prefix() {
+    assert_eq!(super::MANIFEST_SCHEMA, "ht-lexicon-manifest/1");
+    let pack = open_bytes("manifest_prefix", &sample_pack()).expect("解析 sample pack");
+    sample_manifest(&pack)
+        .verify(&pack)
+        .expect("新的識別字應配對");
+
+    let mut old_schema = sample_manifest(&pack);
+    old_schema.schema = "0c-lexicon-manifest/1".to_owned();
+    assert!(
+        matches!(
+            old_schema.verify(&pack).expect_err("舊 schema 應拒絕"),
+            PackError::ManifestSchema { .. }
+        ),
+        "舊 schema 不該被接受"
+    );
+
+    let mut old_name = sample_manifest(&pack);
+    old_name.pack_format.name = "0c-jadic".to_owned();
+    assert!(
+        matches!(
+            old_name.verify(&pack).expect_err("舊格式名應拒絕"),
+            PackError::ManifestFormatName { .. }
+        ),
+        "舊 pack_format.name 不該被接受"
+    );
+}
+
 #[test]
 fn test_manifest_verify_rejects_mismatch() {
     let pack = open_bytes("manifest_bad", &sample_pack()).expect("解析 sample pack");
@@ -1257,12 +1318,12 @@ fn test_manifest_verify_rejects_mismatch() {
     let cases: Vec<(&str, Edit, Check)> = vec![
         (
             "schema",
-            |m| m.schema = "0c-lexicon-manifest/2".into(),
+            |m| m.schema = "ht-lexicon-manifest/2".into(),
             |e| matches!(e, PackError::ManifestSchema { .. }),
         ),
         (
             "format_name",
-            |m| m.pack_format.name = "0c-jadic-next".into(),
+            |m| m.pack_format.name = "ht-jadic-next".into(),
             |e| matches!(e, PackError::ManifestFormatName { .. }),
         ),
         (
@@ -1463,10 +1524,10 @@ fn test_load_manifest_records_file_hash() {
     let path = temp_file(
         "manifest_load",
         br#"{
-          "schema": "0c-lexicon-manifest/1",
+          "schema": "ht-lexicon-manifest/1",
           "lexicon": "synthetic",
           "target": "synthetic-pack",
-          "pack_format": {"name": "0c-jadic", "version": 1},
+          "pack_format": {"name": "ht-jadic", "version": 1},
           "reading_script": "hiragana",
           "counts": {"entries": 5, "surfaces": 4, "pos": 2, "conj_types": 2, "conj_forms": 2},
           "outputs": {"pack": {"path": "x", "bytes": 1, "sha256": "aa", "payload_sha256": "bb"}}
@@ -1504,11 +1565,11 @@ fn test_reference_pack() {
     assert_eq!(pack.surface_count(), 983_412);
     assert_eq!(
         pack.file_sha256(),
-        "15926f48dca7a6917f067a41f8ec49e2474c11d0cdebce5486a81f51fd0c84c6"
+        "f5ab81b01036cf884450b07ecfc36454ed27e4d5d4f31c6653b0eb558ba814b6"
     );
     assert_eq!(
         pack.payload_sha256(),
-        "9818042a52e71f85b402bfa46a939ce61026cd5138d9fa4e6e5ecf8e81e2ea0e"
+        "584f43fcd5a891da4a24c42b1c8bd58eb060ab6fd284638993149c2e9fe3fa11"
     );
 
     let header = pack.header();

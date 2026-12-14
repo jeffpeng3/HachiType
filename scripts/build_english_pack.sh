@@ -33,4 +33,4 @@ if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT")" ]; then
     exit 1
 fi
 
-exec cargo run -q -p ht-englishpack --release --features dev -- build --source "$SOURCE" --out "$OUT"
+exec cargo run --locked -q -p ht-englishpack --release --features dev -- build --source "$SOURCE" --out "$OUT"

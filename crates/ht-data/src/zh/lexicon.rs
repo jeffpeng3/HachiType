@@ -3,7 +3,8 @@
 //! 對照前身 Go `core/lexicon/compact.go`：詞條依讀音（音節 ID 序列）排序，
 //! 同一前綴的詞條連續，所以精確查詢、前綴查詢與詞面查詢都是二分搜尋。
 //! 檔案用 `memmap2` 映射，版面驗證只在開啟時做一次；查詢只做切片與
-//! 數值比較，不複製詞面或讀音。
+//! 數值比較，不複製詞面或讀音。開啟期間持有檔案 handle（Windows 拒寫
+//! share、Linux flock），防止映射被替換（見 `locked_map`）。
 //!
 //! 詞面與讀音都以檔案內容為準；[`EntryView`] 是借用映射內容的檢視，
 //! 生命週期跟著 [`Lexicon`]。
@@ -58,6 +59,8 @@ pub struct EntryView<'a> {
 /// 已開啟的注音詞庫。
 pub struct Lexicon {
     map: Mmap,
+    /// 開啟期間持有；Windows share mode 與 Linux flock 都綁在這個 handle。
+    _file: File,
     rd: Range<usize>,
     rd_off: Range<usize>,
     sf_off: Range<usize>,
@@ -86,11 +89,12 @@ impl Lexicon {
     }
 
     fn open_inner(path: &Path, info: Option<&FileInfo>) -> Result<Lexicon, ZhDataError> {
-        let file = File::open(path).map_err(|source| ZhDataError::Io {
+        let file = crate::locked_map::open_read_locked(path).map_err(|source| ZhDataError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        // SAFETY: 檔案在 Lexicon 存活期間保持映射，資料檔是不可變的唯讀內容。
+        // SAFETY: handle 在 Lexicon 存活期間保持開啟（Windows 拒寫 share、
+        // Linux 共享鎖），映射不會被截斷；資料檔是不可變的唯讀內容。
         let map = unsafe { Mmap::map(&file) }.map_err(|source| ZhDataError::Io {
             path: path.to_path_buf(),
             source,
@@ -98,10 +102,10 @@ impl Lexicon {
         if let Some(info) = info {
             verify_image(path, info, &map)?;
         }
-        Lexicon::parse(map)
+        Lexicon::parse(map, file)
     }
 
-    fn parse(map: Mmap) -> Result<Lexicon, ZhDataError> {
+    fn parse(map: Mmap, file: File) -> Result<Lexicon, ZhDataError> {
         let (
             rd,
             rd_off,
@@ -170,6 +174,7 @@ impl Lexicon {
 
         let mut lexicon = Lexicon {
             map,
+            _file: file,
             rd,
             rd_off,
             sf_off,

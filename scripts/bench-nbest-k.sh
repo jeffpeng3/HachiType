@@ -27,8 +27,8 @@ cp "$repo/scripts/nbest_k_cap.rs" "$test_file"
 
 if command -v mise >/dev/null 2>&1; then
     cd "$repo"
-    mise exec -- cargo test --release -p ht-engine --test nbest_k_cap -- --nocapture
+    mise exec -- cargo test --locked --release -p ht-engine --test nbest_k_cap -- --nocapture
 else
     cd "$repo"
-    cargo test --release -p ht-engine --test nbest_k_cap -- --nocapture
+    cargo test --locked --release -p ht-engine --test nbest_k_cap -- --nocapture
 fi

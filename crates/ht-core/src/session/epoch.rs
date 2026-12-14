@@ -350,4 +350,60 @@ mod tests {
         assert_eq!(first.navigating, second.navigating);
         assert_eq!(first.segments, second.segments);
     }
+
+    #[test]
+    fn all_public_mutators_bump_epoch() {
+        // ST-1：非鍵 mutator 每個恰好 +1。
+        let mut s = session();
+        let check = |s: &mut Session, name: &str, f: &mut dyn FnMut(&mut Session)| {
+            let before = s.epoch();
+            f(s);
+            assert_eq!(s.epoch(), before + 1, "{name} 要 bump epoch");
+        };
+        check(&mut s, "literal", &mut |s| {
+            s.literal("A");
+        });
+        check(&mut s, "select", &mut |s| {
+            s.select(0);
+        });
+        check(&mut s, "page", &mut |s| {
+            s.page(0);
+        });
+        check(&mut s, "open_symbol_menu", &mut |s| {
+            s.open_symbol_menu();
+        });
+        check(&mut s, "commit", &mut |s| {
+            s.commit();
+        });
+        check(&mut s, "reset", &mut |s| s.reset());
+        check(&mut s, "set_output_simplified", &mut |s| {
+            s.set_output_simplified(false)
+        });
+        check(&mut s, "set_personal_store", &mut |s| {
+            s.set_personal_store(crate::personal::Store::new())
+        });
+        check(&mut s, "clear_ja_lane_grace", &mut |s| {
+            s.clear_ja_lane_grace()
+        });
+        check(&mut s, "add_composition_word", &mut |s| {
+            s.add_composition_word(0, 1);
+        });
+    }
+
+    #[test]
+    fn private_commit_does_not_enter_left_context() {
+        // SEC-5：私密送出不進左文；一般送出進左文。
+        let mut s = session();
+        type_syllable(&mut s, "ㄕˋ");
+        let mut enter = Key::new(KeyCode::Enter, None, false);
+        enter.private = true;
+        s.press(enter);
+        assert!(s.private);
+        assert_eq!(s.commit(), "甲");
+        assert_eq!(s.committed(), "", "私密文字不得進左文");
+        type_syllable(&mut s, "ㄕˋ");
+        s.press(Key::new(KeyCode::Enter, None, false));
+        assert_eq!(s.commit(), "甲");
+        assert_eq!(s.committed(), "甲");
+    }
 }

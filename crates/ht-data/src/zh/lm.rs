@@ -27,6 +27,8 @@ pub const Q_RANGE: f64 = 8.0;
 /// 已開啟的注音語言模型。
 pub struct Lm {
     map: Mmap,
+    /// 開啟期間持有；Windows share mode 與 Linux flock 都綁在這個 handle。
+    _file: File,
     strs: Range<usize>,
     off: Range<usize>,
     uni: Range<usize>,
@@ -49,11 +51,12 @@ impl Lm {
     }
 
     fn open_inner(path: &Path, info: Option<&FileInfo>) -> Result<Lm, ZhDataError> {
-        let file = File::open(path).map_err(|source| ZhDataError::Io {
+        let file = crate::locked_map::open_read_locked(path).map_err(|source| ZhDataError::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        // SAFETY: 檔案在 Lm 存活期間保持映射，資料檔是不可變的唯讀內容。
+        // SAFETY: handle 在 Lm 存活期間保持開啟（Windows 拒寫 share、Linux
+        // 共享鎖），映射不會被截斷；資料檔是不可變的唯讀內容。
         let map = unsafe { Mmap::map(&file) }.map_err(|source| ZhDataError::Io {
             path: path.to_path_buf(),
             source,
@@ -61,21 +64,21 @@ impl Lm {
         if let Some(info) = info {
             verify_image(path, info, &map)?;
         }
-        Lm::parse(map)
+        Lm::parse(map, file)
     }
 
-    fn parse(map: Mmap) -> Result<Lm, ZhDataError> {
-        let file: &[u8] = &map;
-        let mut reader = Reader::new(file, LM_MAGIC, LM_VERSION)?;
-        let strs = span(file, reader.string()?.as_bytes());
-        let off = span(file, reader.u32s()?);
-        let uni = span(file, reader.f32s()?);
-        let left_start = span(file, reader.u32s()?);
-        let right = span(file, reader.bytes()?);
-        let q = span(file, reader.bytes()?);
+    fn parse(map: Mmap, file: File) -> Result<Lm, ZhDataError> {
+        let data: &[u8] = &map;
+        let mut reader = Reader::new(data, LM_MAGIC, LM_VERSION)?;
+        let strs = span(data, reader.string()?.as_bytes());
+        let off = span(data, reader.u32s()?);
+        let uni = span(data, reader.f32s()?);
+        let left_start = span(data, reader.u32s()?);
+        let right = span(data, reader.bytes()?);
+        let q = span(data, reader.bytes()?);
         reader.done()?;
 
-        std::str::from_utf8(&file[strs.clone()]).map_err(|_| ZhDataError::InvalidUtf8 {
+        std::str::from_utf8(&data[strs.clone()]).map_err(|_| ZhDataError::InvalidUtf8 {
             what: "詞表區段",
         })?;
 
@@ -89,6 +92,7 @@ impl Lm {
 
         let lm = Lm {
             map,
+            _file: file,
             strs,
             off,
             uni,

@@ -75,6 +75,30 @@ install -m 0755 "${bin_dir}/ht-engine" "${root}/bin/ht-engine"
 install -m 0755 "${bin_dir}/ht-cli" "${root}/bin/ht-cli"
 install -m 0755 "${bin_dir}/ht-settings-ui" "${root}/bin/ht-settings-ui"
 
+cat > "${root}/README-linux.txt" <<'EOF'
+HachiType Linux x86_64 tarball
+==============================
+
+內容：bin/ht-engine、bin/ht-cli、bin/ht-settings-ui、LICENSE、NOTICE、
+legal/（第三方授權）、docs/install.md。
+
+資料：本 tarball **不含**詞典／模型資料包（bundle 不進 git，也不隨
+Linux tarball 散布）。引擎需要另外的資料根目錄（manifest.json 與
+shipped 檔案），以 --data <資料根目錄> 或 HT_DATA 指定；缺資料時引擎
+會拒絕啟動（dev 可設 HT_ALLOW_UNVERIFIED_DATA=1，僅供開發）。
+
+系統相依（動態連結，glibc 系統）：
+- glibc：建置於 Ubuntu 24.04（glibc 2.39）；在更舊 glibc 上可能因
+  GLIBC_2.39 符號版本不足而無法啟動。用 `ldd bin/ht-engine` 檢查，
+  出現 "not found" 或版本錯誤就是不相容。
+- ht-settings-ui（GPUI）需要 X11／Wayland 與 fontconfig 執行期函式庫
+  （libxkbcommon、libwayland-client、libfontconfig、libasound 等）；
+  ht-engine／ht-cli 不需要桌面函式庫。
+- 架構：x86_64 only。musl／Alpine 不支援。
+
+驗證：`bin/ht-engine --version`、`bin/ht-cli --version` 應印出版本；
+tarball 旁的 .sha256 先核對再解開。
+EOF
 cp "${repo}/LICENSE" "${repo}/NOTICE" "${root}/"
 cp -R "${repo}/legal" "${root}/legal"
 cp "${repo}/docs/install.md" "${root}/docs/install.md"

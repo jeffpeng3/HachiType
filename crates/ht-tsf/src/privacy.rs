@@ -33,7 +33,9 @@ use windows_core::{implement, ComObject, Interface};
 // 插入點探測改接 crate::caret。
 use crate::log::{self, guarded, object_created, object_destroyed, zdebug, zlog};
 
-/// 欄位政策。密碼、PIN、唯讀或無法判斷的欄位不送引擎；只標 IS_PRIVATE 的欄位
+/// 欄位政策。密碼、PIN、唯讀欄位不送引擎；無法判斷（不確定）時 fail-closed
+/// 視為 Private，且該 context 在目前 epoch 的第一鍵回 Blocked、不送引擎，
+/// 之後才以 Private 組字（SEC-11）。只標 IS_PRIVATE 的欄位
 /// （Chrome 無痕／訪客、Firefox 私密視窗的所有欄位都是）照常組字，但整段組字以
 /// private 送引擎：不學習、不補標點、不做神經重排，外殼也不讀前文。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,34 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 static NO_CACHE: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
 
 const CACHE_LIMIT: usize = 32;
+
+/// 已送過「不確定第一鍵」的 (context key, epoch)。第一鍵回 Blocked
+/// 不送引擎；同 epoch 後續鍵以 Private 組字。epoch 變化（選取變更／
+/// 焦點離開）後重新算第一鍵。
+static UNCERTAIN_SEEN: OnceLock<Mutex<HashSet<(usize, u64)>>> = OnceLock::new();
+
+/// 不確定欄位的判定：第一鍵 Blocked（不送 engine），之後 Private。
+/// 熱鍵切換不消耗第一鍵、直接視為 Private（切換不送鍵、不讀文件，
+/// #164 的 Word 同步鎖拒絕情境仍可切換）。
+fn uncertain_field(key: usize, generation: u64, for_hotkey: bool) -> Field {
+    if for_hotkey {
+        return Field::Private;
+    }
+    let mut seen = UNCERTAIN_SEEN
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    seen.retain(|(_, epoch)| *epoch == generation);
+    if seen.insert((key, generation)) {
+        if seen.len() > CACHE_LIMIT {
+            seen.clear();
+            seen.insert((key, generation));
+        }
+        Field::Blocked
+    } else {
+        Field::Private
+    }
+}
 
 /// 快取結果的來源。原生 EDIT 的樣式（ES_PASSWORD／EM_GETPASSWORDCHAR）可以在同一個
 /// context、沒有選取變更的情況下被程式改掉；服務這種 Blocked 前要重新核對原生樣式。
@@ -181,10 +211,18 @@ pub(crate) fn set_cacheable(ctx: &ITfContext, allowed: bool) {
     }
 }
 
-/// probe 明確得到 Blocked 時寫入 cache；`Open`／`Private` 不快取（下次按鍵重查）。
-/// 非同步 callback 回來時 generation 已變就丟掉。
-fn cache_field(key: usize, field: Field, generation: u64, origin: CacheOrigin) {
-    if field != Field::Blocked || generation != epoch() || !cache_allowed(key) {
+/// probe 明確得到 Blocked 時寫入 cache；`Open` 不快取（下次按鍵重查）。
+/// 不確定而降級的 Private 也快取，讓非同步 probe 完成後的下一鍵直接
+/// 以 Private 組字（第一鍵已在 probe 當下擋下）。generation 已變就丟掉。
+fn cache_field(
+    key: usize,
+    field: Field,
+    generation: u64,
+    origin: CacheOrigin,
+    cache_private: bool,
+) {
+    let cacheable = field == Field::Blocked || (cache_private && field == Field::Private);
+    if !cacheable || generation != epoch() || !cache_allowed(key) {
         return;
     }
     let mut cache = field_cache();
@@ -262,7 +300,7 @@ fn disabled_field(ctx: &ITfContext, key: usize, cache: bool) -> Option<Field> {
         log::exe_name()
     ));
     if cache {
-        cache_field(key, Field::Blocked, epoch(), CacheOrigin::Stable);
+        cache_field(key, Field::Blocked, epoch(), CacheOrigin::Stable, false);
     }
     Some(Field::Blocked)
 }
@@ -279,6 +317,16 @@ pub fn field_at(
     client: u32,
     ui_less: bool,
     context: &ProbeContext,
+) -> Field {
+    field_at_internal(ctx, client, ui_less, context, false)
+}
+
+fn field_at_internal(
+    ctx: Option<&ITfContext>,
+    client: u32,
+    ui_less: bool,
+    context: &ProbeContext,
+    for_hotkey: bool,
 ) -> Field {
     // debug log 用：vk 十進位加可讀字元；非可列印或沒有 vk 時顯示 `-`。
     let vk_label = || {
@@ -317,7 +365,7 @@ pub fn field_at(
                 field
             } else {
                 // 快取沒有資料（第一次、選取剛變更或收不到變更通知）：重查；
-                // 查不到一律回 Open（保守）。
+                // 查不到 fail-closed（Private＋第一鍵擋下）。
                 zdebug!(
                     "field_at callback={} vk={} source=probe cache={} field=重查 ctx={:#x}",
                     context.callback,
@@ -325,7 +373,7 @@ pub fn field_at(
                     cache,
                     key
                 );
-                let field = probe(ctx, client, ui_less, context, key, cache);
+                let field = probe(ctx, client, ui_less, context, key, cache, for_hotkey);
                 zlog!(
                     "field_at callback={} vk={} source=probe field={:?} ctx={:#x}",
                     context.callback,
@@ -342,11 +390,11 @@ pub fn field_at(
                 log::exe_name()
             ));
             zlog!(
-                "field_at callback={} vk={} source=no_context field=Open",
+                "field_at callback={} vk={} source=no_context field=Blocked",
                 context.callback,
                 vk_label()
             );
-            Field::Open
+            Field::Blocked
         }
     };
     field
@@ -357,7 +405,8 @@ pub fn field_at(
 /// TS_E_SYNCHRONOUS，#164）讀不到欄位政策，照常切換，同輸入指示器按鈕。
 pub fn hotkey_allowed(ctx: Option<&ITfContext>, client: u32, ui_less: bool) -> bool {
     ctx.is_some_and(|ctx| {
-        field_at(Some(ctx), client, ui_less, &ProbeContext::default()) != Field::Blocked
+        field_at_internal(Some(ctx), client, ui_less, &ProbeContext::default(), true)
+            != Field::Blocked
     })
 }
 
@@ -367,7 +416,8 @@ fn toggle_allowed(probed: Option<Field>) -> bool {
 }
 
 /// 用 edit session 讀 InputScope：密碼、PIN 與 IS_PRIVATE 由 [`ScopeProbe`] 判斷並更新 cache；
-/// 停用與唯讀已在 [`field_at`] 的 [`disabled_field`] 先擋下。讀不到回 Open 並用 cache 銜接。
+/// 停用與唯讀已在 [`field_at`] 的 [`disabled_field`] 先擋下。讀不到視為
+/// 不確定：Private 分類、第一鍵 Blocked。
 /// `key` 是這個 context 的 cache key，`generation` 是 probe 開始時的 epoch，交給
 /// [`ScopeProbe`] 在非同步 callback 回來時驗過期。
 fn probe(
@@ -377,6 +427,7 @@ fn probe(
     context: &ProbeContext,
     key: usize,
     cache: bool,
+    for_hotkey: bool,
 ) -> Field {
     unsafe {
         object_created();
@@ -384,6 +435,7 @@ fn probe(
         let probe = ComObject::new(ScopeProbe {
             ctx: ctx.clone(),
             field: Cell::new(Field::Blocked),
+            uncertain: Cell::new(false),
             ui_less,
             key,
             generation,
@@ -391,19 +443,26 @@ fn probe(
         });
         let edit: ITfEditSession = probe.to_interface();
         match ctx.RequestEditSession(client, &edit, TF_ES_ASYNCDONTCARE | TF_ES_READ) {
-            // 宿主選擇非同步：DoEditSession 稍後更新 cache。現在照「讀不到」處理，
-            // 用同 context 上次 cache（field_at 已查過，這裡是 miss）或 Open 回答。
-            Ok(hr) if hr == TF_S_ASYNC => Field::Open,
+            // 宿主選擇非同步：DoEditSession 稍後更新 cache。現在是不確定，
+            // fail-closed：第一鍵擋下不送引擎，之後 Private。
+            Ok(hr) if hr == TF_S_ASYNC => uncertain_field(key, generation, for_hotkey),
             // 同步完成：DoEditSession 已在 host 端跑過並寫入 cache，讀它的結果。
-            Ok(hr) if hr.is_ok() => probe.field.get(),
-            // 兩條讀不到路徑都是 host 拒絕鎖／Com 錯誤，不是「確認敏感」；不寫 cache，下次再試。
+            // 結果若是不確定降級的 Private，第一鍵同樣擋下。
+            Ok(hr) if hr.is_ok() => {
+                if probe.uncertain.get() {
+                    uncertain_field(key, generation, for_hotkey)
+                } else {
+                    probe.field.get()
+                }
+            }
+            // 讀不到（host 拒絕鎖／COM 錯誤）：不確定，fail-closed。
             Ok(hr) => {
                 unreadable(hr, client, ui_less, context);
-                Field::Open
+                uncertain_field(key, generation, for_hotkey)
             }
             Err(error) => {
                 unreadable(error.code(), client, ui_less, context);
-                Field::Open
+                uncertain_field(key, generation, for_hotkey)
             }
         }
     }
@@ -479,6 +538,7 @@ pub fn blocked_in_edit(ctx: &ITfContext, ec: u32, ui_less: bool) -> bool {
     let probe = ComObject::new(ScopeProbe {
         ctx: ctx.clone(),
         field: Cell::new(Field::Blocked),
+        uncertain: Cell::new(false),
         ui_less,
         key,
         generation: epoch(),
@@ -828,6 +888,8 @@ fn scope_field(scopes: &[InputScope]) -> Field {
 struct ScopeProbe {
     ctx: ITfContext,
     field: Cell<Field>,
+    /// 結果是否為「不確定降級 Private」（讀不到 scope 屬性等）。
+    uncertain: Cell<bool>,
     ui_less: bool,
     /// 這個 context 在 FIELD_CACHE 的 key；非同步 callback 回來時更新它的結果。
     key: usize,
@@ -851,7 +913,8 @@ impl ITfEditSession_Impl for ScopeProbe_Impl {
         let result = guarded("InputScope", || unsafe {
             // 沒有 scope 屬性的傳統文字框可正常輸入；無法解讀的屬性則阻擋引擎處理。
             let Ok(prop) = self.ctx.GetAppProperty(&GUID_PROP_INPUTSCOPE) else {
-                return Ok(Field::Open);
+                self.uncertain.set(true);
+                return Ok(Field::Private);
             };
             let mut selected = [TF_SELECTION::default()];
             let mut fetched = 0;
@@ -863,8 +926,9 @@ impl ITfEditSession_Impl for ScopeProbe_Impl {
                     "欄位政策：宿主沒有回報選取範圍，無法判斷，按鍵放行給程式 exe={}",
                     log::exe_name()
                 ));
-                // 讀不到選取範圍不是確認敏感，放行。
-                return Ok(Field::Open);
+                // 讀不到選取範圍是不確定：Private，第一鍵由 probe 擋下。
+                self.uncertain.set(true);
+                return Ok(Field::Private);
             };
             let mut value = match prop.GetValue(ec, &range) {
                 Ok(value) => value,
@@ -912,10 +976,12 @@ impl ITfEditSession_Impl for ScopeProbe_Impl {
             };
             let result = (|| -> windows_core::Result<Field> {
                 if value.Anonymous.Anonymous.vt != VT_UNKNOWN {
-                    return Ok(Field::Open);
+                    self.uncertain.set(true);
+                    return Ok(Field::Private);
                 }
                 let Some(unknown) = value.Anonymous.Anonymous.Anonymous.punkVal.as_ref() else {
-                    return Ok(Field::Open);
+                    self.uncertain.set(true);
+                    return Ok(Field::Private);
                 };
                 let scope: ITfInputScope = unknown.cast()?;
                 let mut scopes = std::ptr::null_mut();
@@ -923,8 +989,9 @@ impl ITfEditSession_Impl for ScopeProbe_Impl {
                 scope.GetInputScopes(&mut scopes, &mut count)?;
                 let field = if scopes.is_null() {
                     // 宿主回報有 scope 數量卻沒給陣列（count != 0）是 API 回 inconsistent，
-                    // 讀不到內容，不是確認敏感；與其他「讀不到」路徑一樣放行。
-                    Field::Open
+                    // 讀不到內容是不確定：Private，第一鍵由 probe 擋下。
+                    self.uncertain.set(true);
+                    Field::Private
                 } else {
                     scope_field(std::slice::from_raw_parts(scopes, count as usize))
                 };
@@ -944,7 +1011,13 @@ impl ITfEditSession_Impl for ScopeProbe_Impl {
         // 同步或非同步都在這裡更新 cache；generation 不符代表 focus 已換、選取已變或已 Deactivate，丟掉。
         self.field.set(field);
         if self.cache {
-            cache_field(self.key, field, self.generation, origin);
+            cache_field(
+                self.key,
+                field,
+                self.generation,
+                origin,
+                self.uncertain.get(),
+            );
         }
         zlog!(
             "field probe 更新 cache field={:?} ctx={:#x} generation={} current={} applied={}",

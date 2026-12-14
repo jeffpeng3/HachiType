@@ -666,6 +666,10 @@ impl Session {
             let Some((start, count)) = self.ja_units_at_unit(index) else {
                 return false;
             };
+            // ST-4：先驗證刪除範圍存在才 mutate（delete_units 失敗不留半套狀態）。
+            if count == 0 || start >= self.romaji.units().len() {
+                return false;
+            }
             if !self.romaji.delete_units(start, count) {
                 return false;
             }
@@ -688,7 +692,12 @@ impl Session {
 
         let (start, end) = spans.get(index).copied().unwrap_or((0, 0));
         let typed = self.ascii.typed().to_string();
-        if start >= end || end > typed.len() || !typed.is_char_boundary(start) {
+        // ST-4：先完整驗證 span（起訖邊界）才 mutate。
+        if start >= end
+            || end > typed.len()
+            || !typed.is_char_boundary(start)
+            || !typed.is_char_boundary(end)
+        {
             return false;
         }
         let literal_spans = self.mixed_literal_spans_after(start, end);
@@ -1453,6 +1462,10 @@ fn merge_ja_tokens(items: Vec<Built>) -> Vec<Built> {
             if let Some(last) = out.last_mut() {
                 last.unit.surface.push_str(&item.unit.surface);
                 last.unit.keys.push_str(&item.unit.keys);
+                // ST-4：typed span 一併延伸到被合併 token 的尾端。
+                if item.typed.1 > last.typed.1 {
+                    last.typed.1 = item.typed.1;
+                }
                 match (&mut last.unit.reading, item.unit.reading) {
                     (Some(reading), Some(next)) => reading.push_str(&next),
                     (slot @ None, next) => *slot = next,

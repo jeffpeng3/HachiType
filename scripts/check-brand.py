@@ -10,7 +10,8 @@
 
 allowlist 只有四類：
 
-1. `0CJADIC`：日文 pack 的檔頭 magic，來自前身 0c-ime 的資料格式，不是品牌字串。
+1. `0CJADIC`：日文 pack 的舊檔頭 magic（現行 `HTJADIC`）；只保留在拒絕
+   舊 pack 的明確錯誤、測試與文件說明，不是品牌字串。
 2. 開發機的外部絕對路徑（`/mnt/work/OLD/...`、`Z:\\mnt\\work\\OLD\\...`）：
    資料根目錄的上一層，實際搬移不在改名包內。
 3. `keys_fuzz_golden.json`：隨機按鍵 golden 的 preedit 字面，`HT[A-Z]` 是亂數

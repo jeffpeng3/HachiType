@@ -21,6 +21,8 @@
 | `ESDB-SCOWL-LICENSE.txt` | L-08 | ESDB／SCOWL 上游 `LICENSE.txt` | `090575a131b4260926c7a6b30a90aca0f5db5fbb5c46778e0c5855227bf6ebc3` |
 | `ZH-DATA-NOTICE.txt` | L-04～L-06、L-13～L-17、L-28 | 注音詞典資料包的逐來源 NOTICE | `98087bb8cf20307d45b5225167f025feae20c552603a89d0b68865e964d4e808` |
 | `name-suggestion-index-BSD-3-Clause.txt` | L-28 | BopoMola 上游 `LICENSES/name-suggestion-index-BSD-3-Clause.txt`（NSI `LICENSE.md`，commit `ac22bfd445b729b567070c1b0900be6d0c6ef924`） | `686c0f5d11d2a292583e25816e584c594e268b7dd03f0d2786e8d3973c20228c` |
+| `PSF-2.0.txt` | L-32 | 本機 CPython 3.12 `LICENSE.txt`（`/usr/lib/python3.12/LICENSE.txt`） | `3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf` |
+| `PSF-2.0.txt` | L-32 | 本機 CPython 3.12 `LICENSE.txt`（`/usr/lib/python3.12/LICENSE.txt`） | `3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf` |
 | `ENGLISH-DATA-NOTICE.txt` | L-08 | 英文詞表資料包 NOTICE | `d2a70e41fbbb03c6946c15bf22465f50de796a482d35ce52aeb159ea6920190f` |
 
 `ZH-DATA-NOTICE.txt` 與 `ENGLISH-DATA-NOTICE.txt` 是資料包建置時產生的完整

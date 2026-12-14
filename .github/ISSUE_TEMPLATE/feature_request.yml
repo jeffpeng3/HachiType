@@ -1,0 +1,38 @@
+name: 功能建議
+description: 建議新功能或行為調整
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解決的問題
+      description: 現在的使用情境與卡住的地方；附實際輸入例子更好
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建議的做法
+      description: 期望的按鍵行為、候選呈現或設定選項
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考慮過的替代方案（選填）
+      description: 其他輸入法的作法也可以，註明是哪一套與版本
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影響範圍
+      options:
+        - 注音
+        - 日文
+        - Mixed／英文
+        - 候選窗／TSF
+        - 設定程式
+        - 安裝／更新
+        - 其他
+    validations:
+      required: true

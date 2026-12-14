@@ -12,11 +12,11 @@
 //!
 //! Phase 3a 依 `docs/core-invariants.md` §3／§4／§7.1 補完：
 //! - [`Unit`]／[`Cursor`]／[`UnitRange`]／[`LangScript`]／[`Provenance`]
-//!   目標型別，與 [`Dir`]／[`ApplyAction`]／[`ApplyOutcome`]／
-//!   [`DeleteOutcome`]／[`IdleOutcome`]／[`LanguageSnapshot`] 介面型別。
-//! - [`LanguageEngine`] 補 `units()`／`cursor_unit()`／`boundary()`／
-//!   `snapshot()`／`candidates()`／`apply()`／`delete()`／`on_idle()`；
-//!   全部是骨架（預設實作），不改任何既有行為。
+//!   目標型別，與 [`Dir`]／[`LanguageSnapshot`] 介面型別。
+//! - [`LanguageEngine`] 的 `units()`／`cursor_unit()`／`boundary()`／
+//!   `snapshot()`／`candidates()` 是契約／測試面（有實作與測試，
+//!   production 走 `candidates_for()`）；無呼叫者的 `apply()`／
+//!   `delete()`／`on_idle()`／`release()` 骨架已刪（PERF-2）。
 //! - [`Router`] 補 `interest()`／`hypothesize()`：單執行緒序列，用
 //!   [`StateToken`] 的 `epoch` 過濾過期結果；平行留到 Phase 4c。
 //!
@@ -42,18 +42,17 @@ mod units;
 mod zh;
 pub(crate) mod zh_candidates;
 
-pub use actions::{ApplyAction, ApplyOutcome, DeleteOutcome, Dir, IdleOutcome, LanguageSnapshot};
+pub use actions::{Dir, LanguageSnapshot};
 pub use ascii::AsciiEngine;
 pub use context::{InputContext, LaneView};
-#[allow(unused_imports)] // P1 先保留完整介面；release() 在 P2 才接上。
-pub use hypothesis::{CommitUnit, Hypothesis, ReleaseReason, Released, StyleHint};
+pub use hypothesis::{CommitUnit, Hypothesis, StyleHint};
 pub use id::{Interest, LanguageId};
 pub use ja::JaEngine;
 pub(crate) use prefix::prefix_variants_for_surface;
 pub(crate) use prefix::PrefixEffect;
 pub use prefix::PrefixEngine;
 pub(crate) use r#trait::{CandidateContext, CandidateOffer, SyllableKey};
-pub use r#trait::{EngineKind, LanguageEngine};
+pub use r#trait::{EngineKind, FuzzyCache, LanguageEngine};
 pub use registry::EngineRegistry;
 pub use router::{Route, Router};
 pub use span::{Span, StateToken};
@@ -462,7 +461,7 @@ mod tests {
             None
         }
 
-        // `candidates()`／`apply()` 用 trait 的 Phase 3a 骨架預設。
+        // `candidates()` 是契約／測試面。
 
         fn commit_unit(&self) -> CommitUnit {
             CommitUnit::Run

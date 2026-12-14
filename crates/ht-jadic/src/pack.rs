@@ -1,4 +1,4 @@
-//! 0CJADIC pack v2 編碼。
+//! HTJADIC pack v2 編碼。
 //!
 //! 版面照 `hachitype-data/plan/hachitype/pack-v2-spec.md`：96 位元組檔頭、
 //! 24 位元組 entry、surface index、POS／活用 table、context 連接矩陣，
@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::error::ImportError;
 
 /// pack magic。
-pub const MAGIC: [u8; 8] = *b"0CJADIC\0";
+pub const MAGIC: [u8; 8] = *b"HTJADIC\0";
 /// v2 格式版本。
 pub const FORMAT_VERSION: u16 = 2;
 /// v2 固定檔頭大小。

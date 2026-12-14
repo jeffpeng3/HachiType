@@ -222,7 +222,7 @@ run_side() {
   if [[ -n $REPLAY ]]; then
     command=("$REPLAY" --data "$DATA" --mode "$MODE" --script "$CORPUS")
   else
-    command=("$CARGO_BIN" run --quiet -p ht-engine --example replay -- \
+    command=("$CARGO_BIN" run --locked --quiet -p ht-engine --example replay -- \
       --data "$DATA" --mode "$MODE" --script "$CORPUS")
   fi
   if [[ $seconds != 0 ]] && command -v timeout >/dev/null 2>&1; then
@@ -252,7 +252,7 @@ probe_neural() {
   if [[ -n $REPLAY ]]; then
     command=("$REPLAY" --data "$DATA" --mode ja --script "$script")
   else
-    command=("$CARGO_BIN" run --quiet -p ht-engine --example replay -- \
+    command=("$CARGO_BIN" run --locked --quiet -p ht-engine --example replay -- \
       --data "$DATA" --mode ja --script "$script")
   fi
   if [[ $seconds != 0 ]] && command -v timeout >/dev/null 2>&1; then

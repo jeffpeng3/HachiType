@@ -379,6 +379,12 @@ impl Session {
 
     /// 把字面文字插進目前組字結果；先用掉混打待定英文，維持顯示順序。
     fn insert_style_literal(&mut self, text: &str) {
+        // ST-3：非 zh 組字（ja lane）不走 ascii/zh literal 路徑清掉組字，
+        // 字面接在尾巴，ja 組字原樣保留。
+        if self.in_ja_lane() {
+            self.literal_tail.push_str(text);
+            return;
+        }
         self.ascii.flush();
         self.push_literal(text);
     }
@@ -651,10 +657,10 @@ impl Session {
     /// 風格要求的立即送出：先清空組字，下一次 [`Session::commit`] 取走。
     pub(super) fn commit_style_text(&mut self, text: String) {
         let text = self.finalize(text);
-        if !text.is_empty() {
-            self.pending_commit = Some(text);
-        }
         self.clear_composition();
+        if !text.is_empty() {
+            self.stage_pending_commit(text, false);
+        }
     }
 
     /// 全形時的一般字元：不是注音鍵也不是標點的可見 ASCII 換成全形。

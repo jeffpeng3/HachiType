@@ -1,10 +1,10 @@
 # case: candidates-select-id
 # note: 選字：直接以候選 ID 選第二項
 # step 01 syllables ㄐㄧ
-{"revision":3,"handled":true,"preedit":[{"text":"機","style":"normal"}],"cursor":{"rune":1,"utf16":1},"mode":"zhuyin"}
+{"cursor":{"rune":1,"utf16":1},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"機"}],"revision":0}
 # step 02 key Down
-{"revision":4,"handled":true,"preedit":[{"text":"機","style":"normal"}],"cursor":{"rune":1,"utf16":1},"candidates":{"items":[{"id":0,"text":"機","label":"common","key":"1"},{"id":1,"text":"基","label":"common","key":"2"},{"id":2,"text":"積","label":"common","key":"3"},{"id":3,"text":"雞","label":"common","key":"4"},{"id":4,"text":"肌","label":"common","key":"5"},{"id":5,"text":"飢","label":"common","key":"6"},{"id":6,"text":"姬","key":"7"},{"id":7,"text":"譏","key":"8"},{"id":8,"text":"畸","key":"9"},{"id":9,"text":"稽","key":"0"}],"page":0,"pages":2,"start":0,"length":1,"highlight":0,"title":"修改「機」 · Tab 切換詞長","step_keys":true},"mode":"zhuyin"}
-# step 03 request select
-{"revision":5,"handled":true,"preedit":[{"text":"基","style":"locked"}],"cursor":{"rune":1,"utf16":1},"mode":"zhuyin"}
+{"candidates":{"highlight":0,"items":[{"id":0,"text":"機"},{"id":1,"text":"ru "},{"id":2,"text":"基"},{"id":3,"text":"積"},{"id":4,"text":"雞"},{"id":5,"text":"肌"},{"id":6,"text":"ㄐㄧ"},{"id":7,"text":"ru"},{"id":8,"text":"る "}],"length":1,"page":0,"pages":1,"start":0},"cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"機"}],"revision":0}
+# step 03 request {"index":2,"type":"select"}
+{"candidates":{"highlight":0,"items":[{"id":0,"text":"機"},{"id":1,"text":"ru "},{"id":2,"text":"基"},{"id":3,"text":"積"},{"id":4,"text":"雞"},{"id":5,"text":"肌"},{"id":6,"text":"ㄐㄧ"},{"id":7,"text":"ru"},{"id":8,"text":"る "}],"length":1,"page":0,"pages":1,"start":0},"cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"機"}],"revision":0}
 # step 04 key Enter
-{"revision":6,"handled":true,"commit":"基","cursor":{"rune":0,"utf16":0},"mode":"zhuyin"}
+{"commit":"基","cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[],"revision":0}

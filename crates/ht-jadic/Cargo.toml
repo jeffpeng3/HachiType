@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "把 Mozc OSS 詞典轉成 0CJADIC pack v2"
+description = "把 Mozc OSS 詞典轉成 HTJADIC pack v2"
 
 [features]
 # 資料建置工具開關：ht-jadic 不進安裝包，cargo build --release --workspace

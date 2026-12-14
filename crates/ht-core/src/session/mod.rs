@@ -442,9 +442,32 @@ pub(super) struct MixedTarget {
 pub(crate) struct ZhWindowKey {
     pub(crate) readings: Vec<String>,
     pub(crate) locks: Locks,
+    /// PERF-5：會改變候選清單的設定一起進鍵（舊鍵漏了這三項，設定
+    /// 變動時會沿用舊清單）。
+    pub(crate) max_candidates: usize,
+    pub(crate) fuzzy_pairs: Vec<(char, char)>,
+    pub(crate) learning: bool,
     /// 排序資料的世代；學習、忘記或反悔時遞增，讓舊 state 失配但仍保留
     /// 前後已釘住的片段供局部重解。
     pub(crate) rank_epoch: u64,
+}
+
+impl ZhWindowKey {
+    pub(crate) fn new(
+        readings: Vec<String>,
+        locks: Locks,
+        rank_epoch: u64,
+        config: &SessionConfig,
+    ) -> Self {
+        Self {
+            readings,
+            locks,
+            max_candidates: config.max_candidates,
+            fuzzy_pairs: config.fuzzy_pairs.clone(),
+            learning: config.learning,
+            rank_epoch,
+        }
+    }
 }
 
 /// 上一次注音重建的完整結果，供下一次只重解尾巴視窗。
@@ -702,6 +725,11 @@ pub struct Session {
     /// 與寫入端存鍵時同一個正規化；左文是已送出的 `committed` 文字，不是
     /// 組字中的 units。
     pub(super) hint_tail: String,
+    /// ST-11：hint 對應的 pending（未完成注音）與 store 身分世代。
+    /// `set_personal_store` 換 store 時世代 +1，即使 revision 相同也不沿用。
+    pub(super) hint_pending: String,
+    pub(super) hint_store_gen: u64,
+    pub(super) personal_gen: u64,
     pub(super) ctx: ScoreContext,
     pub(super) zh_lm: Option<Arc<crate::score::ZhLm>>,
     /// 注音以外的字面按鍵（標點、英文、直接輸入的注音符號）。
@@ -784,7 +812,7 @@ pub struct Session {
     /// 一個音節的聲調鍵打完前，`syllables`／讀音不會變；逐鍵重建時同一組
     /// 讀音會重跑最多 16 次完整解碼。快取只在讀音、詞典或模糊音設定變動時
     /// 失效，結果與重算完全相同。
-    pub(super) fuzzy_cache: RefCell<Option<(Vec<String>, Vec<Candidate>)>>,
+    pub(super) fuzzy_cache: RefCell<crate::engine::FuzzyCache>,
     /// 上一次注音重建的讀音與片段；下一次只重解尾巴視窗，前面釘住。
     pub(super) zh_window: Option<ZhWindowState>,
     /// 排序資料（個人學習、忘記、反悔）的世代。
@@ -1024,6 +1052,9 @@ impl Session {
             // 空左文（尾端也是空字串）。
             hint_keys: String::new(),
             hint_tail: String::new(),
+            hint_pending: String::new(),
+            hint_store_gen: 0,
+            personal_gen: 0,
             ctx,
             zh_lm,
             literal: String::new(),
@@ -1146,6 +1177,7 @@ impl Session {
     /// 沒有載入轉換器時保持關閉；這個狀態只影響 [`Session::commit`]，組字中的
     /// 預覽仍是繁體。
     pub fn set_output_simplified(&mut self, on: bool) {
+        self.bump_epoch();
         self.output_simplified = on && self.config.simplified.is_some();
     }
 
@@ -1162,6 +1194,7 @@ impl Session {
     /// 引擎把來源 session 的請求 log 重播到新 session 時使用；log 裡的 Enter
     /// 或選字不該再算一次學習。
     pub fn set_suppress_learn(&mut self, suppress: bool) -> bool {
+        self.bump_epoch();
         std::mem::replace(&mut self.suppress_learn, suppress)
     }
 
@@ -1181,6 +1214,7 @@ impl Session {
     /// 重建詞典是必要的，因為 [`Session::base_lexicon`] 之上還疊了個人片語與
     /// 自訂詞，只換 `personal` 會讓這些詞在畫面上消失。組字中的其他狀態不動。
     pub fn set_personal_store(&mut self, store: PersonalStore) {
+        self.bump_epoch();
         self.lexicon = store.augment_lexicon(&self.base_lexicon);
         // P4：注音引擎擁有自己的詞庫，換學習資料時一起同步（同一份 Arc）。
         self.zh_engine.set_lexicon(Arc::clone(&self.lexicon));
@@ -1196,6 +1230,9 @@ impl Session {
         // 與 `prepare(&store, Zh, "", "")` 同一組輸入：空按鍵、空左文。
         self.hint_keys = String::new();
         self.hint_tail = String::new();
+        self.hint_pending = String::new();
+        self.personal_gen = self.personal_gen.wrapping_add(1);
+        self.hint_store_gen = self.personal_gen;
         self.personal = store;
         self.fuzzy_cache.borrow_mut().take();
     }
@@ -1203,6 +1240,7 @@ impl Session {
     /// 目前高亮的候選索引。
     pub fn highlighted(&self) -> usize {
         self.highlighted
+            .min(self.candidates.len().saturating_sub(1))
     }
 
     /// 目前候選頁碼（0 起算）。
@@ -1244,6 +1282,9 @@ impl Session {
         // §5：epoch 在 press() 入口遞增；不論走哪條分支（提前 return、
         // 具名鍵、no-op 鍵）每鍵都恰好 +1。引擎從 ctx 蓋章，不自己遞增。
         self.bump_epoch();
+        // SEC-5：private 先更新，三條 early return（候選窗 printable、前導
+        // 引擎、字面尾巴刪除）才不會沿用上一欄位的私密狀態。
+        self.private = key.private;
         // 記錄這次輸入的時刻；settle 判定（停頓多久）從這裡起算。
         self.zh_settle_note_input();
         // grace 只留給送出日文後的第一個小寫 ASCII 字母。其他按鍵在這裡
@@ -1321,8 +1362,7 @@ impl Session {
                 }
             }
         }
-        // 私密狀態跟著每個按鍵走：true 設起來，false 明確清掉，不跨欄位殘留。
-        self.private = key.private;
+        // 私密狀態已在入口更新（SEC-5）。
         // 私密欄位裡的反悔鍵不該動到前一個一般欄位的學習。
         if !self.private {
             self.resolve_pending_learning(&key);
@@ -1352,7 +1392,7 @@ impl Session {
             if self.in_zh_lane() || self.in_ja_lane() || !self.literal_tail.is_empty() {
                 // 注音／日文狀態機接不住大寫，硬送會讓整段重播；接到字面
                 // 尾巴才不會動到已完成的片段，也能維持後續按鍵的順序。
-                self.literal(&text.to_string());
+                self.literal_inner(&text.to_string());
             } else {
                 // 混打的英數流本來就把大寫留在字面；照一般路徑走，空白與
                 // 後續小寫才會保持原本的相對順序（`ABC DEF`）。
@@ -1406,6 +1446,12 @@ impl Session {
     /// 注音之後，`Enter` 送出整段、`Esc` 丟掉整段、`Backspace` 只刪一個
     /// 字元；候選與 suggestion 一律清空。
     pub fn literal(&mut self, text: &str) -> Snapshot {
+        self.bump_epoch();
+        self.literal_inner(text)
+    }
+
+    /// `literal()` 本體；`press()` 路徑已在入口 bump，不重複計。
+    pub(super) fn literal_inner(&mut self, text: &str) -> Snapshot {
         if text.is_empty() {
             return self.snapshot();
         }
@@ -1505,6 +1551,7 @@ impl Session {
     /// 範圍時不改變狀態。`PageUp`／`PageDown` 不再由輸入法處理，外殼要換頁
     /// 時直接呼叫這個方法。
     pub fn page(&mut self, page: usize) -> Snapshot {
+        self.bump_epoch();
         let index = page.saturating_mul(self.page_size());
         if index < self.candidates.len() {
             self.highlighted = index;
@@ -1561,6 +1608,7 @@ impl Session {
 
     /// 直接指定高亮的候選；超出範圍時回到 0。
     pub fn select(&mut self, index: usize) -> Snapshot {
+        self.bump_epoch();
         if index < self.candidates.len() {
             self.highlighted = index;
             self.candidate_window = true;
@@ -1608,6 +1656,7 @@ impl Session {
     /// 引擎處理不經過 `Session::press()` 的輸入（Alt 組合鍵、快捷鍵、
     /// `Request::Literal`）時呼叫，避免 grace 跨過一個非羅馬字事件。
     pub fn clear_ja_lane_grace(&mut self) {
+        self.bump_epoch();
         self.ja_lane_grace = false;
     }
 
@@ -1616,6 +1665,7 @@ impl Session {
     /// 有 `Enter` 放進來的結果時直接回傳它；否則送出目前高亮的候選或組字
     /// 字串。沒有組字內容時回傳空字串。
     pub fn commit(&mut self) -> String {
+        self.bump_epoch();
         // 取走這個欄位最後一個按鍵留下的私密狀態；提交後歸零，不跨欄位殘留。
         let private = self.private;
         self.private = false;
@@ -1660,7 +1710,10 @@ impl Session {
             self.clear_composition();
         }
         self.ja_lane_grace = ja;
-        self.remember_committed(&text);
+        // SEC-5：私密欄位送出的文字不進左文（左文會餵給學習與模型前文）。
+        if !private {
+            self.remember_committed(&text);
+        }
         text
     }
 
@@ -1673,10 +1726,29 @@ impl Session {
     ///
     /// 已送出的左文保留；那是文件內容，不屬於組字狀態。
     pub fn reset(&mut self) {
+        self.bump_epoch();
         self.pending_commit = None;
         self.pending_commit_keeps_composition = false;
         self.private = false;
         self.clear_composition();
+    }
+
+    /// 對游標所在的日文片段套用假名或英數轉換（非鍵入口，epoch +1）。
+    pub fn ja_transform(&mut self, transform: live::KanaTransform) -> Snapshot {
+        self.bump_epoch();
+        self.ja_transform_inner(transform)
+    }
+
+    /// 切換平假名／片假名（非鍵入口，epoch +1）。
+    pub fn ja_toggle_script(&mut self) -> Snapshot {
+        self.bump_epoch();
+        self.ja_toggle_script_inner()
+    }
+
+    /// 還原日文轉換（非鍵入口，epoch +1）。
+    pub fn ja_unconvert(&mut self) -> Snapshot {
+        self.bump_epoch();
+        self.ja_unconvert_inner()
     }
 
     /// 日文神經轉換是否開啟（模型是否載入不影響這個值）。
@@ -1698,7 +1770,7 @@ impl Session {
     ///
     /// 純字串轉換，不呼叫統計解碼或模型；其他片段與讀音都不變。外殼把
     /// `F6`／`F7`／`F8`／`F9`／`F10` 對到 [`live::KanaTransform`] 即可。
-    pub fn ja_transform(&mut self, transform: live::KanaTransform) -> Snapshot {
+    pub(super) fn ja_transform_inner(&mut self, transform: live::KanaTransform) -> Snapshot {
         if !self.script_transform_applies() {
             return self.snapshot();
         }
@@ -1731,7 +1803,7 @@ impl Session {
     /// 切換游標所在片段的平假名／全角片假名。
     ///
     /// 漢字片段先還原成讀音；切換後鎖定該片段，後續輸入不會改回去。
-    pub fn ja_toggle_script(&mut self) -> Snapshot {
+    pub(super) fn ja_toggle_script_inner(&mut self) -> Snapshot {
         if !self.script_transform_applies() {
             return self.snapshot();
         }
@@ -1762,7 +1834,7 @@ impl Session {
     /// 把游標所在片段還原成讀音，並搬回未鎖定的尾巴。
     ///
     /// 後續按鍵會從這個讀音重新切分與轉換；已鎖定的前綴保持不變。
-    pub fn ja_unconvert(&mut self) -> Snapshot {
+    pub(super) fn ja_unconvert_inner(&mut self) -> Snapshot {
         if let Some((index, span)) = self.ja_active_span() {
             let changed = self
                 .live
@@ -1984,6 +2056,8 @@ impl Session {
 
     /// 立即觸發日文停頓轉換；外殼計時器與測試共用。
     pub fn ja_live_idle(&mut self) -> Snapshot {
+        // epoch 是在飛補正的請求戳記，idle 本身不 bump（與 zh_settle 同理）；
+        // 真的套用 plan 時才 bump。
         // 停頓代表使用者離開剛才的輸入節奏；grace 不跨 Idle。
         self.ja_lane_grace = false;
         // 停頓是邊界：先把 pending 的單獨 `n` 變成「ん」，再讓 live 轉換。
@@ -2001,6 +2075,7 @@ impl Session {
             let units = self.romaji.units().to_vec();
             let reading: String = units.iter().map(Unit::as_str).collect();
             self.apply_live_plan(&plan, &units, &reading);
+            self.bump_epoch();
         }
         self.snapshot()
     }
@@ -2023,6 +2098,7 @@ impl Session {
             let units = self.romaji.units().to_vec();
             let reading: String = units.iter().map(Unit::as_str).collect();
             self.apply_live_plan(&plan, &units, &reading);
+            self.bump_epoch();
         }
         self.snapshot()
     }
@@ -2042,6 +2118,7 @@ impl Session {
             let units = self.romaji.units().to_vec();
             let reading: String = units.iter().map(Unit::as_str).collect();
             self.apply_live_plan(&plan, &units, &reading);
+            self.bump_epoch();
         }
         self.snapshot()
     }
@@ -2060,7 +2137,10 @@ impl Session {
             segments,
             owners,
             candidates: self.candidates.clone(),
-            highlighted: self.highlighted,
+            // ST-4：highlighted 永遠夾在候選範圍內（空清單為 0）。
+            highlighted: self
+                .highlighted
+                .min(self.candidates.len().saturating_sub(1)),
             suggestion: self.snapshot_suggestion(),
             label: self.highlighted_label().map(str::to_string),
             navigating: self.navigating,

@@ -164,12 +164,17 @@ fn dequantize(b: u8) -> f64 {
     10f64.powf(-(b as f64) / 255.0 * Q_RANGE)
 }
 
-fn quantize_table() -> [f64; 256] {
-    let mut table = [0.0; 256];
-    for (index, slot) in table.iter_mut().enumerate() {
-        *slot = dequantize(index as u8);
-    }
-    table
+/// 量化還原表只建一次（PERF-4④）：舊版每次 `Compact::bi()` 都重建
+/// 256 格、跑 256 次 `powf`，逐鍵成本與查詢次數成正比。
+fn quantize_table() -> &'static [f64; 256] {
+    static TABLE: std::sync::OnceLock<[f64; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0.0; 256];
+        for (index, slot) in table.iter_mut().enumerate() {
+            *slot = dequantize(index as u8);
+        }
+        table
+    })
 }
 
 /// 緊湊的唯讀語言模型。
@@ -196,7 +201,11 @@ impl Compact {
     pub fn build(uni: &UniMap, bi: &BiMap) -> Result<Self, LmError> {
         let mut words: Vec<&str> = uni.keys().map(String::as_str).collect();
         for (word, p) in uni {
-            if !(*p > 0.0 && *p <= 1.0) {
+            if word.is_empty() {
+                return Err(LmError::Format("unigram 詞面為空".to_string()));
+            }
+            // ST-10：f32 轉換後仍須有限且在 (0,1]，極小機率 underflow 成 0 拒絕。
+            if !(*p > 0.0 && *p <= 1.0) || !(*p as f32).is_finite() || *p as f32 <= 0.0 {
                 return Err(LmError::Format(format!("{word:?} 的機率 {p} 不在 (0,1]")));
             }
         }
@@ -402,6 +411,13 @@ impl Compact {
         if off.len() != words + 1 || left_start.len() != words + 1 || right.len() != 3 * q.len() {
             return Err(LmError::Format("資料檔各欄長度不一致".to_string()));
         }
+        // ST-10：起訖錨點與尾端 orphan 位元組檢查。
+        if off.first() != Some(&0)
+            || off.last().copied().unwrap_or(0) as usize != strs.len()
+            || left_start.first() != Some(&0)
+        {
+            return Err(LmError::Format("資料檔位移錨點不一致".to_string()));
+        }
         if left_start[words] as usize != q.len() {
             return Err(LmError::Format("資料檔各欄長度不一致".to_string()));
         }
@@ -422,6 +438,16 @@ impl Compact {
                 || !compact.strs.is_char_boundary(compact.off[i + 1] as usize)
             {
                 return Err(LmError::Format(format!("詞 {i} 的位移超出範圍")));
+            }
+            if compact.word(i).is_empty() {
+                return Err(LmError::Format(format!("詞 {i} 為空")));
+            }
+            // ST-10：unigram 機率必須有限且在 (0,1]。
+            if !compact.uni[i].is_finite() || compact.uni[i] <= 0.0 || compact.uni[i] > 1.0 {
+                return Err(LmError::Format(format!(
+                    "詞 {i} 的機率 {} 不在 (0,1]",
+                    compact.uni[i]
+                )));
             }
             if i > 0 && compact.word(i - 1) >= compact.word(i) {
                 return Err(LmError::Format("詞表未排序".to_string()));
@@ -568,6 +594,35 @@ fn quantile_by_len<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> Vec<f64> 
 mod tests {
     use super::*;
 
+    /// PERF-4 量測（合成）：舊版每次 bi() 重建 256 格 powf 表。
+    ///
+    /// 量的是**執行緒 CPU time**（共用 helper `ht_testdata::cpu`），不是
+    /// wall-clock：平行 nextest 或其他程序搶 CPU 時 wall-clock 會被排程拉長，
+    /// CPU time 才反映這段查表真正花掉的計算。預算只在 release 斷言，debug
+    /// 的最佳化程度不具代表性；debug 仍會跑完並印出量測值。
+    #[test]
+    fn perf_bench_quantize_table_lookup() {
+        let start = ht_testdata::cpu::now();
+        let mut acc = 0.0;
+        for i in 0..1_000_000usize {
+            acc += quantize_table()[i % 256];
+        }
+        let elapsed = ht_testdata::cpu::elapsed(&start);
+        eprintln!("quantize_table 1M lookups：CPU {elapsed:?} acc={acc}");
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed < std::time::Duration::from_millis(20),
+            "1M 次查表 CPU {elapsed:?} 超過 20ms：舊版每次 bi() 重建 powf 表才會這麼慢"
+        );
+    }
+
+    #[test]
+    fn quantize_table_is_built_once() {
+        // PERF-4④ 計數證據：同一張表指標重用，不再每次 bi() 重建 256 格。
+        assert!(std::ptr::eq(quantize_table(), quantize_table()));
+        assert_eq!(quantize_table()[0], dequantize(0));
+    }
+
     #[test]
     fn test_compact_matches_mem() {
         let path = ht_testdata::require_golden!("golden/zh/data/lm.tsv");
@@ -706,5 +761,35 @@ mod tests {
         assert_eq!(quantiles.len(), 2);
         assert_eq!(quantiles[0], 0.0);
         assert_eq!(quantiles[1], 0.5);
+    }
+
+    #[test]
+    fn decode_rejects_nonfinite_range_and_orphan() {
+        let uni = HashMap::from([("甲".to_string(), 0.5), ("乙".to_string(), 0.25)]);
+        let bi = HashMap::from([(("甲".to_string(), "乙".to_string()), 0.1)]);
+        let base = Compact::build(&uni, &bi).expect("建置");
+        assert!(Compact::decode(&base.encode()).is_ok());
+        for mutate in [
+            (|c: &mut Compact| c.uni[0] = f32::NAN) as fn(&mut Compact),
+            |c: &mut Compact| c.uni[0] = 2.0,
+            |c: &mut Compact| c.uni[0] = 0.0,
+            |c: &mut Compact| c.strs.push('x'),
+            |c: &mut Compact| c.left_start[0] = 1,
+            |c: &mut Compact| {
+                c.right[0] = 99;
+            },
+        ] {
+            let mut tampered = base.clone();
+            mutate(&mut tampered);
+            assert!(
+                Compact::decode(&tampered.encode()).is_err(),
+                "竄改後的 binary 必須被拒"
+            );
+        }
+        // build 端 orphan / 空詞 / underflow。
+        assert!(Compact::build(&HashMap::from([(String::new(), 0.5)]), &HashMap::new()).is_err());
+        assert!(
+            Compact::build(&HashMap::from([("甲".to_string(), 1e-50)]), &HashMap::new()).is_err()
+        );
     }
 }

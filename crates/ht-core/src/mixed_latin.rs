@@ -122,6 +122,13 @@ impl Split {
 /// 全部都有預設值，沒有詞典時只靠文法計分。查詢失敗或沒有資料時回傳
 /// `false`，切分器仍可運作。
 pub trait SplitLexicon {
+    /// 快取身分（PERF-5）：`LatinSplitter` 的增量 DP 是用舊詞典算的，
+    /// 詞典換了必須重建。回傳非 0 且與上次不同時 splitter 自動失效；
+    /// 0 表示「身分未知、假設不變」（舊行為，呼叫端自己保證）。
+    fn cache_key(&self) -> u64 {
+        0
+    }
+
     /// 注音讀音是否有完整詞條（有序）。
     fn zh_known(&self, _reading: &str) -> bool {
         false
@@ -156,7 +163,11 @@ pub trait SplitLexicon {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoLexicon;
 
-impl SplitLexicon for NoLexicon {}
+impl SplitLexicon for NoLexicon {
+    fn cache_key(&self) -> u64 {
+        1
+    }
+}
 
 /// 把注音 [`Lexicon`] 接到切分器的查詢層。
 ///
@@ -165,6 +176,11 @@ impl SplitLexicon for NoLexicon {}
 pub struct ZhLexiconAdapter<'a>(pub &'a dyn Lexicon);
 
 impl SplitLexicon for ZhLexiconAdapter<'_> {
+    fn cache_key(&self) -> u64 {
+        // dyn 物件的資料指標：同一份詞典重建 adapter 仍同鍵。
+        (self.0 as *const dyn Lexicon as *const ()) as u64
+    }
+
     fn zh_known(&self, reading: &str) -> bool {
         if reading.is_empty() {
             return false;
@@ -190,8 +206,8 @@ impl SplitLexicon for ZhLexiconAdapter<'_> {
 /// 切分器只把英文詞當成「照字面的完整單字」，不會做前綴補完；長度 1–2 的
 /// 英文不列入，避免 `s`、`a` 這種單字母把正常的羅馬字切壞。
 ///
-/// 英文詞的判定與路由共用 [`crate::mixed::is_english_word`]；`config` 決定
-/// 最短長度與是否偏好かな，讓 A／B 兩條路徑對同一個詞得到相同答案。
+/// 英文詞的判定與路由共用 [`crate::mixed::is_english_word`]，讓兩條路徑
+/// 對同一個詞得到相同答案（`config` 目前只帶 spacing／候選上限）。
 #[derive(Clone, Default)]
 pub struct LexiconAdapter<'a> {
     /// 注音詞典。
@@ -203,6 +219,21 @@ pub struct LexiconAdapter<'a> {
 }
 
 impl SplitLexicon for LexiconAdapter<'_> {
+    fn cache_key(&self) -> u64 {
+        let zh = self.zh.map_or(0, |lexicon| {
+            (lexicon as *const dyn Lexicon as *const ()) as u64
+        });
+        let english = self.english.map_or(0, |english| english as *const _ as u64);
+        // 兩邊指標混合；任一邊換了就變。0 只在兩邊都 None 時出現，
+        // 那時等同 NoLexicon 的穩定身分，給固定非 0 值。
+        let mixed = zh ^ english.rotate_left(32);
+        if mixed == 0 {
+            1
+        } else {
+            mixed
+        }
+    }
+
     fn zh_known(&self, reading: &str) -> bool {
         self.zh
             .is_some_and(|lexicon| ZhLexiconAdapter(lexicon).zh_known(reading))
@@ -1099,6 +1130,8 @@ pub struct LatinSplitter {
     text: String,
     dp: Dp,
     opts: Options,
+    /// 上次餵 DP 的詞典身分（PERF-5）；0＝尚未餵／未知。
+    lexicon_key: u64,
 }
 
 impl LatinSplitter {
@@ -1108,6 +1141,7 @@ impl LatinSplitter {
             text: String::new(),
             dp: Dp::new(&opts),
             opts,
+            lexicon_key: 0,
         }
     }
 
@@ -1115,6 +1149,26 @@ impl LatinSplitter {
     pub fn reset(&mut self) {
         self.text.clear();
         self.dp = Dp::new(&self.opts);
+        self.lexicon_key = 0;
+    }
+
+    /// 詞典身分變了就丟掉增量 DP（PERF-5）；回傳是否失效重建。
+    /// 舊版 `set_text` 同字串直接回 `false`，換詞典後仍回舊切分。
+    fn invalidate_if_lexicon_changed(&mut self, lexicon: &dyn SplitLexicon) -> bool {
+        let key = lexicon.cache_key();
+        if key != 0 && self.lexicon_key != 0 && key != self.lexicon_key {
+            let text = std::mem::take(&mut self.text);
+            self.reset();
+            self.lexicon_key = key;
+            for ch in text.chars() {
+                self.push(ch, lexicon);
+            }
+            return true;
+        }
+        if key != 0 {
+            self.lexicon_key = key;
+        }
+        false
     }
 
     /// 目前的輸入。
@@ -1127,8 +1181,9 @@ impl LatinSplitter {
     /// 若 `text` 只是目前內容的延伸，只把新增的字元餵進尾端；其餘情況
     /// 重建。這是逐鍵路徑的主要入口。
     pub fn set_text(&mut self, text: &str, lexicon: &dyn SplitLexicon) -> bool {
+        let rebuilt = self.invalidate_if_lexicon_changed(lexicon);
         if text == self.text {
-            return false;
+            return rebuilt;
         }
         if let Some(rest) = text.strip_prefix(self.text.as_str()) {
             let mut rest = rest.to_string();
@@ -1146,6 +1201,7 @@ impl LatinSplitter {
 
     /// 追加一個字元。
     pub fn push(&mut self, ch: char, lexicon: &dyn SplitLexicon) {
+        self.invalidate_if_lexicon_changed(lexicon);
         self.dp.push(ch, &self.opts, lexicon);
         self.text.push(ch);
     }
@@ -1336,6 +1392,25 @@ mod tests {
         check("kanji", &[("ja", "kanji", "かんじ")]);
         // 使用者回報的 `watashi`：整段是合法羅馬字，不能被英語或注音詞表搶走。
         check("watashi", &[("ja", "watashi", "わたし")]);
+    }
+
+    #[test]
+    fn splitter_rebuilds_when_lexicon_identity_changes() {
+        // PERF-5：同字串換詞典身分要重建 DP，不能回舊切分。
+        struct Lex(u64, bool);
+        impl SplitLexicon for Lex {
+            fn cache_key(&self) -> u64 {
+                self.0
+            }
+            fn english(&self, _text: &str) -> bool {
+                self.1
+            }
+        }
+        let mut splitter = LatinSplitter::new(opts());
+        assert!(splitter.set_text("hello", &Lex(10, true)));
+        assert!(!splitter.set_text("hello", &Lex(10, true)), "同詞典不重建");
+        assert!(splitter.set_text("hello", &Lex(11, false)), "換詞典要重建");
+        assert_eq!(splitter.text(), "hello");
     }
 
     #[test]

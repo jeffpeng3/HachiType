@@ -42,9 +42,13 @@
 //!
 //! # 驗證分級
 //!
-//! - [`VerifyLevel::Startup`]：只檢查存在與大小，給引擎啟動用；不算雜湊，
-//!   避免每次啟動重算上百 MB。
-//! - [`VerifyLevel::Full`]：再加 SHA-256，給 `ht-cli data verify` 與安裝器用。
+//! - [`VerifyLevel::Startup`]：檢查存在、大小與 SHA-256，給引擎啟動用。
+//!   同大小替換必須在啟動時被擋下，不能只比大小；上百 MB 的 SHA-256 在
+//!   現代 CPU 上是次秒級，換取 fail-closed。結果可由呼叫端快取，但快取鍵
+//!   必須含 manifest 雜湊與逐檔 (size, mtime) 且快取檔放在資料目錄外，
+//!   否則同大小＋保留 mtime 的替換會繞過（本 crate 不內建快取）。
+//! - [`VerifyLevel::Full`]：同上，給 `ht-cli data verify` 與安裝器用。
+//!   兩者目前等價；保留分級是為了未來 Startup 可加上述安全快取。
 //!
 //! `shipped: true` 的檔案缺席、或任何已存在檔案的大小／雜湊不符，都算錯誤；
 //! `shipped: false` 的檔案缺席只算警告。
@@ -67,7 +71,7 @@ pub const SCHEMA: &str = "0c.data-pack/1";
 /// 驗證深度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyLevel {
-    /// 只檢查存在與大小；引擎啟動用。
+    /// 檢查存在、大小與 SHA-256；引擎啟動用（同大小替換也要擋）。
     Startup,
     /// 檢查存在、大小與 SHA-256。
     Full,
@@ -488,7 +492,7 @@ pub struct DataFileSpec {
 }
 
 const ZH_LICENSES: &[&str] = &[
-    "L-04", "L-05", "L-06", "L-13", "L-14", "L-15", "L-16", "L-17",
+    "L-04", "L-05", "L-06", "L-13", "L-14", "L-15", "L-16", "L-17", "L-28",
 ];
 
 /// 目前產品資料檔的清單。
@@ -504,6 +508,15 @@ pub const CATALOG: &[DataFileSpec] = &[
         candidates: &["packs/ja-lexicon-mozc-v2.pack"],
         url: None,
     },
+    // JA pack 自己的 manifest：啟動時用它驗 pack 的 counts／bytes／雙層
+    // SHA-256（見 loader 的 verify_ja_pack_manifest），必須隨附。
+    DataFileSpec {
+        role: DataRole::JaLexicon,
+        licenses: &["L-01"],
+        shipped: true,
+        candidates: &["packs/ja-lexicon-mozc-v2.manifest.json"],
+        url: None,
+    },
     DataFileSpec {
         role: DataRole::ZhLexicon,
         licenses: ZH_LICENSES,
@@ -516,6 +529,15 @@ pub const CATALOG: &[DataFileSpec] = &[
         licenses: ZH_LICENSES,
         shipped: true,
         candidates: &["build-zh-bigram/lm.bin"],
+        url: None,
+    },
+    // bigram 包自己的 manifest：LM 走 open_verified 靠它比 size／SHA-256，
+    // 必須隨附，不能只靠根 manifest 的大小檢查。
+    DataFileSpec {
+        role: DataRole::ZhLm,
+        licenses: ZH_LICENSES,
+        shipped: true,
+        candidates: &["build-zh-bigram/manifest.json"],
         url: None,
     },
     // Bundle::open 一定要讀這份 manifest 驗證 lexicon.bin；缺席會讓引擎
@@ -611,9 +633,9 @@ fn check_file(root: &Path, file: &DataFile, level: VerifyLevel) -> FileCheck {
                     expected: file.bytes,
                     actual,
                 }
-            } else if level == VerifyLevel::Startup {
-                CheckStatus::Ok
             } else {
+                // Startup 與 Full 都算 SHA-256：只比大小擋不住同大小替換。
+                let _ = level;
                 match sha256_file(&path) {
                     Err(err) => CheckStatus::Read {
                         message: err.to_string(),
@@ -902,6 +924,19 @@ mod tests {
                 .any(|file| file.path == "build-zh/lm.bin"),
             "unigram-only 的 build-zh/lm.bin 已退役"
         );
+        for path in [
+            "build-zh-bigram/manifest.json",
+            "packs/ja-lexicon-mozc-v2.manifest.json",
+        ] {
+            assert!(
+                manifest
+                    .files
+                    .iter()
+                    .any(|file| file.path == path && file.shipped),
+                "catalog 要收錄 {path}"
+            );
+        }
+        assert!(ZH_LICENSES.contains(&"L-28"), "ZH 授權要含 BopoMola L-28");
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -946,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn full_verify_detects_hash_mismatch_and_startup_ignores_hash() {
+    fn startup_and_full_verify_detect_same_size_replacement() {
         let dir = temp_dir("tamper");
         for spec in CATALOG.iter().filter(|spec| spec.shipped) {
             write(&dir, spec.candidates[0], b"data");
@@ -956,7 +991,8 @@ mod tests {
 
         write(&dir, "build-zh/lexicon.bin", b"datb");
         let startup = manifest.verify(&dir, VerifyLevel::Startup);
-        assert!(startup.is_ok(), "啟動只比大小，內容壞掉仍放行");
+        assert!(!startup.is_ok(), "同大小替換在啟動檢查就要被擋下");
+        assert_eq!(startup.errors(), 1);
         let full = manifest.verify(&dir, VerifyLevel::Full);
         assert!(!full.is_ok());
         assert_eq!(full.errors(), 1);

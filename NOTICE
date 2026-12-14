@@ -21,9 +21,13 @@ Copyright (C) 2026 Funmula Co., Limited 與 0C contributors。
 Longbridge，Copyright 2022 - 2025 Zed Industries, Inc.）。聲明見
 [`legal/THIRD-PARTY-NOTICES.md`](legal/THIRD-PARTY-NOTICES.md) 第 14 節。
 
-注音選字與注音標點模型 `Funmula/0c-sequence-d512`、`Funmula/0c-punct-d512` 是
-**第三方模型、僅供使用者自行下載、不隨本專案散布**；注音標點模型自 2026-11-20 起不再
-被程式載入。下載 URL 與 revision 見
+注音選字模型 `Funmula/0c-sequence-d512` 是第三方模型，依其 MIT 授權
+（[`legal/licenses/MIT-Funmula.txt`](legal/licenses/MIT-Funmula.txt)：
+「Permission is hereby granted … to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies」，條件是保留 copyright 與
+授權全文）**隨安裝包散布**本地轉出的 Q8_0 GGUF、`vocab.json` 與 manifest，
+並附授權全文。注音標點模型 `Funmula/0c-punct-d512` **不隨本專案散布**，
+自 2026-11-20 起不再被程式載入。revision 見
 [`legal/THIRD-PARTY-NOTICES.md`](legal/THIRD-PARTY-NOTICES.md) 第 11 節。
 
 專案說明與建置方式見 [`README.md`](README.md)。

@@ -3,13 +3,18 @@
 //! 三個使用端共用同一套規則：`ht-tsf`（client）、`ht-engine`（server）與
 //! `ht-transport` 自己。優先順序固定為：
 //!
-//! 1. 環境變數 [`PIPE_ENV`]（除錯與非 Windows 平台用）；
-//! 2. `HKCU\Software\hachitype\EnginePipe`（Windows）；
-//! 3. 由目前使用者的 SID 尾段推導的 `hachitype-<rid>`（Windows）；
+//! 1. 環境變數 [`PIPE_ENV`]（**只在 debug build**，且須通過格式驗證）；
+//! 2. `HKCU\Software\hachitype\EnginePipe`（同樣只在 debug build）；
+//! 3. 由完整 SID＋session 推導的 `hachitype-<SID>-s<session>`（Windows）；
 //! 4. 取不到 SID 時退回 [`BASE_PIPE_NAME`]，並在 [`ResolvedPipeName::warning`]
 //!    回報一次警告。註冊機碼讀取失敗也走同一個 `warning`。
 //!
-//! 名稱含使用者識別，避免同一台機器上兩個使用者同時登入時連到同一個引擎。
+//! 名稱含完整使用者 SID 與登入 session（ST-15）：只用 RID 尾段會讓不同
+//! 網域／本機帳號的相同 RID 撞名，缺 session 則讓同一使用者的兩個 RDP
+//! session 共用引擎（且 SEC-2 的同 session 檢查會把另一邊全擋下）。
+//! override 在 release 一律忽略並警告：正式版的 pipe 名稱不能被環境變數
+//! 或機碼改道到攻擊者先建好的 pipe。debug 仍保留逃生口供開發／測試。
+//! 名稱規則改版後 engine 與 TIP 必須同版，兩邊共用本模組保證一致。
 //!
 //! 引擎與 TIP 必須走這同一套規則：`ht-engine` 的 `default_supervisor_socket()`
 //! 和 `ht-tsf` 的 `pipe_name()` 都呼叫 [`resolve_pipe_name`]，autostart
@@ -62,6 +67,11 @@ pub struct PipeNameInputs {
     pub registry_override: RegistryOverride,
     /// 目前使用者的 SID；非 Windows 或取不到時為 `None`。
     pub sid: Option<String>,
+    /// 目前登入 session；非 Windows 或取不到時為 `None`。
+    pub session_id: Option<u32>,
+    /// 是否接受 env／機碼 override。正式路徑只有 debug build 為 `true`；
+    /// 測試注入 `true` 才能驗證 override 規則本身。
+    pub allow_override: bool,
     /// 取不到 SID 時是否要記警告。
     ///
     /// 非 Windows 的正式路徑沒有 SID，也不使用 named pipe，設為 `false` 避免
@@ -85,6 +95,8 @@ impl PipeNameInputs {
             env_override,
             registry_override,
             sid: current_user_sid(),
+            session_id: crate::auth::current_session_id(),
+            allow_override: cfg!(debug_assertions),
             warn_missing_sid: cfg!(windows),
         }
     }
@@ -101,56 +113,121 @@ pub struct ResolvedPipeName {
     pub warning: Option<String>,
 }
 
-/// 由完整 SID 推導 pipe 名稱，取最後一段（RID）。
-///
-/// 只接受 `S-…-<數字>` 形式；格式不對回 `None`，交給呼叫端退回共用名稱。
+/// SID 字串格式驗證：`S-<數字>(-<數字>)+`，至少三段。
+fn valid_sid(sid: &str) -> bool {
+    let mut parts = sid.split('-');
+    if parts.next() != Some("S") {
+        return false;
+    }
+    let mut count = 0usize;
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 2
+}
+
+/// 由完整 SID 推導 pipe 名稱（不含 session）。
 ///
 /// # 範例
 ///
 /// ```
 /// assert_eq!(
 ///     ht_transport::name_from_sid("S-1-5-21-1-2-3-1001").as_deref(),
-///     Some("hachitype-1001")
+///     Some("hachitype-S-1-5-21-1-2-3-1001")
 /// );
 /// assert_eq!(ht_transport::name_from_sid(""), None);
 /// ```
 pub fn name_from_sid(sid: &str) -> Option<String> {
     let sid = sid.trim();
-    if !sid.starts_with("S-") {
-        return None;
-    }
-    let rid = sid.rsplit('-').next()?;
-    if rid.is_empty() || !rid.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!("{BASE_PIPE_NAME}-{rid}"))
+    valid_sid(sid).then(|| format!("{BASE_PIPE_NAME}-{sid}"))
 }
 
-/// 依「覆寫優先、其次 SID、最後退回共用名稱」決定 pipe 名稱。
+/// 由完整 SID＋session 推導 pipe 名稱：`hachitype-<SID>-s<session>`。
+pub fn name_from_sid_session(sid: &str, session_id: u32) -> Option<String> {
+    name_from_sid(sid).map(|name| format!("{name}-s{session_id}"))
+}
+
+/// override 名稱格式驗證：1～128 字元、只含英數與 `-_.`、以英數開頭。
 ///
-/// 這個函式不碰 OS，測試用它鎖住命名規則。
-pub fn choose_pipe_name(override_name: Option<&str>, sid: Option<&str>) -> ResolvedPipeName {
+/// 拒絕路徑分隔符與 `\\.\pipe\` 前綴，避免 override 把連線改道到
+/// 別的命名空間；合法的自訂名稱不需要這些字元。
+pub fn valid_pipe_override(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !name.contains("..")
+}
+
+/// 依「override（僅 debug）優先、其次 SID＋session、最後退回共用名稱」
+/// 決定 pipe 名稱。這個函式不碰 OS，測試用它鎖住命名規則。
+pub fn choose_pipe_name_session(
+    override_name: Option<&str>,
+    sid: Option<&str>,
+    session_id: Option<u32>,
+    allow_override: bool,
+) -> ResolvedPipeName {
+    let mut warnings: Vec<String> = Vec::new();
     if let Some(name) = override_name.map(str::trim).filter(|name| !name.is_empty()) {
-        return ResolvedPipeName {
-            name: name.to_string(),
-            warning: None,
-        };
+        if !allow_override {
+            warnings.push(
+                "release build 忽略 pipe 名稱 override（HT_IME_PIPE／EnginePipe），改用 SID 推導"
+                    .to_string(),
+            );
+        } else if valid_pipe_override(name) {
+            return ResolvedPipeName {
+                name: name.to_string(),
+                warning: None,
+            };
+        } else {
+            warnings.push(format!(
+                "pipe 名稱 override 格式不合法（{name:?}），改用 SID 推導"
+            ));
+        }
     }
 
-    if let Some(name) = sid.and_then(name_from_sid) {
-        return ResolvedPipeName {
-            name,
-            warning: None,
-        };
+    if let Some(sid) = sid {
+        if let Some(session_id) = session_id {
+            if let Some(name) = name_from_sid_session(sid, session_id) {
+                return ResolvedPipeName {
+                    name,
+                    warning: (!warnings.is_empty()).then(|| warnings.join("；")),
+                };
+            }
+        } else if let Some(name) = name_from_sid(sid) {
+            warnings.push(
+                "取不到目前 session，引擎 pipe 名稱不含 session；同一使用者的多個 session 會共用"
+                    .to_string(),
+            );
+            return ResolvedPipeName {
+                name,
+                warning: Some(warnings.join("；")),
+            };
+        }
     }
 
+    warnings.push(format!(
+        "取不到目前使用者的 SID，引擎 pipe 退回共用名稱 {BASE_PIPE_NAME}；\
+         同一台機器上多個使用者會連到同一個引擎"
+    ));
     ResolvedPipeName {
         name: BASE_PIPE_NAME.to_string(),
-        warning: Some(format!(
-            "取不到目前使用者的 SID，引擎 pipe 退回共用名稱 {BASE_PIPE_NAME}；\
-             同一台機器上多個使用者會連到同一個引擎"
-        )),
+        warning: Some(warnings.join("；")),
     }
+}
+
+/// 不帶 session 的相容入口（非 Windows／測試）：override 視為允許。
+pub fn choose_pipe_name(override_name: Option<&str>, sid: Option<&str>) -> ResolvedPipeName {
+    choose_pipe_name_session(override_name, sid, None, true)
 }
 
 /// 解析目前使用者的引擎 pipe 名稱。
@@ -189,10 +266,16 @@ pub fn resolve_pipe_name_from(inputs: &PipeNameInputs) -> ResolvedPipeName {
         },
     };
 
-    let mut resolved = choose_pipe_name(override_name.as_deref(), inputs.sid.as_deref());
+    let mut resolved = choose_pipe_name_session(
+        override_name.as_deref(),
+        inputs.sid.as_deref(),
+        inputs.session_id,
+        inputs.allow_override,
+    );
 
     // 非 Windows 的正式路徑沒有 SID，也不使用 named pipe；不要為此產生警告。
-    if !inputs.warn_missing_sid && inputs.sid.is_none() {
+    // 但 override 被忽略／格式錯誤的警告在任何平台都要留。
+    if !inputs.warn_missing_sid && inputs.sid.is_none() && override_name.is_none() {
         resolved.warning = None;
     }
 
@@ -242,7 +325,7 @@ pub fn current_user_sid() -> Option<String> {
 
 /// 從 token 取出使用者 SID 並轉成字串。
 #[cfg(windows)]
-fn token_sid_string(token: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+pub(crate) fn token_sid_string(token: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
     use std::ffi::c_void;
 
     use windows_sys::Win32::Foundation::LocalFree;
@@ -389,12 +472,19 @@ mod tests {
     }
 
     #[test]
-    fn name_from_sid_uses_last_segment() {
+    fn name_from_sid_uses_full_sid() {
         assert_eq!(
             name_from_sid("S-1-5-21-1111-2222-3333-1001").as_deref(),
-            Some("hachitype-1001")
+            Some("hachitype-S-1-5-21-1111-2222-3333-1001")
         );
-        assert_eq!(name_from_sid("S-1-5-18").as_deref(), Some("hachitype-18"));
+        assert_eq!(
+            name_from_sid("S-1-5-18").as_deref(),
+            Some("hachitype-S-1-5-18")
+        );
+        assert_eq!(
+            name_from_sid_session("S-1-5-21-1111-2222-3333-1001", 2).as_deref(),
+            Some("hachitype-S-1-5-21-1111-2222-3333-1001-s2")
+        );
     }
 
     #[test]
@@ -412,7 +502,10 @@ mod tests {
             choose_pipe_name(None, Some(sid)),
             choose_pipe_name(None, Some(sid))
         );
-        assert_eq!(choose_pipe_name(None, Some(sid)).name, "hachitype-1001");
+        assert_eq!(
+            choose_pipe_name(None, Some(sid)).name,
+            "hachitype-S-1-5-21-1111-2222-3333-1001"
+        );
     }
 
     #[test]
@@ -420,8 +513,8 @@ mod tests {
         let first = choose_pipe_name(None, Some("S-1-5-21-1-2-3-1001"));
         let second = choose_pipe_name(None, Some("S-1-5-21-1-2-3-1002"));
         assert_ne!(first.name, second.name);
-        assert_eq!(first.name, "hachitype-1001");
-        assert_eq!(second.name, "hachitype-1002");
+        assert_eq!(first.name, "hachitype-S-1-5-21-1-2-3-1001");
+        assert_eq!(second.name, "hachitype-S-1-5-21-1-2-3-1002");
     }
 
     #[test]
@@ -434,7 +527,7 @@ mod tests {
     #[test]
     fn blank_override_is_ignored() {
         let resolved = choose_pipe_name(Some("   "), Some("S-1-5-21-1-2-3-1001"));
-        assert_eq!(resolved.name, "hachitype-1001");
+        assert_eq!(resolved.name, "hachitype-S-1-5-21-1-2-3-1001");
     }
 
     /// TIP 與引擎都呼叫 `resolve_pipe_name()`，autostart 不得帶 `--socket` 覆寫。
@@ -445,7 +538,7 @@ mod tests {
         let tip = choose_pipe_name(None, sid);
         let engine = choose_pipe_name(None, sid);
         assert_eq!(tip, engine);
-        assert_eq!(engine.name, "hachitype-1001");
+        assert_eq!(engine.name, "hachitype-S-1-5-21-1-2-3-1001");
 
         let overridden = choose_pipe_name(Some(BASE_PIPE_NAME), sid);
         assert_eq!(overridden.name, BASE_PIPE_NAME);
@@ -468,6 +561,32 @@ mod tests {
         let resolved = choose_pipe_name(None, Some("not-a-sid"));
         assert_eq!(resolved.name, "hachitype");
         assert!(resolved.warning.is_some());
+    }
+
+    #[test]
+    fn same_sid_different_sessions_get_different_names() {
+        let sid = Some("S-1-5-21-1-2-3-1001");
+        let first = choose_pipe_name_session(None, sid, Some(1), false);
+        let second = choose_pipe_name_session(None, sid, Some(2), false);
+        assert_eq!(first.name, "hachitype-S-1-5-21-1-2-3-1001-s1");
+        assert_eq!(second.name, "hachitype-S-1-5-21-1-2-3-1001-s2");
+        assert!(first.warning.is_none() && second.warning.is_none());
+    }
+
+    #[test]
+    fn release_ignores_override_and_invalid_override_is_rejected() {
+        let sid = Some("S-1-5-21-1-2-3-1001");
+        let release = choose_pipe_name_session(Some("custom-pipe"), sid, Some(1), false);
+        assert_eq!(release.name, "hachitype-S-1-5-21-1-2-3-1001-s1");
+        assert!(release.warning.is_some_and(|w| w.contains("release")));
+
+        for bad in [r"\\.\pipe\evil", "../evil", "-evil", "a/b", "a b", ""] {
+            assert!(!valid_pipe_override(bad), "{bad:?}");
+        }
+        assert!(valid_pipe_override("custom-pipe_1.2"));
+        let invalid = choose_pipe_name_session(Some(r"\\.\pipe\evil"), sid, Some(1), true);
+        assert_eq!(invalid.name, "hachitype-S-1-5-21-1-2-3-1001-s1");
+        assert!(invalid.warning.is_some());
     }
 
     /// 非 Windows 平台沒有 SID，解析結果不該帶警告。

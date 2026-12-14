@@ -1,10 +1,10 @@
 # case: shift-punct
 # note: 標點：Shift+, 打全形逗號
 # step 01 syllables ㄨㄛˇ
-{"revision":3,"handled":true,"preedit":[{"text":"我","style":"normal"}],"cursor":{"rune":1,"utf16":1},"mode":"zhuyin"}
+{"cursor":{"rune":1,"utf16":1},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"我"}],"revision":0}
 # step 02 key <
-{"revision":4,"handled":true,"preedit":[{"text":"我","style":"normal"},{"text":"，","style":"normal"}],"cursor":{"rune":2,"utf16":2},"mode":"zhuyin"}
+{"cursor":{"rune":2,"utf16":2},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"我<"}],"revision":0}
 # step 03 syllables ㄒㄧㄤˇ
-{"revision":8,"handled":true,"preedit":[{"text":"我","style":"normal"},{"text":"，","style":"normal"},{"text":"想","style":"normal"}],"cursor":{"rune":3,"utf16":3},"mode":"zhuyin"}
+{"cursor":{"rune":3,"utf16":3},"handled":true,"mode":"zhuyin","preedit":[{"style":"normal","text":"我<想"}],"revision":0}
 # step 04 key Enter
-{"revision":9,"handled":true,"commit":"我<想","cursor":{"rune":0,"utf16":0},"mode":"zhuyin"}
+{"commit":"我<想","cursor":{"rune":0,"utf16":0},"handled":true,"mode":"zhuyin","preedit":[],"revision":0}

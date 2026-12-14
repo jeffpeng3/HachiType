@@ -467,6 +467,9 @@ fn test_newer_schema_is_read_only() {
 /// 但 top-level 有已退休的 `toneless`，風格快照的 `values` 也有 `toneless`
 /// （`653538e` 前它是 `PROFILE_KEY`）。兩者都只能被忽略，不得把設定鎖成
 /// 唯讀；存檔要成功且不再寫回 `toneless`。
+///
+/// 快照的 id／名稱／`punctuation` 用現行內建值（舊品牌字串不留在程式與測試，
+/// 這條測的是退休的 `toneless`，不是風格代號）。
 #[test]
 fn test_schema3_windows_fixture_with_retired_toneless_is_writable() {
     let fixture = r#"{
@@ -495,12 +498,12 @@ fn test_schema3_windows_fixture_with_retired_toneless_is_writable() {
   "primary_language": "zh",
   "keybinds": { "symbol_menu": "ctrl+alt+;", "emoji_palette": "ctrl+alt+'" },
   "input_profile": { "active": "custom-f05548d1ebe5f0b1e66a0b27", "items": [
-    { "id": "0c", "name": "靈犀注音", "builtin": true, "source": "0c", "version": 1,
+    { "id": "hachitype", "name": "HachiType", "builtin": true, "source": "hachitype", "version": 1,
       "values": { "ctrl-punctuation": "on", "emoji-shortcut": "equals", "esc-clear": "on", "selection-keys": "1234567890", "toggle-key": "both", "toneless": "off" },
-      "rules": { "shift_letter": "inline", "punctuation": "0c", "version": 1, "shift_space": "disabled" } },
-    { "id": "custom-f05548d1ebe5f0b1e66a0b27", "name": "靈犀注音（自訂）", "builtin": false, "source": "0c", "version": 1,
+      "rules": { "shift_letter": "inline", "punctuation": "hachitype", "version": 1, "shift_space": "disabled" } },
+    { "id": "custom-f05548d1ebe5f0b1e66a0b27", "name": "HachiType（自訂）", "builtin": false, "source": "hachitype", "version": 1,
       "values": { "ctrl-punctuation": "on", "emoji-shortcut": "equals", "esc-clear": "on", "selection-keys": "1234567890", "toggle-key": "both", "toneless": "off" },
-      "rules": { "shift_letter": "inline", "punctuation": "0c", "version": 1, "shift_space": "disabled" } }
+      "rules": { "shift_letter": "inline", "punctuation": "hachitype", "version": 1, "shift_space": "disabled" } }
   ] }
 }"#;
     let dir = tmpdir("schema3-fixture");
@@ -1071,8 +1074,8 @@ fn test_linux_settings_path_is_data_root() {
     let dir = tmpdir("linux-root");
     let share = dir.join(".local/share");
 
-    // reset：設定檔一律在資料根目錄；舊的 zuin／0c 目錄不再特別處理，也不遷移。
-    for name in ["hachitype", "0c", "zuin"] {
+    // reset：設定檔一律在資料根目錄；舊的 zuin 目錄不再特別處理，也不遷移。
+    for name in ["hachitype", "zuin"] {
         let root = share.join(name);
         assert_eq!(
             crate::settings_path(&root),
@@ -1087,7 +1090,7 @@ fn test_linux_settings_path_is_data_root() {
     }
 
     let root = share.join("hachitype");
-    let old = share.join("0c/settings.json");
+    let old = share.join("zuin/settings.json");
     let body = r#"{"selection":"statistical","punctuation":true}"#;
     write_settings(&old, body);
     let report = read(&root.join("settings.json"), "linux");

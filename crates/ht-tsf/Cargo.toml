@@ -18,7 +18,6 @@ crate-type = ["rlib"]
 panic-test = []
 
 [dependencies]
-serde = { workspace = true }
 serde_json = { workspace = true }
 ht-proto = { path = "../ht-proto" }
 # 全域快捷鍵直接讀 settings.json 的 [keybinds]，與引擎共用同一份 chord 解析。

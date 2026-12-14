@@ -142,6 +142,9 @@ pub struct Client {
     last_spawn: Option<Instant>,
     /// 連不上時可以啟動安裝的引擎；只有日常的管道（`Client::new`）可以，測試用管道不啟動。
     may_start: bool,
+    /// SEC-1：連上後驗 server pid／image／SID／session。正式管道
+    /// （`Client::new`）必驗；`with_pipe` 是測試假引擎，不驗。
+    verify_server: bool,
     /// spawn 用的執行檔與 argv；`None` 代表只連已在執行的引擎。
     engine: Option<EngineCommand>,
     /// 已送出、還沒讀到回應的請求（按鍵與 idle 都算）：版本 6 起逾時保留
@@ -182,7 +185,9 @@ impl Client {
     // 引擎管道名取自行程環境，Default 沒有額外語意，且 COM／服務端一律走 `new()`。
     #[allow(clippy::new_without_default)]
     pub fn new() -> Client {
-        Client::with_pipe(&crate::pipe::server_pipe()).with_may_start(true)
+        let mut client = Client::with_pipe(&crate::pipe::server_pipe()).with_may_start(true);
+        client.verify_server = true;
+        client
     }
 
     /// 只用指定管道（測試用），不啟動引擎。
@@ -193,6 +198,7 @@ impl Client {
             state: ConnState::default(),
             last_spawn: None,
             may_start: false,
+            verify_server: false,
             engine: None,
             pending_idle: PendingIdle::default(),
         }
@@ -327,6 +333,29 @@ impl Client {
                 None,
             ) {
                 Ok(h) => {
+                    // SEC-1：pipe 名稱可能被同使用者其他行程搶先建立。
+                    // 送任何按鍵前先核對 server 是自家引擎（pid／image／
+                    // SID／session），不符就關線拒絕，不送資料。
+                    if self.verify_server {
+                        let server = ht_transport::pipe_server_identity(h.0 as isize);
+                        let verified = server.as_ref().is_some_and(|server| {
+                            ht_transport::verify_server(
+                                server,
+                                &ht_transport::current_identity(),
+                                &["ht-engine.exe"],
+                            )
+                            .is_ok()
+                        });
+                        if !verified {
+                            zlog_always!(
+                                "connect_to: 拒絕未驗證的 pipe server pipe={name} pid={:?} image={:?}",
+                                server.as_ref().and_then(|server| server.pid),
+                                server.as_ref().and_then(|server| server.image_name())
+                            );
+                            let _ = CloseHandle(h);
+                            return Err(ERROR_FILE_NOT_FOUND.0);
+                        }
+                    }
                     zlog!("connect_to: 成功 pipe={name}");
                     self.handle = Some(h);
                     self.state.bump_generation();
@@ -349,11 +378,22 @@ impl Client {
     /// 的 console，Windows 仍會配置新 console 因而彈出終端機；前者保留 console handle
     /// 但不建立視窗。兩者互斥，只能選一個。
     fn spawn_engine(command: &EngineCommand) -> Option<u32> {
-        let child = Command::new(&command.exe)
-            .args(&command.args)
-            .creation_flags((CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP).0)
-            .spawn()
-            .ok()?;
+        // DOC-7：清掉宿主環境中會改道引擎行為的變數，cwd 固定在引擎
+        // 目錄。宿主（可能是任何 App）繼承來的 HT_IME_PIPE 等 override
+        // 不能影響引擎的 pipe 名稱；PATH 等系統變數保留。
+        let mut cmd = Command::new(&command.exe);
+        cmd.args(&command.args)
+            .env_remove(ht_transport::PIPE_ENV)
+            .env_remove("HT_ENGINE_ADMIN_TOKEN")
+            .creation_flags((CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP).0);
+        if let Some(dir) = command
+            .exe
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+        {
+            cmd.current_dir(dir);
+        }
+        let child = cmd.spawn().ok()?;
         // 不 wait、不用 job object 的 KILL_ON_JOB_CLOSE；drop child 只關我們這端的 handle。
         Some(child.id())
     }
@@ -382,6 +422,12 @@ impl Client {
 
     /// 確保已連上；必要時啟動引擎。失敗回傳 false。
     pub fn connect(&mut self) -> bool {
+        self.connect_until(Instant::now() + Duration::from_millis(KEY_TIMEOUT_MS as u64))
+    }
+
+    /// 同 [`Self::connect`]，但整體受 `deadline` 約束（DOC-7 單鍵總
+    /// deadline：connect 等待與後續 I/O 共用同一個期限，不各自重置）。
+    fn connect_until(&mut self, deadline: Instant) -> bool {
         if self.handle.is_some() {
             return true;
         }
@@ -408,8 +454,15 @@ impl Client {
                 Err(code) if code == ERROR_PIPE_BUSY.0 => {
                     unsafe {
                         // 等管道空出來也用按鍵預算：這個 connect 可能在 OnKeyDown 的堆疊上。
-                        let _ =
-                            WaitNamedPipeW(PCWSTR::from_raw(self.pipe.as_ptr()), KEY_TIMEOUT_MS);
+                        let wait_ms = deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .min(KEY_TIMEOUT_MS as u128)
+                            as u32;
+                        if wait_ms == 0 {
+                            return false;
+                        }
+                        let _ = WaitNamedPipeW(PCWSTR::from_raw(self.pipe.as_ptr()), wait_ms);
                     }
                     if self.connect_once().is_ok() {
                         return true;
@@ -461,13 +514,14 @@ impl Client {
     /// 舊回應先依 id 讀掉；還沒到的直接排在自己的回應前面，之後讀按鍵答案時跳過。
     pub fn send_idle(&mut self, envelope: &Value) -> bool {
         self.state.set_request_not_sent(false);
-        if !self.connect() {
+        let budget = request_budget_ms(envelope);
+        let deadline = Instant::now() + Duration::from_millis(budget as u64);
+        if !self.connect_until(deadline) {
             return false;
         }
         let Some(h) = self.handle else {
             return false;
         };
-        let budget = request_budget_ms(envelope);
         let mut payload = ipc_budget::strip_hints(envelope).into_owned();
         self.assign_request_id(&mut payload);
         let Some(bytes) = frame(&payload) else {
@@ -476,7 +530,6 @@ impl Client {
         };
         let op = envelope["op"].as_str().unwrap_or("?");
         let started = Instant::now();
-        let deadline = started + Duration::from_millis(budget as u64);
         let peer_alive = || !peer_closed(h);
         let mut io = PipeIo(h);
         // 先前請求的遲到回應若已經到了，先依 id 讀掉；還沒到的不等待，
@@ -538,7 +591,11 @@ impl Client {
 
     fn call_with(&mut self, envelope: &Value) -> Option<Value> {
         self.state.set_request_not_sent(false);
-        if !self.connect() {
+        // DOC-7：單鍵總 deadline 從呼叫開始算，connect 與 I/O 共用。
+        let budget = request_budget_ms(envelope);
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(budget as u64);
+        if !self.connect_until(deadline) {
             // 對端已經關掉連線（引擎退出／重啟）時，連不上的這一次就要記下重啟期限；
             // 和 alive() 與 give_up() 的判斷一致，讓 Preflight 立刻知道要等。
             if !self.alive() {
@@ -546,9 +603,7 @@ impl Client {
             }
             return None;
         }
-        // 按鍵／互動請求最多等 150 ms，收尾用 1 秒，idle 用 2 秒，未帶按鍵
-        // 標記的啟動／診斷才有 10 秒；內部標記只在本行程使用，送訊框前拿掉。
-        let budget = request_budget_ms(envelope);
+        // 預算分類見 ipc_budget；內部標記只在本行程使用，送訊框前拿掉。
         // 版本 6：每個請求配一個單調遞增的 id 並記進 pending；引擎原樣回帶，
         // 遲到的回應依 id 丟棄。
         let mut payload = ipc_budget::strip_hints(envelope).into_owned();
@@ -562,8 +617,6 @@ impl Client {
         };
         let h = self.handle?;
         let op = envelope["op"].as_str().unwrap_or("?").to_string();
-        let started = Instant::now();
-        let deadline = started + Duration::from_millis(budget as u64);
         let peer_alive = || !peer_closed(h);
         let mut io = PipeIo(h);
         // 上一個請求的遲到回應若已經到了，先依 id 讀掉；還沒到的話不等待，
@@ -659,8 +712,17 @@ fn overlapped(
                         Err(_) => Io::Error,
                     }
                 } else {
-                    // 取消後再收一次結果：若在逾時與取消之間剛好完成，已完成的部分不能丟。
+                    // ST-17 overlapped 取消：CancelIoEx 後先有界等待完成事件
+                    // （1 秒），逾時記 log 診斷。之後仍必須以 wait=true 收尾：
+                    // OVERLAPPED 與 caller buffer 都在 stack 上，I/O 可能還在
+                    // 存取它們，提早返回是 UAF；取消後的完成保證由 OS 提供，
+                    // 這裡的無界等待只剩 OS 不完成取消的病態情況。
                     let _ = CancelIoEx(h, Some(&ov));
+                    if WaitForSingleObject(event, 1_000) != WAIT_OBJECT_0 {
+                        zlog_always!(
+                            "ipc：CancelIoEx 後 1 秒 I/O 仍未完成，繼續等待收尾（避免 UAF）"
+                        );
+                    }
                     match GetOverlappedResult(h, &ov, &mut done, true) {
                         Ok(()) => Io::Done(done),
                         Err(_) => Io::Timeout,

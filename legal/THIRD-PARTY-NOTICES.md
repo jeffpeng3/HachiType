@@ -310,7 +310,7 @@ BopoMola 為 `b310201`）。
 | Mozkey（L-29） | 行為／想法 | rollback window 5 秒、跳過 3 次後降權 40、feedback 最短自動套用 7 字元、神經輸出的 6 條驗證（空輸出、無變化、`reading_len * 3 + 8` 長度、echo 重疊 4 字元、絵文字序列、截斷）、180 ms／60 ms 預算 | BSD-3-Clause | `crates/ht-core/src/personal/`、`session/neural.rs`、`crates/ht-cli/src/bin/jinen-gate.rs` |
 | vChewing／唯音（前身威注音）（L-30） | 行為／想法 | 符號選單的分頁概念；組字中加詞至少兩個字（與小麥注音相同的規則） | MulanPSL-2.0；核心引擎 LGPL-3.0 | `crates/ht-core/src/symbols.rs`、`session/misc.rs` |
 | RIME `rime-prelude`（L-31） | 行為／資料順序（待確認） | `symbols.yaml` 的分類與順序；注音分頁 42 個中 37 個出自 `/zy`、5 個聲調出自 `/sd`；編號分頁 62 個分散在 `/szq`、`/szh`、`/hzh`、`/lmd`、`/lm` 五類，不是照抄單一分類（數法見第 19 節） | LGPL-3.0 | `crates/ht-core/src/symbols.rs` |
-| CPython 3.12 `big5` codec（L-32） | 資料 | `big5.bin` 13,710 筆映射；其中 7 個碼位（`0xA15A`、`0xA1C3`、`0xA1C5`、`0xA1FE`、`0xA240`、`0xA2CC`、`0xA2CE`）沿用 CP950 | PSF-2.0（全文未附，待確認） | `crates/ht-core/data/big5/big5.bin`、`crates/ht-core/src/big5.rs`、`scripts/gen-big5-table.py` |
+| CPython 3.12 `big5` codec（L-32） | 資料 | `big5.bin` 13,710 筆映射；其中 7 個碼位（`0xA15A`、`0xA1C3`、`0xA1C5`、`0xA1FE`、`0xA240`、`0xA2CC`、`0xA2CE`）沿用 CP950 | PSF-2.0（全文已附 `licenses/PSF-2.0.txt`，待法務確認是否足夠） | `crates/ht-core/data/big5/big5.bin`、`crates/ht-core/src/big5.rs`、`scripts/gen-big5-table.py` |
 | Inno Setup 繁中翻譯檔（L-33） | 建置資源 | `ChineseTraditional.isl` 的介面字串（GoneTone，6.5.0+） | Inno Setup license（待確認） | `installer/languages/ChineseTraditional.isl` |
 | Microsoft 注音 | 行為 | 反引號前導、`` `u ``／`` `b `` 碼位查詢、`Ctrl+` 標點；只做行為相容，未取用程式碼或資料 | 無開源授權（行為不受著作權保護的部分） | `crates/ht-core/src/engine/prefix.rs`、`session/input_style.rs` |
 | Rust crates | 程式碼（依賴） | `Cargo.lock` 的 600 多個散布 crate | 逐 crate 見 `RUST-THIRD-PARTY-NOTICES.md` | `Cargo.lock` |
@@ -338,9 +338,10 @@ BopoMola 為 `b310201`）。
 
 1. **CPython `big5` codec（L-32，已申報但仍待確認）**：<https://github.com/python/cpython/tree/3.12/Modules/cjkcodecs>。
    `crates/ht-core/data/big5/big5.bin` 是從 CPython 3.12 `big5` codec 產生的查表，`include_bytes!` 編進 `ht-core`，屬散布
-   內容。PSF-2.0 的全文目前沒有放進 `licenses/`；是否需要在安裝包附全文、或改用
-   Unicode 官方 `BIG5.TXT` 重做，待法務與資料來源確認。7 個 CP950 特例另外涉及微軟的
-   對照資料，來源與授權待確認。
+   內容。PSF-2.0 全文已放進 `licenses/PSF-2.0.txt`（取自本機 CPython 3.12
+   `LICENSE.txt`）並隨安裝包散布；這樣是否滿足條件、或需改用
+   Unicode 官方 `BIG5.TXT` 重做，待法務與資料來源確認（見 legal/README
+   待確認表）。7 個 CP950 特例另外涉及微軟的對照資料，來源與授權待確認。
 2. **RIME `symbols.yaml`（L-31）**：`crates/ht-core/src/symbols.rs` 的
    `name: "注音"` 分頁共 42 個符號，其中 37 個（ㄅ～ㄦ）與上游 `punctuator/symbols`
    段的 `/zy` 清單相同，另 5 個聲調符號（ˉˊˇˋ˙）與 `/sd` 相同；整段 42 個只有在把

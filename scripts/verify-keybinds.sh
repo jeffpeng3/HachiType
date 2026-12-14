@@ -13,7 +13,7 @@ cd "$root"
 engine=${HT_ENGINE:-$root/target/debug/ht-engine}
 if [[ ! -x $engine ]]; then
     echo "建置 ht-engine..."
-    cargo build -p ht-engine
+    cargo build --locked -p ht-engine
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ht-keybinds.XXXXXX")

@@ -1,6 +1,6 @@
 //! 測試資料定位工具。
 //!
-//! golden 題庫（注音 45 例與 mixed）已進版控，放在 repo 的 `testdata/golden/`；
+//! golden 題庫（注音 43 例與 mixed）已進版控，放在 repo 的 `testdata/golden/`；
 //! [`golden_path`] 優先讀這一份。其餘題庫與詞典放在 repo 之外（repo 的兄弟目錄
 //! `hachitype-data`，由 git 共同目錄推出，見 [`repo_data_root`]），可以用
 //! `HT_TESTDATA` 覆寫。資料不存在時測試預設跳過而不是失敗，因此提供 [`path`]、

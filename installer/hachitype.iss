@@ -71,6 +71,14 @@ SetupLogging=yes
 
 ; TSF 註冊寫 HKLM、安裝到 Program Files、排程開機刪除，三件都需要管理員。
 PrivilegesRequired=admin
+; 最低 Windows 10（TSF／GPUI 需求）；更舊系統直接拒絕，不裝半套。
+MinVersion=10.0.10240
+#ifdef SignUninstaller
+; uninstaller 簽章：build.ps1 用 /DSignUninstaller 與 /Shtsign=<signtool 指令>
+; 傳入（只帶 thumbprint，不帶 PFX／密碼）。未簽章建置不定義此旗標。
+SignedUninstaller=yes
+SignTool=htsign
+#endif
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 
@@ -98,6 +106,8 @@ en.OpenSettings=Open HachiType settings
 zh.ErrLocked=無法更新 HachiType：舊的程式檔正在使用中，而且無法讓路。請重新開機後再安裝一次。
 en.ErrLocked=Cannot update HachiType: an old program file is in use and could not be moved aside. Please restart Windows and run the installer again.
 zh.ErrEngineRunning=無法停止正在執行的 HachiType 引擎，檔案可能還是舊版。請關閉所有使用 HachiType 的程式，或重新開機後再安裝一次。
+zh.ErrDowngrade=已安裝的 HachiType 版本比這個安裝程式新，拒絕降級。如需降級請先反安裝，或以 /AllowDowngrade=1 執行。
+en.ErrDowngrade=A newer HachiType is already installed; downgrade refused. Uninstall first, or run with /AllowDowngrade=1.
 en.ErrEngineRunning=Cannot stop the running HachiType engine, so the new files may not take effect. Close all programs using HachiType, or restart Windows and run the installer again.
 
 [Tasks]
@@ -105,6 +115,15 @@ Name: "enableime"; Description: "{cm:EnableIme}"
 ; 安裝後診斷預設不跑：它只是疑難排解紀錄，不影響能否打字。使用者要的話
 ; 自己勾；靜默安裝（/VERYSILENT）也維持不跑。
 Name: "smoke"; Description: "{cm:RunSmoke}"; Flags: unchecked
+
+[Dirs]
+; ProgramData 資料目錄 ACL：管理員／SYSTEM 可寫，一般使用者唯讀＋執行。
+; 資料檔以整份讀入記憶體方式載入（不用 mmap），但唯讀 ACL 仍是防線：
+; 同機其他使用者不能替換詞典／模型繞過 manifest hash 驗證的信任根。
+; 子目錄繼承此 ACL；{app} 同理收緊。
+Name: "{commonappdata}\hachitype"; Permissions: admins-full system-full users-readexec
+Name: "{commonappdata}\hachitype\data"; Permissions: admins-full system-full users-readexec
+Name: "{app}"; Permissions: admins-full system-full users-readexec
 
 [Files]
 ; 升級／反安裝前用來優雅停止舊引擎。這份不進 {app}，只由 [Code] 的
@@ -146,6 +165,7 @@ Source: "{#PayloadDir}\legal\licenses\ESDB-SCOWL-LICENSE.txt"; DestDir: "{app}\l
 Source: "{#PayloadDir}\legal\licenses\IPADIC-COPYING.txt"; DestDir: "{app}\legal\licenses"; Flags: ignoreversion
 Source: "{#PayloadDir}\legal\licenses\MIT.txt"; DestDir: "{app}\legal\licenses"; Flags: ignoreversion
 Source: "{#PayloadDir}\legal\licenses\MIT-Funmula.txt"; DestDir: "{app}\legal\licenses"; Flags: ignoreversion
+Source: "{#PayloadDir}\legal\licenses\PSF-2.0.txt"; DestDir: "{app}\legal\licenses"; Flags: ignoreversion
 Source: "{#PayloadDir}\legal\licenses\Mozc-LICENSE.txt"; DestDir: "{app}\legal\licenses"; Flags: ignoreversion
 Source: "{#PayloadDir}\legal\licenses\Mozc-README.txt"; DestDir: "{app}\legal\licenses"; Flags: ignoreversion
 Source: "{#PayloadDir}\legal\licenses\name-suggestion-index-BSD-3-Clause.txt"; DestDir: "{app}\legal\licenses"; Flags: ignoreversion
@@ -161,8 +181,10 @@ Source: "{#PayloadDir}\legal\licenses\ZH-DATA-NOTICE.txt"; DestDir: "{app}\legal
 ; 由 installer/gen_files.py 從 data/manifest.json 產生，勿手改。
 Source: "{#PayloadDir}\data\manifest.json"; DestDir: "{commonappdata}\hachitype\data"; Flags: ignoreversion
 Source: "{#PayloadDir}\data\packs\ja-lexicon-mozc-v2.pack"; DestDir: "{commonappdata}\hachitype\data\packs"; Flags: ignoreversion
+Source: "{#PayloadDir}\data\packs\ja-lexicon-mozc-v2.manifest.json"; DestDir: "{commonappdata}\hachitype\data\packs"; Flags: ignoreversion
 Source: "{#PayloadDir}\data\build-zh\lexicon.bin"; DestDir: "{commonappdata}\hachitype\data\build-zh"; Flags: ignoreversion
 Source: "{#PayloadDir}\data\build-zh-bigram\lm.bin"; DestDir: "{commonappdata}\hachitype\data\build-zh-bigram"; Flags: ignoreversion
+Source: "{#PayloadDir}\data\build-zh-bigram\manifest.json"; DestDir: "{commonappdata}\hachitype\data\build-zh-bigram"; Flags: ignoreversion
 Source: "{#PayloadDir}\data\build-zh\manifest.json"; DestDir: "{commonappdata}\hachitype\data\build-zh"; Flags: ignoreversion
 Source: "{#PayloadDir}\data\english\words.bin"; DestDir: "{commonappdata}\hachitype\data\english"; Flags: ignoreversion
 Source: "{#PayloadDir}\data\english\manifest.json"; DestDir: "{commonappdata}\hachitype\data\english"; Flags: ignoreversion
@@ -260,6 +282,7 @@ Filename: "{app}\ht-tip-register.exe"; Parameters: "machine-unregister"; Flags: 
 
 [UninstallDelete]
 Type: files; Name: "{app}\*.old-*"
+Type: files; Name: "{app}\*.rollback-*"
 ; 安裝後診斷的 log 與 last.txt；反安裝不需要這支腳本留下的紀錄。
 Type: filesandordirs; Name: "{localappdata}\hachitype\doctor"
 
@@ -269,6 +292,9 @@ const
 
 var
   GScheduledDelete: Boolean;
+  GParkedFiles: TArrayOfString;
+  GParkedOriginals: TArrayOfString;
+  GInstallSucceeded: Boolean;
 
 // 第二個參數宣告成 Cardinal 才傳得了 NULL；傳 0 才是「刪除」，空字串不是 NULL。
 function MoveFileExDelete(lpExistingFileName: String; lpNewFileName: Cardinal;
@@ -307,45 +333,100 @@ begin
   end;
 end;
 
-procedure SweepLeftovers(const Dir: String);
+function ProgramFileCount: Integer;
 begin
-  SweepOneLeftover(Dir, 'ht-tsf.dll');
-  SweepOneLeftover(Dir, 'ht-tsf-x86.dll');
-  SweepOneLeftover(Dir, 'ht-engine.exe');
-  SweepOneLeftover(Dir, 'ht-engine-launcher.exe');
+  Result := 9;
 end;
 
-// 先刪、刪不掉改名 .old-<yyyymmddhhnnss>、再失敗才回錯誤訊息。
+function ProgramFileName(const Index: Integer): String;
+begin
+  case Index of
+    0: Result := 'ht-tsf.dll';
+    1: Result := 'ht-tsf-x86.dll';
+    2: Result := 'ht-engine.exe';
+    3: Result := 'ht-engine-launcher.exe';
+    4: Result := 'ht-cli.exe';
+    5: Result := 'ht-settings-ui.exe';
+    6: Result := 'ht-tsf-smoke.exe';
+    7: Result := 'ht-tip-register.exe';
+  else
+    Result := 'post-install-doctor.ps1';
+  end;
+end;
+
+procedure SweepLeftovers(const Dir: String);
+var
+  I: Integer;
+begin
+  for I := 0 to ProgramFileCount - 1 do begin
+    SweepOneLeftover(Dir, ProgramFileName(I));
+    // 上次安裝中斷留下的 rollback 檔：新一輪安裝前清掉（引擎已停）。
+    SweepOneLeftover(Dir, ProgramFileName(I) + '.rollback');
+  end;
+end;
+
+// 全部程式檔先 park 成 .rollback-<時間戳>（不直接刪除）：安裝成功才刪
+// park 檔，失敗（PrepareToInstall 後段、檔案複製、[Run]）由
+// RestoreParkedFiles 把舊版原樣還原，避免半套狀態。
 function ParkFile(const Path: String): String;
 var
   Stamp: String;
+  N: Integer;
 begin
   Result := '';
   if not FileExists(Path) then
     Exit;
-  if DeleteFile(Path) then begin
-    Log('舊檔沒被占用，直接刪除：' + Path);
-    Exit;
-  end;
-  Stamp := Path + '.old-' + GetDateTimeString('yyyymmddhhnnss', #0, #0);
-  if RenameFile(Path, Stamp) then
-    Log('舊檔被占用，已改名讓路：' + Stamp)
+  Stamp := Path + '.rollback-' + GetDateTimeString('yyyymmddhhnnss', #0, #0);
+  if RenameFile(Path, Stamp) then begin
+    N := GetArrayLength(GParkedFiles);
+    SetArrayLength(GParkedFiles, N + 1);
+    SetArrayLength(GParkedOriginals, N + 1);
+    GParkedFiles[N] := Stamp;
+    GParkedOriginals[N] := Path;
+    Log('舊檔已 park 供 rollback：' + Stamp);
+  end
   else
     Result := ExpandConstant('{cm:ErrLocked}') + #13#10 + Path;
 end;
 
-function ParkProtectedFiles(const Dir: String): String;
+procedure RestoreParkedFiles;
+var
+  I: Integer;
 begin
-  Result := ParkFile(Dir + '\ht-tsf.dll');
-  if Result <> '' then
-    Exit;
-  Result := ParkFile(Dir + '\ht-tsf-x86.dll');
-  if Result <> '' then
-    Exit;
-  Result := ParkFile(Dir + '\ht-engine.exe');
-  if Result <> '' then
-    Exit;
-  Result := ParkFile(Dir + '\ht-engine-launcher.exe');
+  for I := 0 to GetArrayLength(GParkedFiles) - 1 do begin
+    if FileExists(GParkedOriginals[I]) then
+      DeleteFile(GParkedOriginals[I]);
+    if RenameFile(GParkedFiles[I], GParkedOriginals[I]) then
+      Log('rollback 還原：' + GParkedOriginals[I])
+    else
+      Log('rollback 還原失敗（park 檔保留）：' + GParkedFiles[I]);
+  end;
+  SetArrayLength(GParkedFiles, 0);
+  SetArrayLength(GParkedOriginals, 0);
+end;
+
+procedure DeleteParkedFiles;
+var
+  I: Integer;
+begin
+  for I := 0 to GetArrayLength(GParkedFiles) - 1 do
+    DeleteOrScheduleDelete(GParkedFiles[I]);
+  SetArrayLength(GParkedFiles, 0);
+  SetArrayLength(GParkedOriginals, 0);
+end;
+
+function ParkProtectedFiles(const Dir: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to ProgramFileCount - 1 do begin
+    Result := ParkFile(Dir + '\' + ProgramFileName(I));
+    if Result <> '' then begin
+      RestoreParkedFiles;
+      Exit;
+    end;
+  end;
 end;
 
 // 用 tasklist 的輸出確認引擎行程。PowerShell 不可用時的備援。
@@ -573,6 +654,85 @@ end;
 // 反安裝時 DLL 同樣可能被載著刪不掉：清殘骸、把仍在的程式檔排開機刪除，
 // 最後收掉資料夾。檔案先登記、目錄後登記，PendingFileRenameOperations 會
 // 照順序執行。
+// 版本比較：只比數字段（x.y.z），pre-release 後綴忽略。
+function VersionPart(const S: String; const Index: Integer): Integer;
+var
+  I, Part, Start: Integer;
+  Num: String;
+begin
+  Result := 0;
+  Part := 0;
+  Start := 1;
+  for I := 1 to Length(S) + 1 do begin
+    if (I > Length(S)) or (S[I] = '.') or (S[I] = '-') then begin
+      if Part = Index then begin
+        Num := Copy(S, Start, I - Start);
+        Result := StrToIntDef(Num, 0);
+        Exit;
+      end;
+      Part := Part + 1;
+      Start := I + 1;
+      if (I <= Length(S)) and (S[I] = '-') then
+        Exit;
+    end;
+  end;
+end;
+
+function CompareVersions(const A, B: String): Integer;
+var
+  I, PA, PB: Integer;
+begin
+  Result := 0;
+  for I := 0 to 3 do begin
+    PA := VersionPart(A, I);
+    PB := VersionPart(B, I);
+    if PA <> PB then begin
+      if PA > PB then Result := 1 else Result := -1;
+      Exit;
+    end;
+  end;
+end;
+
+// 降級防護：已安裝版本較新就拒絕（/AllowDowngrade=1 明確放行）。
+function InitializeSetup: Boolean;
+var
+  Installed: String;
+begin
+  Result := True;
+  GInstallSucceeded := False;
+  if RegQueryStringValue(HKLM,
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{EF7AD1D4-1BA4-41AE-AD3A-768BEA4D64B4}_is1',
+      'DisplayVersion', Installed) then begin
+    if CompareVersions(Installed, '{#MyAppVersion}') > 0 then begin
+      if ExpandConstant('{param:AllowDowngrade|0}') = '1' then
+        Log('降級安裝（AllowDowngrade=1）：' + Installed + ' -> {#MyAppVersion}')
+      else begin
+        Log('拒絕降級：已安裝 ' + Installed + '，安裝程式 {#MyAppVersion}');
+        if not WizardSilent then
+          MsgBox(ExpandConstant('{cm:ErrDowngrade}'), mbError, MB_OK);
+        Result := False;
+      end;
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssDone then begin
+    GInstallSucceeded := True;
+    DeleteParkedFiles;
+  end;
+end;
+
+// 安裝沒走到 ssDone（失敗／取消）就還原 park 的舊程式檔。
+procedure DeinitializeSetup;
+begin
+  if (not GInstallSucceeded) and (GetArrayLength(GParkedFiles) > 0) then begin
+    Log('安裝未完成，rollback 還原舊程式檔');
+    RestoreParkedFiles;
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurStep: TUninstallStep);
 var
   Dir: String;

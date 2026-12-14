@@ -3,7 +3,7 @@
 Windows 優先的輸入法，核心全部以 Rust 實作，平台整合由獨立 wrapper 完成。
 
 M0–M4 完成：注音 golden 由 `ht-cli eval zh-golden` 驗收、模糊音 919 題、日文統計與
-Jinen 神經轉換、Mixed 6/6、注音選字模型與個人化都已接線。M5 的引擎端與 Windows
+Jinen 神經轉換、Mixed 6 個回歸案例、注音選字模型與個人化都已接線。M5 的引擎端與 Windows
 TSF 前端完成，x64 的 Inno Setup `setup.exe` 可安裝；M6 的設定程式與安裝器完成，
 更新器不做。逐項現況見
 [`docs/status.md`](docs/status.md)。
@@ -16,11 +16,11 @@ TSF 前端完成，x64 的 Inno Setup `setup.exe` 可安裝；M6 的設定程式
 | 能力 | 現況 |
 |---|---|
 | 注音（大千鍵盤） | 聲調選填、候選翻頁、Tab 補全、簡繁轉換、Ctrl＋標點、mixed ASCII 推斷；golden 由 `ht-cli eval zh-golden` 驗收，CI 有 gate |
-| 模糊音 | 固定全開（`z-zh`、`c-ch`、`s-sh`、`en-eng`）；919 題 top-1 16.4%，注音 319 題 44.5% |
-| 注音選字模型 | candle Q8_0，35.5 MB（35,515,136 bytes）、推論 p50 9.36 ms、逐對排序一致 99.51%；golden 由 `ht-cli eval zh-golden` 驗收，CI 有 gate |
-| 日文（羅馬字→かな→漢字） | Mozc pack v2 與 context ID 矩陣；預設 Jinen small 門檻混合，`auto` 92.2%、`quality` 93.6% |
+| 模糊音 | 固定全開（`z-zh`、`c-ch`、`s-sh`、`en-eng`）；題庫 `fuzzy-input` 全集（非 holdout，含調參看過的題目）919 題 top-1 16.4%，其中注音 319 題 44.5%；Linux release 量測 |
+| 注音選字模型 | candle Q8_0，35.5 MB（35,515,136 bytes）、推論 p50 9.36 ms（Linux release、開發機量測，非 CI 門檻）、逐對排序一致 99.51%（與 fp32 參考的排序一致率，非正確率）；golden 由 `ht-cli eval zh-golden` 驗收，CI 有 gate |
+| 日文（羅馬字→かな→漢字） | Mozc pack v2 與 context ID 矩陣；預設 Jinen small 門檻混合，題庫 `modern-500` 全集（非 holdout）`auto` 92.2%、`quality` 93.6%（GB10、release、8 threads、small Q5_K_M 量測，見 `docs/port/neural.md`） |
 | 日文神經轉換 | Jinen v2 small Q4_K_M；`auto` 只在成本差與候選數達門檻時呼叫；逐鍵前綴拼不出詞就保留かな，互動等待上限 60 ms，逾時回退統計結果 |
-| Mixed 路由 | 注音／日文／英文分段、英文直通與前綴補完；`eval mixed` 6/6 |
+| Mixed 路由 | 注音／日文／英文分段、英文直通與前綴補完；`eval mixed` 6 個回歸案例全過（案例數小，只證明這些情境不退步，不宣稱泛化正確率） |
 | 個人化 | rollback window、弱負向訊號、最短觸發長度；機制在 `ht-core`，資料可寫成 `personal.json` |
 | 引擎行程 | stdio、Unix domain socket、Windows named pipe；`--supervise` 提供單一實例與崩潰重啟 |
 | Windows TSF | x64 `setup.exe` 安裝「HachiType」：組字、候選窗、滑鼠點選、虛線底線、`Win+Space` |
@@ -34,18 +34,18 @@ TSF 前端完成，x64 的 Inno Setup `setup.exe` 可安裝；M6 的設定程式
 | Crate | 內容 |
 |---|---|
 | `ht-core` | 鍵序列、注音音節與鍵盤、候選詞格與解碼、注音解碼、日文輸入與解碼、Mixed 路由、session、神經 runtime、輸出 |
-| `ht-data` | 日文 `0CJADIC` pack v1／v2 與注音 `lexicon.bin`／`lm.bin` 的零拷貝讀取、manifest 驗證 |
+| `ht-data` | 日文 `HTJADIC` pack v1／v2 與注音 `lexicon.bin`／`lm.bin` 的讀取（mmap＋開檔持鎖，DATA-5）、manifest 驗證 |
 | `ht-infer` | 共用推論 primitive：錯誤型別、量化矩陣乘法、GGUF 載入與張量 helper |
 | `ht-ja` | 日文模型：Jinen、SentencePiece tokenizer 與模型 manifest |
 | `ht-modelgen` | 建置期轉檔：ONNX → fp32 safetensors → GGUF 量化；不進推論 runtime |
 | `ht-zh` | 中文注音選字模型（Q8_0）的 forward 與權重載入 |
-| `ht-proto` | 引擎與 wrapper 的 v3 訊框、請求／回應、版本握手、候選明細 |
-| `ht-platform` | 平台抽象：`InputHost`、`HostEvent`、`Clock`、`Scheduler` |
+| `ht-proto` | 引擎與 wrapper 的 v7 訊框、請求／回應、版本握手、候選明細 |
+| `ht-platform` | 出貨執行檔共用 panic hook |
 | `ht-engine` | 引擎行程，載入資料、模型與 `settings.json`，處理協定並把按鍵交給 `ht-core::Session`；`--supervise` 常駐 |
 | `ht-engine-launcher` | 登入自動啟動的無視窗啟動器，轉交命令列給 `ht-engine.exe` |
 | `ht-eval` | 題庫讀取、top-1／top-10／邊界／延遲指標、`Report` 與 gate |
 | `ht-testdata` | 測試資料定位（`HT_TESTDATA`、`require_data!`） |
-| `ht-cli` | `eval`、`convert`、`bench`、`bench-perf`、`tokenize ja`、`data` 是出貨 bin；`ja-eval`、`jinen-eval`、`jinen-gate`、`ja-cost`、`zh-calibrate`、`zh-lexmerge`、`candle-zh-check` 是 dev 工具（`--features dev` 才建） |
+| `ht-cli` | `eval`、`convert`、`bench`、`bench-perf`、`tokenize ja`、`data` 是出貨 bin；`ja-eval`、`jinen-eval`、`jinen-gate`、`ja-cost`、`zh-calibrate`、`zh-lexmerge`、`candle-zh-check`、`settle-eval` 是 dev 工具（`--features dev` 才建） |
 | `ht-jadic` | Mozc `dictionary_oss` 匯入，產出 pack v2 與 manifest；`ht-jadic` bin 是 dev 工具（`--features dev` 才建） |
 | `ht-englishpack` | 英文詞表建置與打包；`ht-englishpack` bin 是 dev 工具（`--features dev` 才建） |
 | `ht-settings` | 設定與模型包的資料模型、驗證、原子寫檔 |
@@ -78,7 +78,7 @@ Windows 安裝包（`ht_tsf.dll`、`ht-tsf-x86.dll` 與 5 支出貨 exe）由
 
 ```sh
 # 啟動引擎（Unix domain socket；--supervise 常駐並自動重啟）
-cargo run -p ht-engine --release -- --data /mnt/work/jc/hachitype-data --socket /tmp/ht-engine.sock
+cargo run -p ht-engine --release -- --data <資料根> --socket /tmp/ht-engine.sock
 
 # Windows：同一個參數走 named pipe；沒給 --socket 時用 hachitype-<SID 尾段>
 cargo run -p ht-engine --release -- --data <資料根> --supervise
@@ -94,7 +94,7 @@ cargo run -p ht-engine --release -- --data <資料根> --supervise
 ## 跑評測
 
 ```sh
-# 注音 golden（45 例）
+# 注音 golden（43 例）
 cargo run -p ht-cli --release -- eval zh-golden
 
 # 日文題庫（預設 --neural auto；quality 提高覆蓋、off 回到統計）
@@ -110,10 +110,10 @@ cargo run -p ht-cli --release -- eval mixed
 cargo run -p ht-cli --release -- convert "わたしはほんをよむ。"
 
 # 改讀真實注音資料包（預設仍是凍結 TSV）
-cargo run -p ht-cli --release -- convert "ㄨㄛˇ ㄞˋ" --data /mnt/work/jc/hachitype-data/build-zh-bigram
+cargo run -p ht-cli --release -- convert "ㄨㄛˇ ㄞˋ" --data <資料根>/build-zh-bigram
 ```
 
-golden 題庫（注音 45 例與 mixed）已進版控，放在 `testdata/golden/`，`eval zh-golden`
+golden 題庫（注音 43 例與 mixed 6 個回歸案例）已進版控，放在 `testdata/golden/`，`eval zh-golden`
 預設讀這一份。其餘題庫與詞典不在 git 內，預設讀 repo 的兄弟目錄 `hachitype-data`
 （由 git 的共同目錄推出，worktree 也指到主 repo 的兄弟目錄）；可用 `HT_TESTDATA` 或
 `--testdata` 改路徑。日文 pack 的解析順序是 `--pack` →
@@ -124,12 +124,16 @@ golden 題庫（注音 45 例與 mixed）已進版控，放在 `testdata/golden/
 
 ```sh
 cargo run -p ht-jadic --release --features dev -- import \
-  --mozc /mnt/work/jc/hachitype-data/mozc-3.35.6354 \
-  --out /mnt/work/jc/hachitype-data/packs
+  --mozc <資料根>/mozc-3.35.6354 \
+  --out <資料根>/packs
 ```
 
 輸出 `ja-lexicon-mozc-v2.pack` 與 `.manifest.json`。目前實測為 1,220,427 筆
-詞條、983,412 個 surfaces、2,672 個 context。
+詞條、983,412 個 surfaces、2,672 個 context。出貨版就是這條路徑從
+`mozc-3.35.6354/` 重建的 `HTJADIC` pack：85,508,727 bytes、檔案 SHA-256
+`f5ab81b01036cf884450b07ecfc36454ed27e4d5d4f31c6653b0eb558ba814b6`
+（payload `584f43fc…`），manifest 4,479 bytes；核對用
+`ht-cli data verify <資料根>`，帳本條目見 [`legal/README.md`](legal/README.md)。
 
 ## 測試
 
@@ -142,7 +146,10 @@ cargo test --workspace --doc      # nextest 不跑 doctest
 `testdata/golden/`，用 `ht_testdata::require_golden!` 讀，不需要 `HT_TESTDATA`。
 本機未設 `HT_REQUIRE_DATA` 時，缺資料會印 `SKIP：` 並跳過；CI 設
 `HT_REQUIRE_DATA=1`，缺資料直接失敗。
-`ht-cli eval zh-golden` 未達 45/45 或案例數不是 45 時會非零 exit，CI 有這一步。
+`ht-cli eval zh-golden` 未達 43/43 或案例數不是 43 時會非零 exit，CI 有這一步。
+比對範圍：逐步全比（步數、preedit、游標、候選順序與內容）加 commit 串接；
+expected 是前身快照，13 個案例已於 EVAL-2 依現行刻意行為重 bless 並逐案記
+理由（見 `testdata/golden/zh/README.md`）。現行候選順序另有測試鎖住。
 開發期間的內圈用 `scripts/test-plan.sh --run`（只跑受影響範圍），
 細節見 [`docs/port/testing.md`](docs/port/testing.md) 與
 [`docs/blaze.md`](docs/blaze.md)。
@@ -152,10 +159,10 @@ cargo test --workspace --doc      # nextest 不跑 doctest
 資料根目錄的預期內容（全部不進 git；golden 例外，見 `testdata/golden/`）：
 
 ```text
-/mnt/work/jc/hachitype-data/
+<資料根>/
   ht-testdata/      凍結題庫：ja、fuzzy、eval（golden 已進 repo）
-  build-zh/         注音詞典 lexicon.bin（8,791,416 bytes）與 lm.bin
-  build-zh-bigram/  加上新酷音 bigram 的版本（lm.bin 32,879,418 bytes）
+  build-zh/         注音詞典 lexicon.bin（21,789,146 bytes）與 lm.bin
+  build-zh-bigram/  加上新酷音 bigram 的版本（lm.bin 60,423,865 bytes）
   packs/            日文 pack v2 與 manifest
   mozc-3.35.6354/   Mozc OSS dictionary_oss
   opencc/           OpenCC 1.4.2 的 tw2s 字典
@@ -163,10 +170,25 @@ cargo test --workspace --doc      # nextest 不跑 doctest
   english/、ja-src/ 英文詞表與日文 curated 來源
 ```
 
-取得方式：題庫與注音資料來自前身 `0c-ime` 的 release／testdata；Mozc 由
-上游 `dictionary_oss` 下載後用 `ht-jadic` 匯入；新酷音 bigram 用
-`scripts/fetch_chewing_bigram.sh`（固定 commit 並驗 SHA-256）；模型由
-Hugging Face 下載後記下 revision 與 SHA-256。每個檔案都要能對回大小與雜湊。
+取得方式（資料包不進 git，`<資料根>` 是你自己的目錄，預設找 repo 的兄弟
+目錄 `hachitype-data`，可用 `HT_TESTDATA`／`HT_DATA` 改）：
+
+- 題庫與注音資料：來自前身 `0c-ime` 的 release／testdata；golden 與 CC0
+  評測子集已進 repo（`testdata/golden/`、`testdata/eval/bopomola/`），
+  其餘題庫只在本機資料根。
+- 日文詞典：Mozc 上游 `dictionary_oss` 3.35.6354 放進 `<資料根>/mozc-3.35.6354/`
+  後用 `ht-jadic import` 重建（指令見上「產生日文詞典」），產出 `HTJADIC`
+  pack v2 與 manifest；出貨版已用這條路徑重建，大小與 SHA-256 記在上一節。
+  舊 `0CJADIC` pack 會被明確拒絕，照同一條指令重建即可；注音 LM 與 shadow
+  資料包的配方另見 [`docs/lm-rebuild.md`](docs/lm-rebuild.md)。
+- 注音 bigram：`scripts/fetch_chewing_bigram.sh`（固定 commit 並驗 SHA-256）。
+- 模型：Hugging Face 下載後記下 revision 與 SHA-256（見 `docs/models.md`）。
+- 每個檔案都要能對回大小與雜湊；`ht-cli data verify <資料根>` 可驗證。
+
+本頁的評測數字都標明題庫與量測環境；未標 holdout 者是全集／調參集數字，
+不是盲測。BopoMola holdout 的歷史數字（74.0%）已用於調參觀察、非盲測，
+且 2026-12-14 切分改用 splitmix64 重切後與舊切分不可直接比較，bench
+重跑待完整評測根（BLOCKED，見 `scripts/eval/README.md`）。
 
 ## 文件
 
@@ -175,7 +197,7 @@ Hugging Face 下載後記下 revision 與 SHA-256。每個檔案都要能對回�
 - [`docs/install.md`](docs/install.md)：setup.exe 安裝、升級、反安裝、檔案位置與已知限制。
 - [`docs/release.md`](docs/release.md)：版本規則、發佈流程、資料包與 release 檢查清單。
 - [`docs/CHANGELOG.md`](docs/CHANGELOG.md)：使用者看得到的變更，release 說明取自這裡。
-- [`docs/proto.md`](docs/proto.md)：v3 協定規格（凍結）。
+- [`docs/proto.md`](docs/proto.md)：v7 協定規格（凍結）。
 - [`docs/wrapper.md`](docs/wrapper.md)：wrapper 作者規格，接引擎不用讀 Rust。
 - [`docs/models.md`](docs/models.md)：模型來源、授權、雜湊與散布規則。
 - [`docs/architecture.md`](docs/architecture.md)：核心、引擎與 wrapper 的邊界。

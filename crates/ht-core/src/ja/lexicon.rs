@@ -1,6 +1,6 @@
 //! 日文詞典的查詢層：詞條、詞性與連接成本。
 //!
-//! 詞條本身由 [`ht_data::ja::Pack`]（`0CJADIC\0` v1）解碼；這一層把 pack 的
+//! 詞條本身由 [`ht_data::ja::Pack`]（`HTJADIC\0` v1）解碼；這一層把 pack 的
 //! POS／活用索引換成字串，整理成 [`JaEntry`]，並提供依詞面查詢的介面。
 //! 詞面與讀音的排序完全沿用 pack：entries 依 surface 的 Unicode code point
 //! 排列，同一 surface 的詞條連續。
