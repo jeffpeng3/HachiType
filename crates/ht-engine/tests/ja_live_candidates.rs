@@ -108,6 +108,77 @@ fn hachi_real_engine_path_has_full_candidate_list() {
     }
 }
 
+/// 日文 lane 尾端字面空白不能進候選 target：`hachi` + Space + ↓ 選
+/// `鉢`／`8`／`８` 都要保留原本的空白，候選字面也不得帶尾端空白。
+#[test]
+fn hachi_space_candidates_preserve_trailing_literal_space() {
+    if support::data().is_none() {
+        ht_testdata::report_missing("缺少測試資料：HT_TESTDATA");
+        return;
+    }
+    let data = support::data().expect("上面已確認存在");
+    let configs = [
+        ("default", data.session_config(Mode::Mixed), false),
+        ("ja-primary", ja_primary_config(), true),
+    ];
+    let expected = ["8", "鉢", "ハチ", "蜂", "は血"];
+    for (name, config, idle_before_space) in configs {
+        for spaces in [" ", "  "] {
+            for target in ["鉢", "8", "８"] {
+                let mut s = Session::new(config.clone());
+                for ch in "hachi".chars() {
+                    s.press(Key::char(ch, false));
+                }
+                if idle_before_space {
+                    s.ja_live_idle();
+                }
+                for ch in spaces.chars() {
+                    s.press(Key::char(ch, false));
+                }
+                let before = format!("8{spaces}");
+                assert_eq!(s.preedit(), before, "{name}: 前置 preedit");
+                s.press(Key::new(KeyCode::Down, None, false));
+                let list: Vec<&str> = s
+                    .candidates()
+                    .iter()
+                    .map(|candidate| candidate.surface.as_str())
+                    .collect();
+                for want in expected {
+                    assert!(
+                        list.contains(&want),
+                        "{name} {spaces:?}: ↓ 清單缺 {want}：{list:?}"
+                    );
+                }
+                assert!(
+                    list.contains(&"８"),
+                    "{name} {spaces:?}: ↓ 清單缺全形 ８：{list:?}"
+                );
+                assert!(
+                    list.iter()
+                        .all(|surface| !surface.chars().any(char::is_whitespace)),
+                    "{name} {spaces:?}: 候選字面不得含尾端空白：{list:?}"
+                );
+                let index = list
+                    .iter()
+                    .position(|surface| *surface == target)
+                    .unwrap_or_else(|| panic!("{name} {spaces:?}: ↓ 清單缺 {target}：{list:?}"));
+                s.choose_candidate(index).expect("候選要能套用");
+                assert_eq!(
+                    s.preedit(),
+                    format!("{target}{spaces}"),
+                    "{name} {spaces:?}: 套用 {target} 後要保留尾端空白"
+                );
+                s.press(Key::new(KeyCode::Enter, None, false));
+                assert_eq!(
+                    s.commit(),
+                    format!("{target}{spaces}"),
+                    "{name} {spaces:?}: Enter 要送出 {target} 加原本空白"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn hachi_live_has_multiple_candidates() {
     let Some(data) = support::data() else {

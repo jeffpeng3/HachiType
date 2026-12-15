@@ -1501,7 +1501,26 @@ impl Session {
         if target.ja {
             return None;
         }
-        let base = self.composed_text();
+        // 尾端字面空白（`hachi` 後按 Space）不屬於 live 轉換結果，不能
+        // 納進 target span：開窗沿用 live 候選、套用時只換前面顯示字，
+        // 空白由 literal_tail 原樣保留。這與 open_mixed_candidates 既有的
+        // 尾端空白回溯一致。
+        let mut end_unit = self.units.len();
+        while end_unit > 0
+            && self.units[end_unit - 1]
+                .surface
+                .chars()
+                .all(char::is_whitespace)
+        {
+            end_unit -= 1;
+        }
+        if end_unit == 0 {
+            return Some(false);
+        }
+        let base: String = self.units[..end_unit]
+            .iter()
+            .map(|unit| unit.surface.as_str())
+            .collect();
         let rune_len = base.chars().count();
         if rune_len == 0 {
             return Some(false);
@@ -1509,8 +1528,7 @@ impl Session {
         let mut target = target;
         target.rune_start = 0;
         target.rune_len = rune_len;
-        target.raw = self
-            .units
+        target.raw = self.units[..end_unit]
             .iter()
             .map(|unit| unit.keys.as_str())
             .collect::<String>();
@@ -1556,9 +1574,6 @@ impl Session {
         let runes = text.chars().count();
         if runes == 0 {
             return false;
-        }
-        if let Some(opened) = self.open_ja_live_cursor_candidates() {
-            return opened;
         }
         // 整段都是英文待定詞時，候選是整串的拼字建議與補全，不是單一字母；
         // 套用時替換整個詞，游標留在結尾。Tab 允許前段已有注音（`ji3hellp`），
@@ -1636,6 +1651,9 @@ impl Session {
                 at -= 1;
             }
             self.set_mixed_rune(self.unit_start_rune(at));
+        }
+        if let Some(opened) = self.open_ja_live_cursor_candidates() {
+            return opened;
         }
         let Some(target) = self.mixed_target_at_cursor() else {
             return false;
