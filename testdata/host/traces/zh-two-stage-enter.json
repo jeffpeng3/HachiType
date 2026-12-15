@@ -1,0 +1,74 @@
+{
+  "name": "zh-two-stage-enter",
+  "description": "候選窗開著時的兩段式 Enter：第一次只套用高亮候選、保留組字，第二次才送出",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "j"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄨ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "i"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄨㄛ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "3"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "我",
+        "candidates_contain": [
+          "我"
+        ]
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "down"
+      },
+      "expect": {
+        "navigating": true,
+        "candidates_contain": [
+          "我"
+        ]
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "enter"
+      },
+      "expect": {
+        "action": "consume",
+        "navigating": false,
+        "composing": true,
+        "preedit": "我"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "enter"
+      },
+      "expect": {
+        "action": "consume",
+        "committed": "我",
+        "composing": false
+      }
+    }
+  ]
+}

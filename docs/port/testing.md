@@ -259,6 +259,25 @@ preedit／游標／候選文字／commit，都不看 `cost`。
 逐案看 diff，確認只有預期的欄位變動；只把「成本全體平移」當成預期結果，出現
 `surface` 或順序改變就代表是真的回歸，不能順手 bless 過去。
 
+## host frontend trace（Linux 先紅）
+
+`crates/ht-engine/src/host/` 是 engine 自己的 host frontend：TSF 之後只做
+adapter，按鍵路由、gating、中英模式與呈現資料都在 engine 內。它的 trace
+測試放在 repo 的 `testdata/host/traces/*.json`，每個檔案是一串 host 事件加
+每一步的預期（決策、preedit、候選、highlight、commit）。
+
+使用者實機回報 bug 時，先加一個 trace 讓它在 Linux 變紅，再改引擎：
+
+```sh
+export HT_TESTDATA="$(git rev-parse --path-format=absolute --git-common-dir)/../../hachitype-data"
+cargo nextest run -p ht-engine --test host_trace
+HT_HOST_TRACE_VERBOSE=1 cargo nextest run -p ht-engine --test host_trace --success-output immediate
+```
+
+`HT_HOST_TRACE_VERBOSE=1` 會把每一步的實際值印出來，寫新案例時不必猜。格式
+與用法見 `ht_engine::host::trace` 的模組文件。需要真實詞庫的案例照既有慣例走
+`report_missing`，不另外發明跳過機制。
+
 ## 視窗解碼與 stateless n-best 的既知分歧（已由 settle 重解修正）
 
 `ht-cli bench`（stateless）與 `ht-cli replay`（引擎實際路徑）在 1151 題

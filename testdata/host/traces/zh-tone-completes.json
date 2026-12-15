@@ -1,0 +1,64 @@
+{
+  "name": "zh-tone-completes",
+  "description": "連打 ㄓ 後補聲調鍵（3）：音節完成，↓ 開窗恢復漢字與詞典候選",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "3"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓ只",
+        "candidates_contain": [
+          "只"
+        ]
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "down"
+      },
+      "expect": {
+        "navigating": true,
+        "candidates_contain": [
+          "只",
+          "子",
+          "指",
+          "止"
+        ]
+      }
+    }
+  ]
+}

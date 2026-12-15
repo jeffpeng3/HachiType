@@ -1,0 +1,57 @@
+{
+  "name": "privacy-blocked-field",
+  "description": "密碼欄位 fail-closed：欄位被擋下後所有按鍵交還宿主、不呈現組字。引擎端的組字不清（與 TSF 相同），欄位恢復後才重新呈現。",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "j"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄨ"
+      }
+    },
+    {
+      "event": {
+        "kind": "focus",
+        "field": "blocked"
+      },
+      "expect": {
+        "action": "pass",
+        "preedit": ""
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "j"
+      },
+      "expect": {
+        "route": "pass",
+        "action": "pass",
+        "preedit": ""
+      }
+    },
+    {
+      "event": {
+        "kind": "probe",
+        "text": "j"
+      },
+      "expect": {
+        "action": "pass",
+        "preedit": ""
+      }
+    },
+    {
+      "event": {
+        "kind": "focus",
+        "field": "normal"
+      },
+      "expect": {
+        "action": "pass"
+      }
+    }
+  ]
+}

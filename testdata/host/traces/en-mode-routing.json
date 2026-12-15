@@ -1,0 +1,67 @@
+{
+  "name": "en-mode-routing",
+  "description": "英文模式：沒有組字時 printable 與具名鍵都交還宿主；切回中文後字母重新進引擎開組字",
+  "english": true,
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "a"
+      },
+      "expect": {
+        "route": "pass",
+        "action": "pass",
+        "english": true,
+        "preedit": ""
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "A",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      "expect": {
+        "route": "pass",
+        "action": "pass",
+        "english": true,
+        "preedit": ""
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "enter"
+      },
+      "expect": {
+        "route": "pass",
+        "action": "pass",
+        "english": true
+      }
+    },
+    {
+      "event": {
+        "kind": "toggle"
+      },
+      "expect": {
+        "route": "none",
+        "action": "consume",
+        "english": false
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "j"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "english": false,
+        "preedit": "ㄨ"
+      }
+    }
+  ]
+}

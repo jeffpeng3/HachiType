@@ -1,0 +1,50 @@
+{
+  "name": "zh-pass-commits",
+  "description": "組字中交還宿主的鍵要先送出組字（#106）：PageDown 不是換頁鍵，但組字不能留在畫面上",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "page_down"
+      },
+      "expect": {
+        "route": "pass",
+        "action": "pass",
+        "committed": "ㄓㄓ",
+        "composing": false,
+        "preedit": ""
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "page_down"
+      },
+      "expect": {
+        "route": "pass",
+        "action": "pass",
+        "composing": false
+      }
+    }
+  ]
+}
