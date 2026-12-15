@@ -2001,9 +2001,10 @@ impl Session {
     /// 這個 target 是否還是沒打聲調的注音（未完成音節）。
     ///
     /// 純注音 lane 的未完成注音就是 `pending` 插入畫面的那一段符號；混打
-    /// lane 的未完成注音則由 target 對到的實際按鍵決定（有 `typed` 切片時
-    /// 以它為準，空的時候退回 unit keys）。一個 target 只要落在未完成音符
-    /// 內就不能當完整音節解碼，候選只能留字面。
+    /// lane 的未完成注音則由 target 對到的實際按鍵決定：有 ASCII `typed`
+    /// 切片時以它為準，切片是手選漢字等非按鍵字面或空的時候退回 unit keys
+    /// （手選的 `picked_zh` 仍保留原始注音鍵）。一個 target 只要落在未完成
+    /// 音符內就不能當完整音節解碼，候選只能留字面。
     fn zh_target_untoned(&self, target: &MixedTarget) -> bool {
         if target.ja || target.reading.is_none() {
             return false;
@@ -2021,7 +2022,7 @@ impl Session {
             .ascii
             .typed()
             .get(target.typed.0..target.typed.1)
-            .filter(|slice| !slice.is_empty())
+            .filter(|slice| !slice.is_empty() && slice.is_ascii())
             .map(str::to_string)
             .unwrap_or_else(|| target.raw.clone());
         !keys.is_empty() && !Self::zh_keys_toned(&keys)

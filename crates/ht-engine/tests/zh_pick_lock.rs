@@ -77,6 +77,48 @@ fn digit_run_raw_pick_survives_next_pick() {
     );
 }
 
+/// 混打 lane 手選漢字後重開候選窗：`hello` ＋ `su3`（ㄋㄧˇ）選「你」，
+/// 再按 ↓ 仍要有同音候選與原始按鍵 `su3`，不能因 typed 切片變成漢字而退成
+/// 只剩字面。
+#[test]
+fn mixed_lane_han_pick_reopen_keeps_homophones() {
+    let Some(data) = support::data() else {
+        ht_testdata::report_missing("缺少測試資料：HT_TESTDATA");
+        return;
+    };
+    let mut s = base(data);
+    type_digits(&mut s, "hellosu3");
+    down(&mut s);
+    pick(&mut s, "你");
+    assert!(
+        s.preedit().ends_with('你'),
+        "手選後畫面要有你：{:?}",
+        s.preedit()
+    );
+    down(&mut s);
+    let list: Vec<String> = s
+        .candidates()
+        .iter()
+        .map(|candidate| candidate.surface.clone())
+        .collect();
+    assert!(
+        list.iter().any(|surface| surface == "su3"),
+        "重開候選要保留原始按鍵 su3：{list:?}"
+    );
+    let han_count = list
+        .iter()
+        .filter(|surface| {
+            surface
+                .chars()
+                .any(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+        })
+        .count();
+    assert!(
+        han_count >= 2,
+        "重開要保留其他同音漢字，不能只剩選的字與原始按鍵：{list:?}"
+    );
+}
+
 /// 選非原始輸入的漢字候選（丹）後再選 03 的候選：第一個仍是丹。
 ///
 /// 與 `digit_run_raw_pick_survives_next_pick` 同一個行為契約（手選音節固定），
