@@ -1432,12 +1432,29 @@ impl Session {
         // （未完成羅馬字與字面尾巴）原樣保留，不整段清掉。
         let base_runes = self.base.chars().count();
         if target.rune_start.saturating_add(target.rune_len) <= base_runes {
-            self.base = replace_runes(
-                &self.base.clone(),
-                target.rune_start,
-                target.rune_len,
-                &insert,
-            );
+            let old_base = self.base.clone();
+            let start_byte = old_base
+                .char_indices()
+                .nth(target.rune_start)
+                .map(|(byte, _)| byte)
+                .unwrap_or(old_base.len());
+            let end_byte = old_base
+                .char_indices()
+                .nth(target.rune_start.saturating_add(target.rune_len))
+                .map(|(byte, _)| byte)
+                .unwrap_or(old_base.len());
+            self.base = replace_runes(&old_base, target.rune_start, target.rune_len, &insert);
+            // 字面已經吸收進 `self.literal`、插點記在 base 的位元組位移；
+            // 換字後 base 長度變了要把插點跟著移到新位置，否則尾端字面
+            // （例如 `hachi` + 兩個 Space 的第一個空白）會被擠到換字前面。
+            if !self.literal.is_empty() {
+                if self.literal_offset >= end_byte {
+                    self.literal_offset =
+                        self.literal_offset - end_byte + start_byte + insert.len();
+                } else if self.literal_offset > start_byte {
+                    self.literal_offset = start_byte + insert.len();
+                }
+            }
         } else {
             let composed = self.composed_text();
             self.base = replace_runes(&composed, target.rune_start, target.rune_len, &insert);

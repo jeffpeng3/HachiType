@@ -1479,6 +1479,95 @@ impl Session {
         true
     }
 
+    /// 逐字変換已產生候選時，↓／↑ 沿用那份清單。
+    ///
+    /// `hachi→8` 這類 ASCII 顯示字在 provenance 的純 ASCII 快徑會被當成
+    /// 英文字面（既有單元測試鎖住 `("8", "8")`），`mixed_target_at_cursor`
+    /// 因此得到 `ja == false` 的字面 target；照舊路徑重建候選會只生成
+    /// 字面的 `8`／`８` 兩項，把逐字変換算好的 `鉢`／`ハチ`／`蜂`／`は血`
+    /// 蓋掉。逐字変換候選已經覆蓋整個組字區，這裡直接沿用，另外保留
+    /// 字面 target 原本提供的全形變體（`8` → `８`）。
+    ///
+    /// 顯示字本來就是日文 unit（漢字、かな）時 target `ja == true`，仍走
+    /// 原本的逐 unit 候選路徑，不動一般日文預覽契約。
+    fn open_ja_live_cursor_candidates(&mut self) -> Option<bool> {
+        if !self.in_ja_lane()
+            || self.candidates.is_empty()
+            || !self.live.as_ref().is_some_and(|live| !live.is_empty())
+        {
+            return None;
+        }
+        let target = self.mixed_target_at_cursor()?;
+        if target.ja {
+            return None;
+        }
+        // 尾端字面空白（`hachi` 後按 Space）不屬於 live 轉換結果，不能
+        // 納進 target span：開窗沿用 live 候選、套用時只換前面顯示字，
+        // 空白由 literal_tail 原樣保留。這與 open_mixed_candidates 既有的
+        // 尾端空白回溯一致。
+        let mut end_unit = self.units.len();
+        while end_unit > 0
+            && self.units[end_unit - 1]
+                .surface
+                .chars()
+                .all(char::is_whitespace)
+        {
+            end_unit -= 1;
+        }
+        if end_unit == 0 {
+            return Some(false);
+        }
+        let base: String = self.units[..end_unit]
+            .iter()
+            .map(|unit| unit.surface.as_str())
+            .collect();
+        let rune_len = base.chars().count();
+        if rune_len == 0 {
+            return Some(false);
+        }
+        let mut target = target;
+        target.rune_start = 0;
+        target.rune_len = rune_len;
+        target.raw = self.units[..end_unit]
+            .iter()
+            .map(|unit| unit.keys.as_str())
+            .collect::<String>();
+        let make_action = |surface: String| CandidateAction {
+            insert: surface,
+            leftover: String::new(),
+            force_literal: false,
+            cursor: ChoiceCursor::AfterInsert,
+            syllable_edit: None,
+            ..CandidateAction::default()
+        };
+        let mut candidates = self.candidates.clone();
+        let mut actions: Vec<Option<CandidateAction>> = candidates
+            .iter()
+            .map(|candidate| Some(make_action(candidate.surface.clone())))
+            .collect();
+        if let Some(full) = crate::symbols::width_variant(&base) {
+            if full != base && !candidates.iter().any(|candidate| candidate.surface == full) {
+                candidates.push(Candidate::new(
+                    full.clone(),
+                    base.clone(),
+                    1,
+                    CandidateSource::Literal,
+                ));
+                actions.push(Some(make_action(full)));
+            }
+        }
+        self.candidates = candidates;
+        self.mixed_choices = actions;
+        self.mixed_target = Some(target);
+        self.clear_candidate_highlight();
+        self.candidate_window = true;
+        self.candidate_expanded = false;
+        self.navigating = true;
+        self.keep_candidates = true;
+        self.sync_units();
+        Some(true)
+    }
+
     fn open_mixed_candidates(&mut self, whole_pending: bool) -> bool {
         self.sync_units();
         let text = self.composed_text();
@@ -1562,6 +1651,9 @@ impl Session {
                 at -= 1;
             }
             self.set_mixed_rune(self.unit_start_rune(at));
+        }
+        if let Some(opened) = self.open_ja_live_cursor_candidates() {
+            return opened;
         }
         let Some(target) = self.mixed_target_at_cursor() else {
             return false;
