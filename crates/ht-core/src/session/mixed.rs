@@ -1981,6 +1981,53 @@ impl Session {
         text[start..end].to_string()
     }
 
+    /// 注音按鍵是否已用聲調鍵或空白（一聲）完成音節。
+    ///
+    /// 持續在待定注音的按鍵（`kj`、連打的 `555`）回 `false`：它們不是完整
+    /// 音節，不能送進注音解碼器解成漢字。
+    fn zh_keys_toned(keys: &str) -> bool {
+        let mut input = crate::zh::input::ZhInput::standard();
+        let mut completed = false;
+        for ch in keys.chars() {
+            let event = input.press(Key::char(ch, false));
+            if event == crate::zh::input::ZhInputEvent::Ignored {
+                return false;
+            }
+            completed = matches!(event, crate::zh::input::ZhInputEvent::SyllableComplete(_));
+        }
+        completed && !input.awaiting_tone()
+    }
+
+    /// 這個 target 是否還是沒打聲調的注音（未完成音節）。
+    ///
+    /// 純注音 lane 的未完成注音就是 `pending` 插入畫面的那一段符號；混打
+    /// lane 的未完成注音則由 target 對到的實際按鍵決定：有 ASCII `typed`
+    /// 切片時以它為準，切片是手選漢字等非按鍵字面或空的時候退回 unit keys
+    /// （手選的 `picked_zh` 仍保留原始注音鍵）。一個 target 只要落在未完成
+    /// 音符內就不能當完整音節解碼，候選只能留字面。
+    fn zh_target_untoned(&self, target: &MixedTarget) -> bool {
+        if target.ja || target.reading.is_none() {
+            return false;
+        }
+        if self.in_zh_lane() {
+            if self.pending.is_empty() {
+                return false;
+            }
+            let start = self.zh_pending_start_rune();
+            let end = start + self.pending.chars().count();
+            let target_end = target.rune_start + target.rune_len;
+            return target.rune_start < end && start < target_end;
+        }
+        let keys = self
+            .ascii
+            .typed()
+            .get(target.typed.0..target.typed.1)
+            .filter(|slice| !slice.is_empty() && slice.is_ascii())
+            .map(str::to_string)
+            .unwrap_or_else(|| target.raw.clone());
+        !keys.is_empty() && !Self::zh_keys_toned(&keys)
+    }
+
     /// 為一個字元目標產生候選與套用動作。
     ///
     /// 範圍只由 `target`（顯示字元與 keys）決定；這裡不讀 lane 狀態或文節。
@@ -2018,6 +2065,42 @@ impl Session {
             }
         };
         let mut out: Vec<(Candidate, CandidateAction)> = Vec::new();
+        // 未完成注音（沒打聲調鍵、也沒有空白補一聲）：不是完整音節，候選
+        // 只能留目前字面與原始按鍵，不能送進注音解碼器解成漢字。
+        if self.zh_target_untoned(target) {
+            let reading = target.reading.clone().unwrap_or_default();
+            out.push((
+                Candidate::new(
+                    surface.clone(),
+                    reading.clone(),
+                    0,
+                    CandidateSource::Literal,
+                ),
+                CandidateAction {
+                    insert: surface.clone(),
+                    leftover: String::new(),
+                    force_literal: true,
+                    cursor: ChoiceCursor::AfterInsert,
+                    syllable_edit: None,
+                    ..CandidateAction::default()
+                },
+            ));
+            if !target.raw.is_empty() && target.raw != surface {
+                out.push((
+                    Candidate::new(target.raw.clone(), reading, 0, CandidateSource::Literal),
+                    CandidateAction {
+                        insert: target.raw.clone(),
+                        leftover: String::new(),
+                        force_literal: true,
+                        cursor: ChoiceCursor::AfterInsert,
+                        syllable_edit: None,
+                        ..CandidateAction::default()
+                    },
+                ));
+            }
+            stamp(&mut out);
+            return out;
+        }
         // 字面字母聚成的羅馬字音節（游標在 k 的 kyo）：候選要含かな與
         // 詞典詞，選了之後才由 `convert_unit` 固定成一個 unit。這是
         // target 的 keys 決定，不是整串英文補全。
@@ -3410,8 +3493,14 @@ impl Session {
         // 是合法按鍵；改用目前 unit 的 provenance 找回 target。
         self.sync_units();
         if let Some(target) = self.mixed_target_at_cursor() {
-            if let Some(reading) = target.reading {
-                self.fill_zh_candidates_for(&target.raw, Some(&reading), &target.raw, None);
+            if self.zh_target_untoned(&target) {
+                // 未完成注音不能走完整音節的候選 builder：和開窗用同一份
+                // 字面清單，避免這裡又冒出漢字。
+                let (candidates, choices) = self.mixed_candidates_for(&target);
+                self.candidates = candidates;
+                self.mixed_choices = choices;
+            } else if let Some(reading) = target.reading.as_deref() {
+                self.fill_zh_candidates_for(&target.raw, Some(reading), &target.raw, None);
             }
         }
     }
