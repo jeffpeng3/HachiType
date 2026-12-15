@@ -900,6 +900,186 @@ fn imm32_cuas_transient_context_judges_the_focused_edit() {
 }
 
 #[test]
+fn imm32_cuas_transient_missing_scope_result_judges_the_focused_edit() {
+    let _serial = crate::host_test_lock::serial();
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WS_CHILD};
+    invalidate();
+    init();
+    register(w!("MSCTFIME UI"), Some(plain_proc));
+    let parent = window(w!("UnrealWindow"), 0);
+    let edit = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("Edit"),
+            w!(""),
+            WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0),
+            0,
+            0,
+            120,
+            24,
+            Some(parent),
+            None::<HMENU>,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    // view 是系統的 IME 視窗：不是 EDIT、也不是它的上層。
+    let ime = window(w!("MSCTFIME UI"), 0);
+    // install-smoke 第 13 項的形狀：CUAS 的 EDIT context 對同步唯讀 edit session 回
+    // TF_S_ASYNC，DoEditSession 稍後才跑。焦點的原生樣式同步讀得到，第一鍵不能等排水。
+    let slot = Rc::new(RefCell::new(None));
+    let (ctx, _control) = host_ctrl(
+        ime,
+        edit,
+        Scope::Async {
+            hr: TF_S_ASYNC,
+            scopes: vec![IS_DEFAULT],
+            session: slot.clone(),
+        },
+        TS_SS_TRANSITORY,
+        0,
+    );
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Open,
+        "TF_S_ASYNC 不等於不確定：IMM32 的一般 EDIT 第一鍵要進引擎，不能變成字面 j"
+    );
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Open,
+        "連續兩鍵都照常組字"
+    );
+    assert!(hotkey_allowed(Some(&ctx), 1, false));
+    assert!(!blocked_in_edit(&ctx, 1, false));
+    // 非同步結果回來後仍然依 generation 寫 cache；IS_DEFAULT 是 Open 不快取，下一鍵照舊
+    // 用焦點的原生樣式判定。
+    let session = slot.borrow_mut().take().expect("host 應持有 edit session");
+    unsafe { session.DoEditSession(1) }.unwrap();
+    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+
+    // 非同步結果是密碼欄：焦點的原生樣式先放行（一般 EDIT），結果回來後 cache 就是
+    // Blocked，之後每一鍵都擋。
+    let slot = Rc::new(RefCell::new(None));
+    let (ctx, control) = host_ctrl(
+        ime,
+        edit,
+        Scope::Async {
+            hr: TF_S_ASYNC,
+            scopes: vec![IS_PASSWORD],
+            session: slot.clone(),
+        },
+        TS_SS_TRANSITORY,
+        0,
+    );
+    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    let session = slot.borrow_mut().take().expect("host 應持有 edit session");
+    unsafe { session.DoEditSession(1) }.unwrap();
+    *control.borrow_mut() = Scope::Refuse(TF_E_SYNCHRONOUS);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "非同步結果（密碼欄）仍要寫回 cache"
+    );
+
+    // 負控制：密碼樣式的 EDIT 不必等排水，每一鍵都擋、熱鍵也不切換。
+    unsafe {
+        let style = GetWindowLongW(edit, GWL_STYLE);
+        SetWindowLongW(edit, GWL_STYLE, style | ES_PASSWORD);
+    }
+    let slot = Rc::new(RefCell::new(None));
+    let (ctx, _control) = host_ctrl(
+        ime,
+        edit,
+        Scope::Async {
+            hr: TF_S_ASYNC,
+            scopes: vec![IS_DEFAULT],
+            session: slot.clone(),
+        },
+        TS_SS_TRANSITORY,
+        0,
+    );
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "密碼樣式的 IMM32 EDIT 要擋"
+    );
+    assert_eq!(field(Some(&ctx), 1, false), Field::Blocked, "每一鍵都擋");
+    assert!(!hotkey_allowed(Some(&ctx), 1, false));
+    unsafe {
+        let style = GetWindowLongW(edit, GWL_STYLE);
+        SetWindowLongW(edit, GWL_STYLE, style & !ES_PASSWORD);
+    }
+    // 負控制：不是 IMM32／CUAS 的暫時 context（UE、Chromium 的 0xc）：焦點對不上 view
+    // 時仍是不確定，第一鍵 Blocked、之後 Private。
+    for flags in [TS_SS_NOHIDDENTEXT, TS_SS_TRANSITORY | TS_SS_NOHIDDENTEXT] {
+        let slot = Rc::new(RefCell::new(None));
+        let (ctx, _control) = host_ctrl(
+            ime,
+            edit,
+            Scope::Async {
+                hr: TF_S_ASYNC,
+                scopes: vec![IS_DEFAULT],
+                session: slot.clone(),
+            },
+            flags,
+            0,
+        );
+        assert_eq!(
+            field(Some(&ctx), 1, false),
+            Field::Blocked,
+            "{flags:#x}：不確定第一鍵不送引擎"
+        );
+        assert_eq!(
+            field(Some(&ctx), 1, false),
+            Field::Private,
+            "{flags:#x}：之後以私人方式組字"
+        );
+    }
+    // 負控制：焦點不是原生 EDIT（IMM32 程式的畫布）：不知道欄位類別時仍擋第一鍵。
+    let slot = Rc::new(RefCell::new(None));
+    let (ctx, _control) = host_ctrl(
+        ime,
+        parent,
+        Scope::Async {
+            hr: TF_S_ASYNC,
+            scopes: vec![IS_DEFAULT],
+            session: slot.clone(),
+        },
+        TS_SS_TRANSITORY,
+        0,
+    );
+    assert_eq!(field(Some(&ctx), 1, false), Field::Blocked);
+    assert_eq!(field(Some(&ctx), 1, false), Field::Private);
+    // 宿主直接拒絕 edit session（TF_E_SYNCHRONOUS／讀不到）：焦點的原生樣式同樣同步讀得到，
+    // IMM32 的一般 EDIT 不必吃第一鍵；密碼樣式仍然每一鍵都擋。
+    let (ctx, control) = host_ctrl(ime, edit, Scope::NoProperty, TS_SS_TRANSITORY, 0);
+    *control.borrow_mut() = Scope::Refuse(TF_E_SYNCHRONOUS);
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Open,
+        "宿主不給 edit session 時改用焦點的原生樣式"
+    );
+    assert_eq!(field(Some(&ctx), 1, false), Field::Open);
+    unsafe {
+        let style = GetWindowLongW(edit, GWL_STYLE);
+        SetWindowLongW(edit, GWL_STYLE, style | ES_PASSWORD);
+    }
+    assert_eq!(
+        field(Some(&ctx), 1, false),
+        Field::Blocked,
+        "密碼樣式不受 edit session 結果影響"
+    );
+    assert!(!hotkey_allowed(Some(&ctx), 1, false));
+    unsafe {
+        let style = GetWindowLongW(edit, GWL_STYLE);
+        SetWindowLongW(edit, GWL_STYLE, style & !ES_PASSWORD);
+        let _ = DestroyWindow(ime);
+        let _ = DestroyWindow(parent);
+    }
+}
+
+#[test]
 fn native_edit_password_style_is_rechecked_within_the_same_context() {
     let _serial = crate::host_test_lock::serial();
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE};
