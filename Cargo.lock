@@ -3761,7 +3761,7 @@ dependencies = [
 
 [[package]]
 name = "ht-cli"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-core",
  "ht-data",
@@ -3780,7 +3780,7 @@ dependencies = [
 
 [[package]]
 name = "ht-core"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "crc32fast",
  "ht-data",
@@ -3799,7 +3799,7 @@ dependencies = [
 
 [[package]]
 name = "ht-data"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "crc32fast",
  "ht-testdata",
@@ -3813,7 +3813,7 @@ dependencies = [
 
 [[package]]
 name = "ht-engine"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3838,7 +3838,7 @@ dependencies = [
 
 [[package]]
 name = "ht-engine-launcher"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-platform",
  "windows-sys 0.61.2",
@@ -3846,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "ht-englishpack"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-core",
  "ht-testdata",
@@ -3857,7 +3857,7 @@ dependencies = [
 
 [[package]]
 name = "ht-eval"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-testdata",
  "serde",
@@ -3867,7 +3867,7 @@ dependencies = [
 
 [[package]]
 name = "ht-infer"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "candle-core",
  "thiserror 2.0.21",
@@ -3875,7 +3875,7 @@ dependencies = [
 
 [[package]]
 name = "ht-ja"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "candle-core",
  "candle-transformers",
@@ -3890,7 +3890,7 @@ dependencies = [
 
 [[package]]
 name = "ht-jadic"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "serde",
  "serde_json",
@@ -3900,7 +3900,7 @@ dependencies = [
 
 [[package]]
 name = "ht-modelgen"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "candle-core",
  "ht-infer",
@@ -3910,11 +3910,11 @@ dependencies = [
 
 [[package]]
 name = "ht-platform"
-version = "0.4.12"
+version = "0.4.13"
 
 [[package]]
 name = "ht-proto"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-core",
  "serde",
@@ -3924,7 +3924,7 @@ dependencies = [
 
 [[package]]
 name = "ht-settings"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-core",
  "serde",
@@ -3935,7 +3935,7 @@ dependencies = [
 
 [[package]]
 name = "ht-settings-ui"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "env_logger",
  "gpui-kit",
@@ -3947,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "ht-testdata"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "ht-transport"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-proto",
  "interprocess",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "ht-tsf"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-proto",
  "ht-settings",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "ht-tsf-dll"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-tsf",
  "ht-tsf-register",
@@ -3988,14 +3988,14 @@ dependencies = [
 
 [[package]]
 name = "ht-tsf-register"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "ht-tsf-smoke"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "ht-platform",
  "ht-proto",
@@ -4009,7 +4009,7 @@ dependencies = [
 
 [[package]]
 name = "ht-zh"
-version = "0.4.12"
+version = "0.4.13"
 dependencies = [
  "candle-core",
  "candle-nn",

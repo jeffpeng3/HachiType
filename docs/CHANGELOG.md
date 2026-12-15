@@ -4,6 +4,16 @@
 `[workspace.package] version`；release workflow 會抓 `## <version>` 段落放進
 GitHub Release。較舊的版本留在 git 歷史，`git log -- docs/CHANGELOG.md` 可回溯。
 
+## 0.4.13 - 2026-12-15
+
+### 修正（0.4.10 的 CI 回歸；0.4.10–0.4.12 未發佈，功能與 0.4.13 相同）
+
+- 傳統文字框（沒有 InputScope 屬性的 Edit／RichEdit，例如記事本）與 IMM32 相容層（傳統 EDIT 經系統相容層）的第一鍵被隱私政策誤擋：宿主以非同步回覆或讀不到 InputScope 時，改以焦點的原生 EDIT 樣式同步判定欄位；判不出來者仍維持封鎖
+- Windows 的 TSF service 測試在 fail-closed 隱私政策下失敗；只改測試替身，政策未改
+- `candidate_golden` 在 CI（沒有本機讀音快取）少了 20 題；沒有讀音檔時改用 fixture 記錄的按鍵與 `sets/daily.txt` 目標句
+- `ht-settings` 一個 POSIX 專屬測試在 Windows 失敗；狀態斷言照平台分岔
+- 安裝器 `ht-tip-register` 的分類測試期望仍是 6 個分類（實際 7 個，含 SECUREMODE）；已同步
+
 ## 0.4.12 - 2026-12-15
 
 ### 修正（0.4.10 的 CI 回歸；0.4.10／0.4.11 未發佈，功能與 0.4.12 相同）
