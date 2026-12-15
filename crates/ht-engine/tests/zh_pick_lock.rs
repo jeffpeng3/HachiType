@@ -82,6 +82,9 @@ fn digit_run_raw_pick_survives_next_pick() {
 /// 與 `digit_run_raw_pick_survives_next_pick` 同一個行為契約（手選音節固定），
 /// 但走漢字候選路徑（`picked_zh`，修正前已綠）；當迴歸保衛，確認本修法改動
 /// `apply_typed_action` 的 `literal_spans` 處理沒有弄壞漢字手選路徑。
+///
+/// 第一個音節要用空白補一聲完成：沒打聲調的注音不是完整音節，候選窗只有
+/// 字面（見 `tone_contract.rs`），不能拿未完成注音當漢字候選的來源。
 #[test]
 fn digit_run_han_pick_survives_next_pick() {
     let Some(data) = support::data() else {
@@ -89,7 +92,14 @@ fn digit_run_han_pick_survives_next_pick() {
         return;
     };
     let mut s = base(data);
-    type_digits(&mut s, "20030704");
+    type_digits(&mut s, "20");
+    s.press(Key::new(KeyCode::Space, None, false));
+    type_digits(&mut s, "030704");
+    assert_eq!(
+        s.preedit(),
+        "單俺ㄢ˙案",
+        "打完 20 ＋空白＋030704 的預設顯示"
+    );
     for _ in 0..6 {
         arrow_left(&mut s);
     }
