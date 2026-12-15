@@ -21,11 +21,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ht_core::personal::{PersonalError, PersonalStore};
 use ht_core::session::{Session, SessionConfig};
-use ht_core::{Key, KeyCode, Mode, Snapshot};
+use ht_core::{Mode, Snapshot};
 use ht_settings::keybinds::Chord;
 
 pub mod config;
 mod config_watch;
+pub mod host;
 pub mod loader;
 mod personal_merge;
 pub mod supervise;
@@ -1452,7 +1453,12 @@ fn apply(session: &mut Session, request: Request, policy: Apply) -> Response {
 
 fn apply_request(session: &mut Session, request: Request, policy: Apply) -> Response {
     match request {
-        Request::Key { key } => apply_key(session, key, policy),
+        Request::Key { key } => match host::apply_key(session, key) {
+            host::KeyOutcome::Committed { text } => committed_response(session, text),
+            host::KeyOutcome::Handled { snapshot, handled } => {
+                applied_state_with_handled(*snapshot, handled, policy)
+            }
+        },
         Request::Literal { text, .. } => {
             if let Some(response) = check_len("literal", text.len(), MAX_LITERAL_BYTES) {
                 return response;
@@ -1461,36 +1467,21 @@ fn apply_request(session: &mut Session, request: Request, policy: Apply) -> Resp
             applied_state(session.literal(&text), policy)
         }
         Request::Idle { .. } => {
-            // 注音 settle 整句重解：停頓計時器到期時送背景重解，並收已完成的
-            // 結果套用。「下一鍵之前套用」由 `press` 入口的 `apply_pending` 收。
-            // 未停頓（距上次輸入 < idle_threshold）或防護成立時不動。
-            session.zh_settle_idle();
-            session.zh_settle_apply_pending();
-            let before = session.snapshot();
-            let after = session.ja_live_idle();
-            // 重繪失敗（模型失敗、逾時、沒有結果）不得清空非空組字。
-            // 空字串只能是「本來就沒有組字」；有組字時回報目前的畫面。
-            if before.composing() && !after.composing() && after.preedit.is_empty() {
-                return applied_state_with_handled(before, false, policy);
-            }
-            applied_state(after, policy)
+            let (snapshot, handled) = host::apply_idle(session);
+            applied_state_with_handled(snapshot, handled, policy)
         }
         Request::Snapshot => applied_state(session.snapshot(), policy),
         Request::Commit => {
             let text = session.commit();
             committed_response(session, text)
         }
-        Request::Select { index } => match session.choose_candidate(index) {
+        Request::Select { index } => match host::apply_select(session, index) {
             // 選單與一次插入的候選已排進待提交區；Select 本身就要把字送出去，
             // 不能留給下一個按鍵。
-            Some(_) if session.has_pending_commit() => {
-                let text = session.commit();
-                committed_response(session, text)
+            host::SelectOutcome::Committed { text } => committed_response(session, text),
+            host::SelectOutcome::Applied { snapshot, handled } => {
+                applied_state_with_handled(*snapshot, handled, policy)
             }
-            Some(snapshot) => applied_state(snapshot, policy),
-            // 越界是合法的「點到已消失的候選」：保留目前組字。live 明確標成
-            // 沒處理，外殼才不會清掉畫面；replay 沒有外殼，只回 Ack。
-            None => applied_state_with_handled(session.snapshot(), false, policy),
         },
         Request::OutputSimplified { on } => {
             session.set_output_simplified(on);
@@ -1505,80 +1496,6 @@ fn apply_request(session: &mut Session, request: Request, policy: Apply) -> Resp
             }
         }
     }
-}
-
-fn apply_key(session: &mut Session, key: Key, policy: Apply) -> Response {
-    let enters = key.code == KeyCode::Enter;
-    let tab = key.code == KeyCode::Tab;
-    if key.alt {
-        // Alt 是外殼的快捷鍵空間；即使沒命中也不進 `press()`，日文 lane
-        // grace 不能跨過這個非羅馬字事件。
-        session.clear_ja_lane_grace();
-        return applied_state_with_handled(session.snapshot(), false, policy);
-    }
-    // 這一鍵進來前是否在組字。刪除鍵把組字刪光時 preedit 會變空，外殼不能
-    // 再靠「preedit 非空」推斷這一鍵有沒有被吃掉。候選窗／選單開著時
-    // preedit 也是空，所以要和 TSF 的 `composing()` 一樣把 candidates 算進來。
-    let before = session.snapshot();
-    let composing = before.composing();
-    let deleting = matches!(key.code, KeyCode::Backspace | KeyCode::Delete);
-    let snapshot = session.press(key);
-    // 實機診斷：候選窗開著時記錄 target 的顯示字元範圍與 keys，才看得出 ↓
-    // 是鎖在單一 unit 還是整段。只在 debug log 出現。
-    if let Some((start, len, target_keys)) = session.candidate_target() {
-        log::debug!(
-            "候選 target rune={start} len={len} keys={target_keys} cursor_rune={}",
-            snapshot.cursor_rune
-        );
-    }
-    if tab && !session.last_key_consumed() {
-        return applied_state_with_handled(snapshot, false, policy);
-    }
-    if enters {
-        // 候選窗開著時的 Enter 只套用高亮候選、關窗，組字還留著；這時
-        // commit 會把整段組字直接送出去，等組字真的結束（第二次 Enter 或
-        // 沒有候選窗）才走原本的送出。
-        if snapshot.composing() {
-            return applied_state_with_handled(snapshot, true, policy);
-        }
-        let text = session.commit();
-        if !text.is_empty() {
-            return committed_response(session, text);
-        }
-        // 第二道防線：進來時明明在組字，這一鍵卻沒有組字也沒有可送出文字
-        // （例如上游剛被清空）。不能回 handled=false，否則外殼會把 Enter
-        // 交給應用程式而多出一個換行。
-        if composing {
-            return applied_state_with_handled(snapshot, true, policy);
-        }
-    }
-    if composing && deleting {
-        return applied_state_with_handled(snapshot, true, policy);
-    }
-    // 直接送出的按鍵（Shift＋符號、選單候選）在核心已排進待提交區；引擎
-    // 要回 Committed，外殼才會把字元送進文件，不會把它當成另一段組字。
-    // Enter 已由上面的分支處理。
-    if !enters && session.has_pending_commit() && !snapshot.composing() {
-        let text = session.commit();
-        if !text.is_empty() {
-            return committed_response(session, text);
-        }
-    }
-    // 局部選字只送出候選的 unit range，其餘組字還在；這種 pending 仍要
-    // 立即回 Committed，不能等下一次 Enter。
-    if !enters && session.has_pending_commit() && session.pending_commit_keeps_composition() {
-        let text = session.commit();
-        if !text.is_empty() {
-            return committed_response(session, text);
-        }
-    }
-    // 沒有組字、這一鍵也沒讓畫面進入組字或改變任何可見狀態（方向鍵、
-    // Home／End、沒有組字時的 Backspace／Delete 等）就交還外殼。舊版外殼
-    // 靠 preedit 推斷時也是這個結果；現在由引擎明確回 handled=false。
-    if !composing && !snapshot.composing() && snapshot == before {
-        return applied_state_with_handled(snapshot, false, policy);
-    }
-    applied_state(snapshot, policy)
 }
 
 /// 快捷鍵命中：live 與 replay 都執行同一個 action，再依 policy 決定回應。
@@ -1925,7 +1842,7 @@ pub enum ServeError {
 mod tests {
     use super::*;
     use ht_core::learn::writer::{self, HierarchyKind, LearnOp};
-    use ht_core::Key;
+    use ht_core::{Key, KeyCode};
     use ht_proto::message::read_message;
     use std::io::Cursor;
 

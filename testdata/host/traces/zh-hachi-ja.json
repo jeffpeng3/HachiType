@@ -1,0 +1,111 @@
+{
+  "name": "zh-hachi-ja",
+  "description": "日文 lane：hachi 逐鍵組字、↓ 開候選窗、兩段式 Enter（v0.4.13 實機清單）。第一鍵在混打推斷成注音 lane，第二鍵起走日文羅馬字，這是既有行為。",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "h"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄘ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "a"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "は"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "c"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "hac"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "h"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "hach"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "i"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "8",
+        "candidates": [
+          "8",
+          "鉢",
+          "ハチ",
+          "蜂",
+          "は血"
+        ],
+        "composing": true
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "down"
+      },
+      "expect": {
+        "navigating": true,
+        "preedit": "8",
+        "candidates_contain": [
+          "8",
+          "鉢",
+          "ハチ",
+          "蜂",
+          "は血",
+          "８"
+        ]
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "enter"
+      },
+      "expect": {
+        "action": "consume",
+        "navigating": false,
+        "composing": true,
+        "preedit": "8"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "enter"
+      },
+      "expect": {
+        "action": "consume",
+        "committed": "8",
+        "composing": false,
+        "preedit": ""
+      }
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "name": "zh-digits-20030704",
+  "description": "注音 lane 打數字串 20030704：逐音節保留按鍵與讀音，未轉換的音節照注音顯示",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "2"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "0"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉㄢ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "0"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉㄢㄢ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "3"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉㄢ俺"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "0"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉㄢ俺ㄢ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "7"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉㄢ俺ㄢ˙"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "0"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉㄢ俺ㄢ˙ㄢ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "4"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄉㄢ俺ㄢ˙案",
+        "candidates_contain": [
+          "案",
+          "20030704",
+          "按",
+          "岸",
+          "暗",
+          "黯"
+        ]
+      }
+    }
+  ]
+}

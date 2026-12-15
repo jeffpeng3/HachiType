@@ -1,0 +1,63 @@
+{
+  "name": "zh-number-select",
+  "description": "候選窗開著時按數字選字：數字要進引擎選候選（這裡選第 2 項＝原始輸入 ji3），不能當字面",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "j"
+      },
+      "expect": {
+        "action": "consume"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "i"
+      },
+      "expect": {
+        "action": "consume"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "3"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "我",
+        "candidates_contain": [
+          "我",
+          "ji3"
+        ]
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "down"
+      },
+      "expect": {
+        "navigating": true,
+        "candidates_contain": [
+          "我",
+          "ji3"
+        ]
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "2"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "navigating": false,
+        "preedit": "ji3"
+      }
+    }
+  ]
+}

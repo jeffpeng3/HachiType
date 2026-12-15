@@ -1,0 +1,102 @@
+{
+  "name": "shift-caps-routing",
+  "description": "Shift／Caps 基本路由：單按右 Shift 切中英、組字中的 Shift＋字母走字面、Caps Lock 的字母用基礎小寫送引擎",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "named": {
+          "shift": "right"
+        },
+        "time_ms": 0
+      },
+      "expect": {
+        "route": "pass",
+        "english": false
+      }
+    },
+    {
+      "event": {
+        "kind": "key_up",
+        "named": {
+          "shift": "right"
+        },
+        "time_ms": 100
+      },
+      "expect": {
+        "action": "consume",
+        "english": true
+      }
+    },
+    {
+      "event": {
+        "kind": "key_up",
+        "named": {
+          "shift": "right"
+        },
+        "time_ms": 150
+      },
+      "expect": {
+        "action": "pass",
+        "english": true
+      }
+    },
+    {
+      "event": {
+        "kind": "toggle"
+      },
+      "expect": {
+        "action": "consume",
+        "english": false
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "j"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄨ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "J",
+        "modifiers": {
+          "shift": true
+        }
+      },
+      "expect": {
+        "route": "literal",
+        "action": "consume",
+        "preedit": "ㄨJ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "escape"
+      },
+      "expect": {
+        "action": "consume",
+        "preedit": "",
+        "composing": false
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "J",
+        "caps": true
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄨ"
+      }
+    }
+  ]
+}

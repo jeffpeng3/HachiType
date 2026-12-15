@@ -1,0 +1,55 @@
+{
+  "name": "zh-zhi-run",
+  "description": "連打 ㄓ 未打聲調：↓ 開窗只出字面候選，不得把未完成注音解成漢字（v0.4.13 實機 bug）",
+  "steps": [
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄓㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "text": "5"
+      },
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄓㄓㄓ"
+      }
+    },
+    {
+      "event": {
+        "kind": "key",
+        "named": "down"
+      },
+      "expect": {
+        "navigating": true,
+        "candidates": [
+          "ㄓ",
+          "5",
+          "555"
+        ],
+        "candidates_all_literal": true,
+        "highlighted": 0
+      }
+    }
+  ]
+}
