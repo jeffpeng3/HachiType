@@ -36,7 +36,7 @@ use crate::log::{self, guarded, object_created, object_destroyed, zdebug, zlog};
 // 欄位政策（`Field`）與「讀不到 InputScope」時的判斷放在 `field_policy`：那份
 // 不碰 Win32，Linux 也編、也測。
 pub use crate::field_policy::Field;
-use crate::field_policy::{legacy_field, FocusKind, FocusObservation};
+use crate::field_policy::{legacy_field, unresolved_field, FocusKind, FocusObservation};
 
 /// probe 失敗時寫入診斷 log 的呼叫端上下文：哪個 callback、哪個鍵、啟用旗標。
 /// 只影響紀錄內容，不影響欄位判斷；測試用 [`Default`] 帶空值。
@@ -302,9 +302,9 @@ fn disabled_field(ctx: &ITfContext, key: usize, cache: bool) -> Option<Field> {
 ///
 /// 先檢查明確停用的 context（不受 cache 影響），再查 [`FIELD_CACHE`]（key 是 ITfContext，
 /// 不同欄位分開）：只有明確的 `Blocked` 會命中，`Open`／`Private` 每次都重查。cache miss 才
-/// probe。probe 用 `TF_ES_ASYNCDONTCARE`：宿主同步完成時 [`ScopeProbe`] 直接更新 cache；回
-/// `TF_S_ASYNC` 時還沒有結果，fail-closed。讀不到（宿主拒絕、Com 錯誤、沒有焦點文件）
-/// 同樣 fail-closed，下次按鍵再試。
+/// probe。probe 用 `TF_ES_ASYNCDONTCARE`：宿主同步完成時 [`ScopeProbe`] 直接更新 cache；
+/// 沒有結果時（`TF_S_ASYNC`、讀不到、宿主拒絕）改用焦點同步判得的明確欄位
+/// （[`crate::field_policy::unresolved_field`]），判不出才 fail-closed，下次按鍵再試。
 pub fn field_at(
     ctx: Option<&ITfContext>,
     client: u32,
@@ -412,8 +412,9 @@ fn toggle_allowed(probed: Option<Field>) -> bool {
 /// 用 edit session 讀 InputScope：密碼、PIN 與 IS_PRIVATE 由 [`ScopeProbe`] 判斷並更新 cache；
 /// 停用與唯讀已在 [`field_at`] 的 [`disabled_field`] 先擋下。沒有 InputScope 屬性
 /// 的舊程式由 [`focus_observation`]＋[`crate::field_policy::legacy_field`] 依原生樣式／MSAA
-/// 判定（IMM32／CUAS 的暫時 context 用焦點的原生 EDIT）；真的讀不到
-/// （宿主拒絕、讀不到選取範圍或 scope 內容）視為不確定：Private 分類、第一鍵 Blocked。
+/// 判定（IMM32／CUAS 的暫時 context 用焦點的原生 EDIT）。沒有結果時（宿主回 `TF_S_ASYNC`、
+/// 讀不到選取範圍或 scope 內容、拒絕 edit session）走 [`unresolved`]：焦點同步判得出明確
+/// 欄位就採用，判不出才視為不確定（Private 分類、第一鍵 Blocked）。
 /// `key` 是這個 context 的 cache key，`generation` 是 probe 開始時的 epoch，交給
 /// [`ScopeProbe`] 在非同步 callback 回來時驗過期。
 fn probe(
@@ -438,33 +439,62 @@ fn probe(
             cache,
         });
         let edit: ITfEditSession = probe.to_interface();
+        let no_result = || unresolved(ctx, context, key, generation, for_hotkey);
         match ctx.RequestEditSession(client, &edit, TF_ES_ASYNCDONTCARE | TF_ES_READ) {
-            // 宿主選擇非同步：DoEditSession 稍後更新 cache。現在是不確定，
-            // fail-closed：第一鍵擋下不送引擎，之後 Private。
-            Ok(hr) if hr == TF_S_ASYNC => uncertain_field(key, generation, for_hotkey),
+            // 宿主選擇非同步：DoEditSession 稍後才跑，現在拿不到 InputScope。
+            Ok(hr) if hr == TF_S_ASYNC => no_result(),
             // 同步完成：DoEditSession 已在 host 端跑過並寫入 cache，讀它的結果。
             // 結果若是不確定降級的 Private，第一鍵同樣擋下。
             Ok(hr) if hr.is_ok() => {
                 if probe.uncertain.get() {
-                    uncertain_field(key, generation, for_hotkey)
+                    no_result()
                 } else {
                     probe.field.get()
                 }
             }
-            // 讀不到（host 拒絕鎖／COM 錯誤）：不確定，fail-closed。
+            // 讀不到（host 拒絕鎖／COM 錯誤）：焦點判得出明確欄位就採用，判不出才 fail-closed。
             Ok(hr) => {
                 unreadable(hr, client, ui_less, context);
-                uncertain_field(key, generation, for_hotkey)
+                no_result()
             }
             Err(error) => {
                 unreadable(error.code(), client, ui_less, context);
-                uncertain_field(key, generation, for_hotkey)
+                no_result()
             }
         }
     }
 }
 
-/// 讀不到欄位政策（宿主拒絕同步唯讀鎖，或讀 InputScope 時出錯）：按鍵放行、熱鍵照常切換（#164）。
+/// 拿不到 InputScope 的結果時的欄位：焦點的原生樣式／MSAA 是同步讀得到的事實，判得出明確
+/// 的 Open／Blocked（IMM32／CUAS 暫時 context 的原生 EDIT 走 [`imm32_edit_focus`]）就採用，
+/// 不必等非同步 edit session；判不出（`None`）才由 [`uncertain_field`] fail-closed。
+///
+/// 觀察值不寫 cache：權威結果是 Open 時本來就不快取，觀察值判出的 Blocked 會蓋不掉，欄位就
+/// 永遠擋著（例如唯讀 EDIT 之後改成一般樣式）。非同步結果回來時，`ScopeProbe` 的
+/// `DoEditSession` 仍依 generation 更新 cache。
+fn unresolved(
+    ctx: &ITfContext,
+    context: &ProbeContext,
+    key: usize,
+    generation: u64,
+    for_hotkey: bool,
+) -> Field {
+    match unresolved_field(focus_observation(ctx)) {
+        Some(field) => {
+            zlog!(
+                "field probe 無 InputScope 結果 callback={} field={:?} ctx={:#x} source=focus",
+                context.callback,
+                field,
+                key
+            );
+            field
+        }
+        None => uncertain_field(key, generation, for_hotkey),
+    }
+}
+
+/// 讀不到欄位政策（宿主拒絕同步唯讀鎖，或讀 InputScope 時出錯）：焦點判得出明確欄位就用它，
+/// 判不出時按鍵放行、熱鍵照常切換（#164）。
 /// 記錄完整上下文讓使用者跑一次就能看出是哪個 callback、哪個鍵被拒：
 /// HRESULT、callback、vk、client、ui_less、activate_flags。
 /// 預設在 tsf.log 每個行程、每種組合記一次（最多 32 則）。
@@ -485,7 +515,7 @@ fn unreadable(hr: windows_core::HRESULT, client: u32, ui_less: bool, context: &P
         context.activate_flags
     );
     log::once(&format!(
-        "欄位政策：讀不到（{}），按鍵放行給程式、Ctrl＋Space 照常切換 exe={}",
+        "欄位政策：讀不到（{}），改用焦點視窗的樣式判定、判不出才放行給程式 exe={}",
         detail,
         log::exe_name()
     ));

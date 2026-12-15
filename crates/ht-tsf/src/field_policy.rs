@@ -78,6 +78,24 @@ pub(crate) fn legacy_field(observation: FocusObservation) -> Option<Field> {
     trusted.then_some(field)
 }
 
+/// `RequestEditSession` 沒有給出 InputScope 的結果時的欄位政策：宿主選擇非同步
+/// （`TF_S_ASYNC`，`DoEditSession` 稍後才跑）、讀不到選取範圍或 scope 內容、或直接拒絕
+/// edit session，當下都拿不到結果，但焦點的原生樣式／MSAA 是同步讀得到的事實。
+///
+/// 判得出明確的 `Open`／`Blocked` 就採用它（IMM32／CUAS 暫時 context 的原生 EDIT 走
+/// [`legacy_field`] 的 native EDIT 路徑），呼叫端不必等排水；`Private`（自訂欄位、XAML
+/// island 沒開預測）與 `None` 仍回 `None`：只知道「大概是自訂欄位」時維持 SEC-11 的
+/// fail-closed（第一鍵 Blocked、之後 Private）。
+pub(crate) fn unresolved_field(observation: Option<FocusObservation>) -> Option<Field> {
+    match legacy_field(observation?)? {
+        // 原生樣式、MSAA 或文件畫布已經說清楚按鍵會進哪種欄位。
+        field @ (Field::Open | Field::Blocked) => Some(field),
+        // `Private` 是「自訂欄位／只知道大概可編輯」那一邊：沒有 InputScope 的結果時照舊
+        // fail-closed，等真正的結果或下一鍵再決定。
+        Field::Private => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +158,98 @@ mod tests {
         // 暫時 context：焦點對不上 view 時不能拿焦點視窗猜欄位。
         assert_eq!(legacy_field(observation(false, false, edit(true))), None);
         assert_eq!(legacy_field(observation(false, false, edit(false))), None);
+    }
+
+    #[test]
+    fn missing_inputscope_result_uses_a_definite_native_edit_style() {
+        // install-smoke 第 13 項：CUAS 的 EDIT context 對同步唯讀 edit session 回
+        // TF_S_ASYNC（也可能讀不到選取範圍）。焦點是 IMM32 暫時 context 的原生 EDIT 時，
+        // 原生樣式同步讀得到，不必等排水：一般 EDIT 第一鍵就進引擎（不能變成字面 `j`）。
+        assert_eq!(
+            unresolved_field(Some(observation(false, true, edit(true)))),
+            Some(Field::Open),
+            "IMM32 相容層的一般 EDIT：第一鍵要進引擎"
+        );
+        // 密碼／唯讀樣式同步判得出來，每一鍵都擋。
+        assert_eq!(
+            unresolved_field(Some(observation(false, true, edit(false)))),
+            Some(Field::Blocked),
+            "IMM32 相容層的密碼 EDIT：不必等排水就擋"
+        );
+        // 焦點屬於這個 context 的 view 時也一樣：原生 EDIT、OneNote 的文件畫布、
+        // 開了文字預測的 XAML 文字框。
+        assert_eq!(
+            unresolved_field(Some(observation(true, false, edit(true)))),
+            Some(Field::Open)
+        );
+        assert_eq!(
+            unresolved_field(Some(observation(true, false, FocusKind::DocumentCanvas))),
+            Some(Field::Open)
+        );
+        assert_eq!(
+            unresolved_field(Some(observation(
+                true,
+                false,
+                FocusKind::XamlIsland {
+                    touch_prediction: true
+                }
+            ))),
+            Some(Field::Open)
+        );
+        // MSAA 標成保護的自訂密碼欄：明確 Blocked。
+        assert_eq!(
+            unresolved_field(Some(observation(
+                true,
+                false,
+                FocusKind::Other { msaa_secret: true }
+            ))),
+            Some(Field::Blocked)
+        );
+    }
+
+    #[test]
+    fn missing_inputscope_result_stays_fail_closed_for_unknown_fields() {
+        // 讀不到焦點視窗（沒有焦點、焦點屬於別的行程）：還是不確定。
+        assert_eq!(unresolved_field(None), None);
+        // Chromium 的 0xc 不是 IMM32 相容層、焦點又對不上 view：不拿焦點視窗猜欄位。
+        assert_eq!(
+            unresolved_field(Some(observation(false, false, edit(true)))),
+            None
+        );
+        assert_eq!(
+            unresolved_field(Some(observation(false, false, edit(false)))),
+            None
+        );
+        // IMM32 程式的畫布（焦點不是原生 EDIT）：不知道按鍵會進哪裡。
+        assert_eq!(
+            unresolved_field(Some(observation(
+                false,
+                true,
+                FocusKind::Other { msaa_secret: false }
+            ))),
+            None
+        );
+        // 自訂欄位與關掉預測的 XAML 文字框是 Private（不學習、不讀前文），不是明確的
+        // Open／Blocked：沒有 InputScope 的結果時照舊 fail-closed（第一鍵 Blocked、
+        // 之後 Private）。
+        assert_eq!(
+            unresolved_field(Some(observation(
+                true,
+                false,
+                FocusKind::Other { msaa_secret: false }
+            ))),
+            None
+        );
+        assert_eq!(
+            unresolved_field(Some(observation(
+                true,
+                false,
+                FocusKind::XamlIsland {
+                    touch_prediction: false
+                }
+            ))),
+            None
+        );
     }
 
     #[test]
