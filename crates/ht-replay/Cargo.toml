@@ -1,0 +1,35 @@
+[package]
+name = "ht-replay"
+description = "開發期 replay／fixture runner：按鍵序列 → fixture、重播、比對 engine 輸出"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# 開發工具開關：CLI bin 標 required-features = ["dev"]，出貨建置
+# （cargo build --release --workspace，不帶 feature）不會建它，也不會把它放進
+# target/release 或 installer 的出貨清單。lib 本身是 dev crate，跟著 workspace
+# 編，但不進任何出貨 bin。
+dev = []
+
+# 自動探索的 bin 沒有地方掛 required-features，所以明列 [[bin]]。
+[[bin]]
+name = "ht-replay"
+path = "src/bin/ht-replay.rs"
+required-features = ["dev"]
+
+[dependencies]
+ht-core = { path = "../ht-core" }
+ht-engine = { path = "../ht-engine" }
+ht-proto = { path = "../ht-proto" }
+# 設定常數（`ja_learning`、`toggle_key` 等）；不另外抄字串。
+ht-settings = { path = "../ht-settings" }
+# 資料根目錄推導（HT_TESTDATA／repo 兄弟目錄）與引擎令牌池。
+ht-testdata = { path = "../ht-testdata" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# 整合測試直接走上面這幾個 crate，沒有額外 dev 相依。

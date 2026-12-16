@@ -3924,6 +3924,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ht-replay"
+version = "0.4.13"
+dependencies = [
+ "anyhow",
+ "ht-core",
+ "ht-engine",
+ "ht-proto",
+ "ht-settings",
+ "ht-testdata",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ht-settings"
 version = "0.4.13"
 dependencies = [

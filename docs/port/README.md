@@ -45,6 +45,7 @@
 | 文件 | 內容 |
 |---|---|
 | [`testing.md`](testing.md) | nextest、doctest、內圈 `test-plan.sh` 與 gate |
+| [`replay.md`](replay.md) | 開發期 replay／fixture：fixture 與 trace 格式、adapter／raw driver、`ht-replay` CLI、interactive repl、`fixture_editor.py` |
 | [`mbx.md`](mbx.md) | clippy／check 的共用編譯快取 |
 | [`toolchain-pin.md`](toolchain-pin.md) | Rust 工具鏈固定與升級流程 |
 

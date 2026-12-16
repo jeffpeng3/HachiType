@@ -1,0 +1,98 @@
+{
+  "format": "hachitype-replay-fixture",
+  "format_version": 1,
+  "name": "zh-555-select",
+  "description": "注音 5553 → ↓ 開候選窗 → 用 observation 選第 2 個候選（非首選）→ Enter 送出。示範 select 步驟與候選不是首選的紀錄。",
+  "source": {
+    "kind": "trace",
+    "note": "testdata/host/traces/zh-tone-completes.json 的序列加上選候選"
+  },
+  "driver": "adapter",
+  "settings": {},
+  "steps": [
+    {
+      "key": "5",
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓ"
+      }
+    },
+    {
+      "key": "5",
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓ"
+      }
+    },
+    {
+      "key": "5",
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓㄓ"
+      }
+    },
+    {
+      "key": "3",
+      "note": "聲調鍵完成音節，候選出現",
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓ只",
+        "candidates_contain": [
+          "只"
+        ],
+        "composing": true
+      }
+    },
+    {
+      "key": "Down",
+      "expect": {
+        "preedit": "ㄓㄓ只",
+        "candidates_contain": [
+          "只",
+          "子",
+          "指",
+          "止"
+        ],
+        "navigating": true
+      }
+    },
+    {
+      "select": 2,
+      "note": "選第 2 個候選（0 起算）＝「子」；首選是「只」，所以這是非首選的紀錄",
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄓㄓ子",
+        "composing": true,
+        "committed": "",
+        "selected_index": 2,
+        "candidate_count": 74,
+        "first_choice": "只",
+        "selected": "子"
+      },
+      "observed": {
+        "route": "none",
+        "action": "consume",
+        "preedit": "ㄓㄓ子",
+        "composing": true,
+        "handled": true,
+        "revision": 6,
+        "selection": {
+          "index": 2,
+          "candidate_count": 74,
+          "first_choice": "只",
+          "selected": "子"
+        }
+      }
+    },
+    {
+      "key": "Enter",
+      "expect": {
+        "action": "consume",
+        "preedit": "",
+        "committed": "ㄓㄓ子",
+        "document": "ㄓㄓ子"
+      }
+    }
+  ],
+  "expect_document": "ㄓㄓ子"
+}
