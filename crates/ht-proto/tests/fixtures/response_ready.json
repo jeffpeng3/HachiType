@@ -1,6 +1,6 @@
 {
   "op": "ready",
-  "protocol": 7,
+  "protocol": 8,
   "engine": "ht-engine/0.1.0",
   "session": 1
 }

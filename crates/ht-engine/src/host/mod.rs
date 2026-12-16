@@ -82,7 +82,7 @@ pub struct HostConfig {
     pub keybinds: BTreeMap<String, String>,
     /// Ctrl＋標點打全形。
     pub ctrl_punct: bool,
-    /// 引擎額外認得的 Ctrl＋標點字元（`ctrl_punctuation_keys`）。
+    /// 引擎認得的 Ctrl＋標點字元清單（`ctrl_punctuation_keys`）。
     pub ctrl_punct_keys: String,
     /// 可否送 #123 的新鍵名（Shift＋方向鍵／刪除鍵）。
     pub vocab_keys: bool,
@@ -125,7 +125,13 @@ impl HostConfig {
                 style.mixed_input,
                 &style.emoji_shortcut,
             )),
+            shift_space: matches!(
+                style.rules.shift_space.as_str(),
+                "fullwidth" | "space" | "single"
+            ),
             ctrl_punct: config.ctrl_punct,
+            ctrl_punct_keys: ",.';?!:()".to_string(),
+            vocab_keys: true,
             convert_keys: true,
             ..Self::default()
         }
@@ -147,10 +153,10 @@ impl HostConfig {
             },
             keybinds: effective.bindings.clone(),
             ctrl_punct: effective.ctrl_punctuation,
-            ctrl_punct_keys: String::new(),
-            vocab_keys: false,
+            ctrl_punct_keys: effective.ctrl_punctuation_keys.clone(),
+            vocab_keys: effective.vocab_keys,
             convert_keys: true,
-            shift_space: false,
+            shift_space: effective.shift_space,
         }
     }
 
@@ -243,5 +249,45 @@ mod tests {
             effective.bindings.len(),
             "快捷鍵表原樣帶進 frontend"
         );
+        assert!(host.vocab_keys, "引擎認得 #123 新鍵名");
+        assert_eq!(host.ctrl_punct_keys, effective.ctrl_punctuation_keys);
+        assert!(
+            route::ctrl_punct_known("Ctrl+:", &host.ctrl_punct_keys),
+            "Ctrl+: ( ) 由設定來源帶進 frontend"
+        );
+        assert!(!host.shift_space, "預設風格 shift_space=disabled");
+    }
+
+    #[test]
+    fn effective_settings_carry_shift_space_from_the_active_profile() {
+        let goos = crate::config::platform_goos();
+        let mut settings = ht_settings::settings::Settings::default_for_platform(goos);
+        settings
+            .profile_action(
+                ht_settings::profiles::ProfileAction::Select,
+                "microsoft",
+                "",
+                goos,
+            )
+            .expect("選用微軟風格");
+        let effective =
+            crate::config::effective(&settings, &crate::config::Overrides::default(), goos);
+        assert!(effective.shift_space, "微軟風格的 shift_space 是 fullwidth");
+        let host = HostConfig::from_effective(&effective);
+        assert!(host.shift_space, "Shift+Space 要由設定來源帶進 frontend");
+        assert!(host.vocab_keys);
+        assert!(route::ctrl_punct_known("Ctrl+:", &host.ctrl_punct_keys));
+    }
+
+    #[test]
+    fn session_config_carries_host_capabilities() {
+        let mut config = SessionConfig::default();
+        config.style.rules.shift_space = "fullwidth".to_string();
+        config.ctrl_punct = true;
+        let host = HostConfig::from_session_config(&config);
+        assert!(host.shift_space);
+        assert!(host.vocab_keys);
+        assert!(host.ctrl_punct);
+        assert!(route::ctrl_punct_known("Ctrl+(", &host.ctrl_punct_keys));
     }
 }

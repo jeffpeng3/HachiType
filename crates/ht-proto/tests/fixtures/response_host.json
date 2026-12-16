@@ -1,0 +1,16 @@
+{
+  "op": "host",
+  "frame": {
+    "route": "key",
+    "action": "consume",
+    "state": {
+      "op": "state",
+      "preedit": "ㄨ",
+      "cursor": 1,
+      "candidates": [],
+      "cursor_rune": 1,
+      "handled": true
+    },
+    "revision": 1
+  }
+}

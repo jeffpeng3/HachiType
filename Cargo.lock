@@ -3917,6 +3917,7 @@ name = "ht-proto"
 version = "0.4.13"
 dependencies = [
  "ht-core",
+ "ht-settings",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

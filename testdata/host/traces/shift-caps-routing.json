@@ -24,7 +24,7 @@
         "time_ms": 100
       },
       "expect": {
-        "action": "consume",
+        "action": "pass",
         "english": true
       }
     },

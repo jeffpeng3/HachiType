@@ -32,8 +32,8 @@ mod personal_merge;
 pub mod supervise;
 use ht_proto::message::ProtoError;
 use ht_proto::{
-    write_message, ErrorCode, FrameReader, HealthInfo, Request, RequestEnvelope, Response,
-    ResponseEnvelope, MAX_LITERAL_BYTES, PROTOCOL_VERSION,
+    write_message, ErrorCode, FrameReader, HealthInfo, HostEvent, Request, RequestEnvelope,
+    Response, ResponseEnvelope, MAX_LITERAL_BYTES, PROTOCOL_VERSION,
 };
 
 /// 回報給 wrapper 的引擎識別字串。
@@ -258,7 +258,7 @@ impl Drop for ActiveGuard {
 
 /// 只屬於一條 worker thread 的 session。永遠不跨 thread 移動。
 struct LocalState {
-    sessions: HashMap<u64, Session>,
+    sessions: HashMap<u64, host::HostSession>,
     /// 各 session 建立時從共用 store 取得的快照。回寫時用來算增量，避免重複累加。
     personal_baseline: HashMap<u64, PersonalStore>,
     epoch: u64,
@@ -532,7 +532,11 @@ impl Engine {
             );
         }
         let baseline = session.personal().clone();
-        engine.local.sessions.insert(1, session);
+        let config = host::HostConfig::from_session(&session);
+        engine
+            .local
+            .sessions
+            .insert(1, host::HostSession::new(session, config));
         engine.local.personal_baseline.insert(1, baseline);
         engine
     }
@@ -694,9 +698,21 @@ impl Engine {
                         .and_then(|chord| keymap.get(&chord).copied()),
                     _ => None,
                 };
-                self.apply_to_session(to, Some(request), |session| match action {
-                    Some(action) => apply_keymap(session, action, Apply::replay()),
-                    None => apply(session, logged, Apply::replay()),
+                // Host／Toggle 由 HostSession 自己維護 presented（blocked 欄位
+                // 是空畫面）；重播後不得用核心快照回寫，否則 Probe／Select 會
+                // 在密碼欄位露出引擎端保留的組字。舊 Request op 仍要同步，
+                // 讓後續 Host 事件看到正確畫面。
+                let sync_presented = !matches!(&request, Request::Host { .. } | Request::Toggle);
+                self.apply_to_session(to, Some(request), sync_presented, |session| match action {
+                    Some(action) => apply_keymap(session.core_mut(), action, Apply::replay()),
+                    None => match logged {
+                        Request::Host { event } => replay_host(session, event),
+                        Request::Toggle => {
+                            session.toggle();
+                            Response::Acknowledged { session: 0 }
+                        }
+                        other => apply(session.core_mut(), other, Apply::replay()),
+                    },
                 })
             })
             .collect()
@@ -755,7 +771,8 @@ impl Engine {
         let id = lock(&self.shared).current.get(&self.conn).copied();
         if let Some(id) = id {
             if let Some(session) = self.local.sessions.get_mut(&id) {
-                session.reset();
+                session.core_mut().reset();
+                session.sync_presented();
             }
             let mut registry = lock(&self.shared);
             if let Some(meta) = registry.meta.get_mut(&id) {
@@ -838,6 +855,26 @@ impl Engine {
                     bindings,
                 }
             }
+            Request::Host { event } => {
+                // 新協定：原始 host 事件交給這條 session 的 HostSession（與舊
+                // Request op 共用同一個核心 Session，不另存第二份會漂移的狀態）。
+                // Probe 不改狀態、不進 replay log；其餘事件照舊 op 的規則寫進
+                // log，重連時才能在 HostSession 上重建同一段組字。
+                let record = match event {
+                    HostEvent::Probe(_) => Record::Nothing,
+                    _ => Record::Request(Request::Host { event }),
+                };
+                self.with_current_host(record, |host| {
+                    let frame = host.handle(event);
+                    Response::Host {
+                        frame: Box::new(frame.into_host_frame()),
+                    }
+                })
+            }
+            Request::Toggle => self.with_current_host(Record::Request(Request::Toggle), |host| {
+                // 舊 wrapper 的 toggle：委派到同一個 HostSession 切換中英。
+                host.toggle().state
+            }),
             Request::Key { key } => {
                 // 快捷鍵先查 keymap：命中就由引擎執行 action，外殼只負責轉發。
                 if key.ctrl || key.alt || key.shift {
@@ -846,7 +883,7 @@ impl Engine {
                     if let Some(action) = action {
                         return self
                             .with_current(Record::Request(Request::Key { key }), |session| {
-                                apply_keymap(session, action, Apply::live())
+                                apply_keymap(session.core_mut(), action, Apply::live())
                             });
                     }
                 }
@@ -857,12 +894,13 @@ impl Engine {
                     return self.with_current(Record::Input, |session| {
                         // Alt 是外殼的快捷鍵空間；即使沒命中也不進 `press()`，
                         // 日文 lane grace 不能跨過這個非羅馬字事件。
+                        let session = session.core_mut();
                         session.clear_ja_lane_grace();
                         applied_state_with_handled(session.snapshot(), false, Apply::live())
                     });
                 }
                 self.with_current(Record::Request(Request::Key { key }), |session| {
-                    apply(session, Request::Key { key }, Apply::live())
+                    apply(session.core_mut(), Request::Key { key }, Apply::live())
                 })
             }
             Request::Literal { text, session: _ } => {
@@ -876,30 +914,41 @@ impl Engine {
                     }),
                     |session| {
                         apply(
-                            session,
+                            session.core_mut(),
                             Request::Literal { text, session: 0 },
                             Apply::live(),
                         )
                     },
                 )
             }
-            Request::Idle { session: id } => self
-                .with_current(Record::Request(Request::Idle { session: id }), |session| {
-                    apply(session, Request::Idle { session: id }, Apply::live())
-                }),
+            Request::Idle { session: id } => {
+                self.with_current(Record::Request(Request::Idle { session: id }), |session| {
+                    apply(
+                        session.core_mut(),
+                        Request::Idle { session: id },
+                        Apply::live(),
+                    )
+                })
+            }
             Request::Snapshot => self.with_current(Record::Nothing, |session| {
-                apply(session, Request::Snapshot, Apply::live())
+                apply(session.core_mut(), Request::Snapshot, Apply::live())
             }),
             Request::Commit => self.with_current(Record::Request(Request::Commit), |session| {
-                apply(session, Request::Commit, Apply::live())
+                apply(session.core_mut(), Request::Commit, Apply::live())
             }),
             Request::Select { index } => self
                 .with_current(Record::Request(Request::Select { index }), |session| {
-                    apply(session, Request::Select { index }, Apply::live())
+                    apply(session.core_mut(), Request::Select { index }, Apply::live())
                 }),
             Request::OutputSimplified { on } => self.with_current(
                 Record::Request(Request::OutputSimplified { on }),
-                |session| apply(session, Request::OutputSimplified { on }, Apply::live()),
+                |session| {
+                    apply(
+                        session.core_mut(),
+                        Request::OutputSimplified { on },
+                        Apply::live(),
+                    )
+                },
             ),
             Request::Close { session } => self.close_session(session),
             Request::Ping => Response::Acknowledged { session: 0 },
@@ -937,7 +986,7 @@ impl Engine {
                 // 完整 snapshot 在候選多時可達 19KB，pipe 只有 8KB 時會讓
                 // 不讀回應的關閉端死鎖（見 idle_keep_data 的 shutdown()）。
                 self.with_current(Record::Nothing, |session| {
-                    let current = session.snapshot();
+                    let current = session.core().snapshot();
                     state(ht_core::Snapshot {
                         rows: current.rows,
                         columns: current.columns,
@@ -978,12 +1027,18 @@ impl Engine {
         let mut session = (registry.factory)();
         session.set_personal_store(seed.clone());
         session.set_output_simplified(registry.default_output_simplified);
-        if let Some(effective) = registry.settings_effective.clone() {
-            let config = config::session_config(session.config_snapshot(), &effective);
-            session.apply_config(config);
-        }
+        let host_config = match registry.settings_effective.clone() {
+            Some(effective) => {
+                let config = config::session_config(session.config_snapshot(), &effective);
+                session.apply_config(config);
+                host::HostConfig::from_effective(&effective)
+            }
+            None => host::HostConfig::from_session_config(&session.config_snapshot()),
+        };
         self.local.personal_baseline.insert(id, seed);
-        self.local.sessions.insert(id, session);
+        self.local
+            .sessions
+            .insert(id, host::HostSession::new(session, host_config));
         registry.owned.entry(self.conn).or_default().insert(id);
         registry.current.insert(self.conn, id);
         registry.meta.insert(
@@ -1030,7 +1085,24 @@ impl Engine {
     /// `last_key` 與 replay log 只由 `record` 決定，呼叫端不自行更新。
     fn with_current<F>(&mut self, record: Record, f: F) -> Response
     where
-        F: FnOnce(&mut Session) -> Response,
+        F: FnOnce(&mut host::HostSession) -> Response,
+    {
+        self.with_current_inner(record, true, f)
+    }
+
+    /// 新 host 事件的入口：`HostSession` 自己維護 `presented`（例如被擋下的
+    /// 欄位畫面是空的），結束後不得用核心快照回寫，否則 fail-closed 畫面會被
+    /// 下一次請求的同步覆蓋。
+    fn with_current_host<F>(&mut self, record: Record, f: F) -> Response
+    where
+        F: FnOnce(&mut host::HostSession) -> Response,
+    {
+        self.with_current_inner(record, false, f)
+    }
+
+    fn with_current_inner<F>(&mut self, record: Record, sync_presented: bool, f: F) -> Response
+    where
+        F: FnOnce(&mut host::HostSession) -> Response,
     {
         let id = match lock(&self.shared).current.get(&self.conn).copied() {
             Some(id) => id,
@@ -1049,13 +1121,19 @@ impl Engine {
                 Some(request)
             }
         };
-        self.apply_to_session(id, request, f)
+        self.apply_to_session(id, request, sync_presented, f)
     }
 
     /// 對指定 session 套用 `f`；shared Mutex 只做歸屬檢查、active 加減與 metadata 更新。
-    fn apply_to_session<F>(&mut self, id: u64, request: Option<Request>, f: F) -> Response
+    fn apply_to_session<F>(
+        &mut self,
+        id: u64,
+        request: Option<Request>,
+        sync_presented: bool,
+        f: F,
+    ) -> Response
     where
-        F: FnOnce(&mut Session) -> Response,
+        F: FnOnce(&mut host::HostSession) -> Response,
     {
         {
             let registry = lock(&self.shared);
@@ -1086,6 +1164,12 @@ impl Engine {
         // State 要帶這條 session 目前的字形開關；引擎是唯一權威，外殼不必
         // 再從 health 猜。其他回應由 `with_output_simplified` 原樣返回。
         let response = f(session).with_output_simplified(session.output_simplified());
+        // 舊 Request op 直接動核心 Session；把 HostSession 的 presented 對齊，
+        // 避免同一個 session 之後走 Host 事件時看到過期畫面。Host 事件自己
+        // 維護 presented，不走這裡（被擋下欄位的空畫面不能被核心快照蓋回去）。
+        if sync_presented {
+            session.sync_presented();
+        }
         let composing = !session.preedit().is_empty();
         {
             let mut registry = lock(&self.shared);
@@ -1126,11 +1210,17 @@ impl Engine {
             // factory 綁的是啟動時設定；重建後要再套一次最新設定，
             // 否則 ja_only／primary_language／rules 會退回預設。
             session.set_output_simplified(default_simplified);
-            if let Some(effective) = &effective {
-                let config = config::session_config(session.config_snapshot(), effective);
-                session.apply_config(config);
-            }
-            self.local.sessions.insert(id, session);
+            let host_config = match &effective {
+                Some(effective) => {
+                    let config = config::session_config(session.config_snapshot(), effective);
+                    session.apply_config(config);
+                    host::HostConfig::from_effective(effective)
+                }
+                None => host::HostConfig::from_session_config(&session.config_snapshot()),
+            };
+            self.local
+                .sessions
+                .insert(id, host::HostSession::new(session, host_config));
             self.local
                 .personal_baseline
                 .insert(id, PersonalStore::new());
@@ -1223,7 +1313,8 @@ impl Engine {
         };
         for session in self.local.sessions.values_mut() {
             let config = config::session_config(session.config_snapshot(), &effective);
-            session.apply_config(config);
+            session.core_mut().apply_config(config);
+            session.set_config(host::HostConfig::from_effective(&effective));
         }
     }
 
@@ -1258,7 +1349,7 @@ impl Engine {
             .current
             .get(&self.conn)
             .and_then(|id| self.local.sessions.get(id))
-            .map_or(0, Session::english_words);
+            .map_or(0, |session| session.english_words());
         let last_slow = registry.last_slow.as_ref();
         HealthInfo {
             draining: registry.draining || registry.closing,
@@ -1571,7 +1662,28 @@ fn check_len(op: &str, len: usize, max: usize) -> Option<Response> {
 
 /// 這次請求是否算一次使用者輸入（health 的 `idle_seconds` 用）。
 fn is_user_input(request: &Request) -> bool {
-    matches!(request, Request::Key { .. } | Request::Literal { .. })
+    matches!(
+        request,
+        Request::Key { .. }
+            | Request::Literal { .. }
+            | Request::Host {
+                event: HostEvent::Key(_) | HostEvent::KeyUp(_)
+            }
+    )
+}
+
+/// 在 HostSession 上重播一個 host 事件。
+///
+/// 重播不學習（`Apply::replay` 的 `learn=false`），回應也只保留實際送出的
+/// `Committed`（與舊 op 的 replay 形狀一致），其餘回 Ack。
+fn replay_host(session: &mut host::HostSession, event: HostEvent) -> Response {
+    let previous = session.core_mut().set_suppress_learn(true);
+    let frame = session.handle(event);
+    session.core_mut().set_suppress_learn(previous);
+    match frame.state {
+        Response::Committed { .. } => frame.state,
+        _ => Response::Acknowledged { session: 0 },
+    }
 }
 
 fn ownership_error() -> Response {
@@ -1952,7 +2064,7 @@ mod tests {
                 protocol: 3,
                 client: "old".into(),
             }),
-            Response::error(ErrorCode::VersionMismatch, "協定版本不符：客戶端 3，引擎 7")
+            Response::error(ErrorCode::VersionMismatch, "協定版本不符：客戶端 3，引擎 8")
         );
         assert!(old.is_closing(), "舊版握手要收線");
 
@@ -1963,18 +2075,18 @@ mod tests {
                 protocol: 5,
                 client: "v5".into(),
             }),
-            Response::error(ErrorCode::VersionMismatch, "協定版本不符：客戶端 5，引擎 7")
+            Response::error(ErrorCode::VersionMismatch, "協定版本不符：客戶端 5，引擎 8")
         );
         assert!(v5.is_closing(), "版本 5 握手要收線");
 
-        // 版本 6 有 `id` 但還有 `restore` op：同樣拒絕，握手只接受 7。
+        // 版本 6 有 `id` 但還有 `restore` op：同樣拒絕，握手只接受 8。
         let mut v6 = Engine::new();
         assert_eq!(
             v6.handle(Request::Hello {
                 protocol: 6,
                 client: "v6".into(),
             }),
-            Response::error(ErrorCode::VersionMismatch, "協定版本不符：客戶端 6，引擎 7")
+            Response::error(ErrorCode::VersionMismatch, "協定版本不符：客戶端 6，引擎 8")
         );
         assert!(v6.is_closing(), "版本 6 握手要收線");
 
@@ -3265,6 +3377,95 @@ mod tests {
         assert_eq!(replies.last(), Some(&committed("我")));
     }
 
+    /// end-to-end：新 host 協定的 key 事件重播後，核心狀態要與 live 相同。
+    #[test]
+    fn replay_into_host_keys_matches_live_session_state() {
+        let engine = engine_for_replay();
+        let mut source = engine.accept().into_engine();
+        hello(&mut source);
+        for ch in "ji3".chars() {
+            source.handle(Request::Host {
+                event: HostEvent::Key(host::HostKey::char(ch)),
+            });
+        }
+        let reply = source.handle(Request::Host {
+            event: HostEvent::Key(host::HostKey::named(host::NamedKey::Enter)),
+        });
+        let Response::Host { frame } = &reply else {
+            panic!("host Enter 應回 Host，得到 {reply:?}");
+        };
+        assert_eq!(frame.committed(), Some("我"));
+        let from = source.session_ids()[0];
+        let live = session_view(&source.local.sessions[&from]);
+
+        let mut target = engine.accept().into_engine();
+        hello(&mut target);
+        let to = target.session_ids()[0];
+        let replies = target.replay_into(from, to);
+        let replayed = session_view(&target.local.sessions[&to]);
+        assert_eq!(replayed, live, "Host 事件 replay 後的組字狀態要相同");
+        assert_eq!(
+            replies.last(),
+            Some(&committed("我")),
+            "Host Enter 的 replay 要保留送出的文字"
+        );
+    }
+
+    /// 重播 host 的 blocked focus 後，Probe／Select 仍必須 fail-closed。
+    #[test]
+    fn replay_into_host_blocked_focus_stays_fail_closed() {
+        let engine = engine_for_replay();
+        let mut source = engine.accept().into_engine();
+        hello(&mut source);
+        source.handle(Request::Host {
+            event: HostEvent::Key(host::HostKey::char('j')),
+        });
+        let blocked = source.handle(Request::Host {
+            event: HostEvent::Focus(host::FocusObs {
+                field: host::FieldClass::Blocked,
+                secure: false,
+                focused: true,
+            }),
+        });
+        let Response::Host { frame } = &blocked else {
+            panic!("Focus 應回 Host，得到 {blocked:?}");
+        };
+        assert_eq!(frame.preedit(), "", "live blocked 畫面必須是空的");
+        let revision = frame.revision;
+        let from = source.session_ids()[0];
+
+        let mut target = engine.accept().into_engine();
+        hello(&mut target);
+        let to = target.session_ids()[0];
+        target.replay_into(from, to);
+        let replayed = &target.local.sessions[&to];
+        assert_eq!(
+            replayed.presented().preedit,
+            "",
+            "replay 不得把核心組字放回 blocked 的 presented"
+        );
+
+        let probe = target.handle(Request::Host {
+            event: HostEvent::Probe(host::HostKey::char('j')),
+        });
+        let Response::Host { frame } = &probe else {
+            panic!("Probe 應回 Host，得到 {probe:?}");
+        };
+        assert_eq!(frame.action, host::HostAction::Pass);
+        assert_eq!(frame.handled(), Some(false));
+        assert_eq!(frame.preedit(), "", "blocked 欄位的 Probe 不得露出組字");
+
+        let select = target.handle(Request::Host {
+            event: HostEvent::Select { revision, id: 0 },
+        });
+        let Response::Host { frame } = &select else {
+            panic!("Select 應回 Host，得到 {select:?}");
+        };
+        assert_eq!(frame.action, host::HostAction::Pass);
+        assert_eq!(frame.handled(), Some(false));
+        assert_eq!(frame.preedit(), "", "blocked 欄位的 Select 不得露出組字");
+    }
+
     /// `with_learning` 本身要開啟抑制，並在離開時還原。
     #[test]
     fn with_learning_suppresses_and_restores() {
@@ -3338,6 +3539,8 @@ mod tests {
                 | Request::ResetPersonal
                 | Request::Close { .. }
                 | Request::OutputSimplified { .. }
+                | Request::Host { .. }
+                | Request::Toggle
                 | Request::Unknown => {}
             }
         }
@@ -3367,6 +3570,13 @@ mod tests {
             (Request::Snapshot, "snapshot"),
             (Request::Commit, "commit"),
             (Request::Select { index: 0 }, "select"),
+            (
+                Request::Host {
+                    event: HostEvent::Idle,
+                },
+                "host",
+            ),
+            (Request::Toggle, "toggle"),
             (Request::Shutdown, "shutdown"),
             (Request::Ping, "ping"),
             (Request::Health, "health"),

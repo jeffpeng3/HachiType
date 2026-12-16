@@ -59,7 +59,7 @@
 | `ht-ja` | 日文模型：Jinen、SentencePiece tokenizer、模型 manifest | `ht-infer`、`candle-*` | `ht-core`、`ht-engine`、`ht-cli` | lib，隨 engine／cli |
 | `ht-zh` | 中文注音選字模型（Q8_0）forward 與權重載入 | `ht-infer`、`candle-*` | `ht-core`、`ht-engine`、`ht-cli` | lib，隨 engine／cli |
 | `ht-modelgen` | 建置期轉檔：ONNX → safetensors → GGUF 量化 | `ht-infer` | `ht-cli`（dev feature） | 否 |
-| `ht-proto` | v7 訊框、請求／回應、握手、錯誤碼、候選明細；直接轉出 `ht-core` 的 `Key`、`Mode`、`Snapshot` | `ht-core`、`serde_json` | `ht-engine`、`ht-transport`、`ht-tsf`、`ht-tsf-smoke` | lib，隨 engine／TSF／doctor |
+| `ht-proto` | v8 訊框、請求／回應、握手、錯誤碼、候選明細；直接轉出 `ht-core` 的 `Key`、`Mode`、`Snapshot` | `ht-core`、`serde_json` | `ht-engine`、`ht-transport`、`ht-tsf`、`ht-tsf-smoke` | lib，隨 engine／TSF／doctor |
 | `ht-platform` | `InputHost`、`HostEvent`、`Clock`、`Scheduler` 契約與測試宿主 | `serde` | 沒有正常依賴者；只有自己的 `tests/contract.rs` 使用 | 否 |
 | `ht-eval` | 題庫 loader、top-1／top-10／邊界／延遲指標、`Report`、gate | `serde` | `ht-cli` | 否 |
 | `ht-testdata` | 測試資料根目錄解析、`require_data!`；缺資料本機跳過，CI 嚴格模式失敗 | 無 | `ht-cli` 的正常依賴；`ht-core`、`ht-data`、`ht-engine`、`ht-eval`、`ht-englishpack` 的 dev 依賴 | 否；但會進 `ht-cli` 的建置圖與授權清單 |

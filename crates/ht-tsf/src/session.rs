@@ -541,6 +541,11 @@ pub fn response_to_reply(response: &Response) -> Value {
         Response::Vocab { vocab } => json!({
             "ok": true, "vocab": vocab,
         }),
+        // host op 是給新 Linux adapter 用；舊 TSF 不送 host，收到就明確回報
+        // 不支援。這條 arm 只為 exhaustive match 存在，不改變既有路徑。
+        Response::Host { .. } => json!({
+            "ok": false, "code": "unknown_op", "error": "舊 adapter 不支援 host op",
+        }),
     }
 }
 
@@ -2315,7 +2320,10 @@ mod parse_tests {
         let open = open_request();
         assert_eq!(open["op"], "hello", "adapter 改點一：0c open 改成 ht hello");
         assert_eq!(open["protocol"], PROTOCOL_VERSION);
-        assert_eq!(open["protocol"], 7, "版本 7 刪除 restore op，握手只收 7");
+        assert_eq!(
+            open["protocol"], 8,
+            "版本 8 新增 host op 並恢復 toggle，握手只收 8"
+        );
         assert_eq!(open["client"], CLIENT_NAME);
         assert!(open.get("version").is_none());
         assert!(open.get("language").is_none(), "open 不能帶語言：{open}");

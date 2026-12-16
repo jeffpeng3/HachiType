@@ -10,8 +10,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use ht_proto::{
-    CandidateSource, ErrorCode, Key, KeyCode, Request, RequestEnvelope, Response, ResponseEnvelope,
-    PROTOCOL_VERSION,
+    CandidateSource, ErrorCode, HostAction, HostEvent, HostFrame, HostKey, Key, KeyCode, Request,
+    RequestEnvelope, Response, ResponseEnvelope, PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -94,10 +94,82 @@ fn request_key_round_trips() {
 }
 
 #[test]
-fn request_toggle_is_unknown() {
-    // 中英切換由外殼保存，不再送 toggle；舊訊框由 Unknown 收下並回 UnknownOp。
-    let request: Request = serde_json::from_str(&read_fixture("request_toggle.json")).unwrap();
-    assert_eq!(request, Request::Unknown);
+fn request_toggle_round_trips_as_legacy_compat() {
+    // v8 恢復舊 wrapper 的 toggle op：委派到 HostSession 切換中英。
+    let request: Request = round_trip("request_toggle.json");
+    assert_eq!(request, Request::Toggle);
+}
+
+#[test]
+fn request_host_round_trips() {
+    let request: Request = round_trip("request_host.json");
+    assert_eq!(
+        request,
+        Request::Host {
+            event: HostEvent::Key(HostKey::char('j')),
+        }
+    );
+}
+
+#[test]
+fn response_host_round_trips_and_validates() {
+    let response: Response = round_trip("response_host.json");
+    assert!(response.validate().is_ok());
+    let Response::Host { frame } = response else {
+        panic!("應是 Host");
+    };
+    assert_eq!(frame.route, "key");
+    assert_eq!(frame.action, HostAction::Consume);
+    assert_eq!(frame.preedit(), "ㄨ");
+    assert_eq!(frame.handled(), Some(true));
+    assert_eq!(frame.revision, 1);
+    assert_eq!(frame.candidates(), &[] as &[String]);
+
+    let bad = HostFrame {
+        route: "key".into(),
+        action: HostAction::Consume,
+        committed: "我".into(),
+        state: Response::state(ht_core::Snapshot::from_preedit("")),
+        revision: 1,
+        english: false,
+        commit_first: false,
+    };
+    assert!(bad.validate().is_err(), "committed 不一致要拒絕");
+    let wrong_state = HostFrame {
+        route: "none".into(),
+        action: HostAction::Pass,
+        committed: String::new(),
+        state: Response::Acknowledged { session: 0 },
+        revision: 0,
+        english: false,
+        commit_first: false,
+    };
+    assert!(
+        wrong_state.validate().is_err(),
+        "state 只能是 state／committed"
+    );
+}
+
+#[test]
+fn response_host_probe_commit_first_round_trips_and_validates() {
+    let response: Response = round_trip("response_host_probe.json");
+    assert!(response.validate().is_ok());
+    let Response::Host { frame } = response else {
+        panic!("應是 Host");
+    };
+    assert_eq!(frame.action, HostAction::Pass);
+    assert!(
+        frame.commit_first,
+        "PageDown probe 要要求 adapter 先 commit"
+    );
+    assert_eq!(frame.preedit(), "ㄨㄛ");
+    assert_eq!(frame.handled(), Some(false));
+
+    let bad = HostFrame {
+        action: HostAction::Consume,
+        ..*frame
+    };
+    assert!(bad.validate().is_err(), "commit_first 只能搭配 action=pass");
 }
 
 #[test]

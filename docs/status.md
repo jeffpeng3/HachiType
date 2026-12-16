@@ -12,7 +12,7 @@
 | 版本 | `0.4.9`（`Cargo.toml` 的 `[workspace.package] version`） |
 | Rust | 1.100.0（`rust-toolchain.toml`） |
 | workspace | 22 個成員，含 `ht-core`、`ht-engine`、`ht-tsf`、`ht-settings-ui`、`ht-cli` |
-| 協定 | `PROTOCOL_VERSION = 7`（v7 凍結） |
+| 協定 | `PROTOCOL_VERSION = 8`（v8 凍結） |
 | 安裝 | Inno Setup per-machine `setup.exe`，x64 與 x86 兩份 TSF DLL |
 
 ## 已接上的路徑

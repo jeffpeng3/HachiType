@@ -22,9 +22,10 @@ impl Session {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    /// 測試專用：讀取目前 epoch。
-    #[cfg(test)]
-    pub(crate) fn epoch(&self) -> u64 {
+    /// 組字版本（§5）：每次 `press()` 與非鍵組字入口遞增。
+    ///
+    /// 不是 wire 資料；供引擎診斷與測試確認走了哪個入口。
+    pub fn epoch(&self) -> u64 {
         self.epoch
     }
 }
