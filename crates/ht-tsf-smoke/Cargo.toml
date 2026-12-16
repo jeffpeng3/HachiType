@@ -19,7 +19,7 @@ serde_json = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 ht-platform = { path = "../ht-platform" }
 thiserror = { workspace = true }
-sha2 = "0.10"
+sha2 = "0.11"
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   # ClientToScreen：把 EDIT 的插入點換成螢幕座標。
