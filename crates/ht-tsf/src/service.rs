@@ -735,6 +735,30 @@ impl TextService_Impl {
         }
     }
 
+    /// debug 錄製器：把原始按鍵觀察（vk／scan／text／modifiers／caps／repeat／
+    /// keypad／time、欄位類別）附在下一則 `HostEvent` 的事件行上。
+    ///
+    /// 欄位類別取自最近一次 `sync_focus` 的 [`FocusObs`]；`Blocked` 時
+    /// [`crate::recorder::key_context`] 會改成固定摘要（不含按鍵內容）。
+    #[cfg(debug_assertions)]
+    fn trace_key_context(&self, callback: &'static str, vk: u32, lparam: isize, key: &HostKey) {
+        let field = self
+            .state
+            .try_borrow()
+            .ok()
+            .and_then(|st| st.focus_obs.map(|obs| obs.field))
+            .unwrap_or(FieldClass::Normal);
+        crate::recorder::set_event_context(crate::recorder::key_context(
+            field,
+            Some(crate::recorder::RawKey {
+                callback,
+                vk,
+                scan: crate::recorder::scan_code(lparam),
+                key: *key,
+            }),
+        ));
+    }
+
     /// 把快照套用到 context：更新組字區／提交。回傳是否吞掉按鍵。
     fn present(&self, ctx: Option<&ITfContext>, snapshot: &Snapshot) -> bool {
         let eaten = self.present_in_edit(ctx, snapshot, None);
@@ -796,6 +820,9 @@ impl TextService_Impl {
             Ok(mut st) => {
                 st.focus_obs = Some(obs);
                 st.focus_generation = generation;
+                // debug 錄製器：焦點事件的事件行要帶欄位類別（不含任何文字）。
+                #[cfg(debug_assertions)]
+                crate::recorder::set_event_context(crate::recorder::focus_context(obs));
                 st.session.host(HostEvent::Focus(obs))
             }
             Err(_) => return,
@@ -824,6 +851,8 @@ impl TextService_Impl {
     /// 中英模式由引擎的 host frontend 持有，這裡只送 [`HostEvent::Toggle`]；
     /// 回覆的 `english` 才是權威値（`send_host` 會在變了時刷新指示器）。
     pub(crate) fn toggle_mode(&self) {
+        #[cfg(debug_assertions)]
+        crate::recorder::set_event_context(serde_json::json!({ "kind": "langbar_toggle" }));
         let _ = self.send_host(HostEvent::Toggle);
     }
 
@@ -1105,6 +1134,17 @@ impl TextService_Impl {
         if self.layout_missed.take() && show && !exact && self.applying.get() == 0 {
             self.requery(ctx);
         }
+        // debug 錄製器：adapter 動作摘要（組字／候選窗狀態變更），不含任何文字。
+        #[cfg(debug_assertions)]
+        crate::recorder::note_system(serde_json::json!({
+            "kind": "present",
+            "composition_applied": composition_applied,
+            "candidate_window": show && caret.is_some(),
+            "composing": snapshot.composing(),
+            "navigating": snapshot.navigating,
+            "candidate_count": snapshot.candidates.len(),
+            "highlight": snapshot.highlight,
+        }));
         snapshot.handled
     }
 
@@ -1350,6 +1390,12 @@ impl TextService_Impl {
             return;
         }
         // 選字走引擎：帶回畫面上看到的版本與候選 id，由 host frontend 決定。
+        #[cfg(debug_assertions)]
+        crate::recorder::set_event_context(serde_json::json!({
+            "kind": "candidate_select",
+            "revision": engine_revision,
+            "id": id,
+        }));
         let outcome = self.send_host(HostEvent::Select {
             revision: engine_revision,
             id,
@@ -1489,6 +1535,10 @@ impl TextService_Impl {
         };
         if secure {
             log::log(&format!("hotkey：安全模式不處理 {}", hotkey.chord));
+            #[cfg(debug_assertions)]
+            crate::recorder::note_system(serde_json::json!({
+                "kind": "hotkey", "chord": hotkey.chord, "result": "blocked_secure"
+            }));
             return false;
         }
         // 0.1.33 失焦時清掉 thread focus，回到前景後 GetFocus 可能是空的。
@@ -1574,10 +1624,21 @@ impl TextService_Impl {
         zlog!("hotkey 焦點：使用 {} 的 doc", source.label());
         if !privacy::hotkey_allowed(Some(&ctx), client, ui_less) {
             log::log(&format!("hotkey：目前欄位阻擋 {}", hotkey.chord));
+            #[cfg(debug_assertions)]
+            crate::recorder::note_system(serde_json::json!({
+                "kind": "hotkey", "chord": hotkey.chord, "result": "blocked_field"
+            }));
             return false;
         }
         let key = hotkey.to_key();
         // 熱鍵與一般按鍵走同一個 host 入口：命中就吃掉，沒命中交還宿主。
+        #[cfg(debug_assertions)]
+        crate::recorder::set_event_context(serde_json::json!({
+            "kind": "hotkey",
+            "chord": hotkey.chord,
+            "action": hotkey.action,
+            "vk": hotkey.vk,
+        }));
         let outcome = self.apply_host(Some(&ctx), HostEvent::Key(keys::host_key_for(&key)));
         let eaten = outcome.consumed();
         zlog!(
@@ -1659,6 +1720,9 @@ impl TextService_Impl {
             return;
         }
         let started = Instant::now();
+        // debug 錄製器：停頓（Idle）是引擎的 host 事件，收到回應時記在事件行上。
+        #[cfg(debug_assertions)]
+        crate::recorder::set_event_context(serde_json::json!({ "kind": "live_idle" }));
         let ticket = match self.state.try_borrow_mut() {
             Ok(mut st) => {
                 if st.idle_ticket.is_some() {
@@ -1795,6 +1859,16 @@ impl TextService_Impl {
         if text.is_none() {
             log::once("英文模式：IMM32 程式的焦點沒有插入點，按鍵直接交給程式");
         }
+        // debug 錄製器：IMM32 英文直通不經 engine，只剩這則系統側旁註。
+        #[cfg(debug_assertions)]
+        if text.is_some() {
+            crate::recorder::note_system(serde_json::json!({
+                "kind": "imm32_passthrough",
+                "vk": vk,
+                "scan": crate::recorder::scan_code(lparam),
+                "text": text.clone(),
+            }));
+        }
         text
     }
 
@@ -1812,6 +1886,12 @@ impl TextService_Impl {
         lparam: isize,
         may_repost: bool,
     ) -> bool {
+        #[cfg(debug_assertions)]
+        crate::recorder::set_event_context(serde_json::json!({
+            "kind": "commit_before_host",
+            "vk": vk,
+            "scan": crate::recorder::scan_code(lparam),
+        }));
         let outcome = self.send_host(HostEvent::Key(keys::host_key(vk, lparam)));
         if !outcome.available() {
             return false;
@@ -1922,6 +2002,14 @@ impl TextService_Impl {
                 key_down_seen: false,
             });
         }
+        // debug 錄製器：CUAS 完成組字與重排的結果摘要。
+        #[cfg(debug_assertions)]
+        crate::recorder::note_system(serde_json::json!({
+            "kind": "cuas_complete",
+            "by_cuas": by_cuas,
+            "reposted": repost,
+            "vk": vk,
+        }));
         repost
     }
 
@@ -1943,6 +2031,10 @@ impl TextService_Impl {
         }
         let outcome = if kind == "cancel" {
             // 宿主終止組字：丟掉組字，不送出。
+            #[cfg(debug_assertions)]
+            crate::recorder::set_event_context(serde_json::json!({
+                "kind": "composition_terminated", "by": kind
+            }));
             self.apply_host(ctx, HostEvent::CompositionTerminated)
         } else {
             // 失焦／換欄位：`Focus{focused:false}` 讓引擎送出組字（學習留在引擎），
@@ -2041,6 +2133,10 @@ impl TextService_Impl {
                 focused: true,
             },
         );
+        // debug 錄製器：被擋下的按鍵只留「blocked key withheld」摘要，
+        // 不含 vk／scan／文字（`key_context(Blocked, …)` 也守同一條線）。
+        #[cfg(debug_assertions)]
+        crate::recorder::note_system(crate::recorder::blocked_key_context(callback));
         let composition = self.state.borrow().composition.clone();
         if let Some(comp) = composition {
             let original = unsafe { comp.GetRange().and_then(|r| r.GetContext()).ok() };
@@ -2592,6 +2688,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 return Ok(false.into());
             }
             // 只問引擎：這一鍵會不會被吃掉。Probe 不改引擎狀態。
+            #[cfg(debug_assertions)]
+            self.trace_key_context("OnTestKeyDown", vk, lparam.0, &key);
             let probe = self.send_host(HostEvent::Probe(key));
             let wants = probe.consumed();
             if probe.available() && !wants && probe.commit_first() {
@@ -2613,6 +2711,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 wants,
                 if wants { "吃" } else { "不吃" }
             );
+            // debug 錄製器：adapter 的探測決策摘要（不含按鍵文字）。
+            #[cfg(debug_assertions)]
+            crate::recorder::note_system(serde_json::json!({
+                "kind": "adapter_action",
+                "callback": "OnTestKeyDown",
+                "vk": vk,
+                "wants": wants,
+                "commit_first": probe.commit_first(),
+            }));
             Ok(wants.into())
         })
     }
@@ -2638,7 +2745,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             // 「keydown 吃掉、keyup 也吃掉」的 vk 配對，不送 IPC。
             let vk = wparam.0 as u32;
             if keys::shift_side(vk, lparam.0).is_some() {
-                let outcome = self.send_host(HostEvent::KeyUp(keys::host_key(vk, lparam.0)));
+                let key = keys::host_key(vk, lparam.0);
+                #[cfg(debug_assertions)]
+                self.trace_key_context("OnTestKeyUp", vk, lparam.0, &key);
+                let outcome = self.send_host(HostEvent::KeyUp(key));
                 return Ok(outcome.consumed().into());
             }
             Ok(self.state.borrow().eaten.contains(&vk).into())
@@ -2737,6 +2847,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             }
             // 引擎是唯一的決策者：按鍵按下、字面、快捷鍵、先送出組字全部由
             // host frontend 回覆的 action 決定。
+            #[cfg(debug_assertions)]
+            self.trace_key_context("OnKeyDown", vk, lparam.0, &key);
             let outcome = self.apply_host(pic.as_ref(), HostEvent::Key(key));
             if !outcome.available() {
                 // 引擎沒回應：fail-open。TestKeyDown 已經說要吃時把字面直接
@@ -2759,6 +2871,15 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 }
             }
             zlog!("OnKeyDown 結束 vk={}({}) eaten={}", vk, vk_label(vk), eaten);
+            // debug 錄製器：adapter 的動作摘要（吃掉／交還、先前探測結果）。
+            #[cfg(debug_assertions)]
+            crate::recorder::note_system(serde_json::json!({
+                "kind": "adapter_action",
+                "callback": "OnKeyDown",
+                "vk": vk,
+                "eaten": eaten,
+                "tested": tested,
+            }));
             Ok(eaten.into())
         })
     }
@@ -2782,7 +2903,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if keys::shift_side(vk, lparam.0).is_some() {
                 // 單按 Shift 切換中英由引擎決定；回覆的 action 一律 Pass
                 // （宿主仍會收到這次 keyup）。
-                let outcome = self.send_host(HostEvent::KeyUp(keys::host_key(vk, lparam.0)));
+                let key = keys::host_key(vk, lparam.0);
+                #[cfg(debug_assertions)]
+                self.trace_key_context("OnKeyUp", vk, lparam.0, &key);
+                let outcome = self.send_host(HostEvent::KeyUp(key));
                 return Ok(outcome.consumed().into());
             }
             // keyup 會消費掉 keydown 記下的「吃掉」：同一個 vk 之後由宿主
@@ -2843,10 +2967,18 @@ impl ITfCompositionSink_Impl for TextService_Impl {
             self.forget_candidates();
             if by_cuas {
                 zdebug!("組字由相容層完成，不送取消");
+                #[cfg(debug_assertions)]
+                crate::recorder::note_system(serde_json::json!({
+                    "kind": "composition_terminated", "by_cuas": true
+                }));
                 return Ok(());
             }
             // 宿主終止組字：丟掉引擎的組字，不送出（引擎的
             // `CompositionTerminated` 與按 Escape 同一條路）。
+            #[cfg(debug_assertions)]
+            crate::recorder::set_event_context(serde_json::json!({
+                "kind": "composition_terminated", "by_cuas": false
+            }));
             let outcome = self.apply_host(None, HostEvent::CompositionTerminated);
             log_engine_reply("composition_terminated", &outcome.snapshot);
             Ok(())

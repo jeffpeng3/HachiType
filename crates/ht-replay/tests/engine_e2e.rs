@@ -335,6 +335,7 @@ fn a_trace_recorded_from_the_engine_replays_and_detects_a_changed_frame() {
                 expect: None,
                 time_ms: None,
                 note: None,
+                system: None,
             });
         }
         recorded
@@ -348,6 +349,7 @@ fn a_trace_recorded_from_the_engine_replays_and_detects_a_changed_frame() {
         settings: settings.clone(),
         notes: Vec::new(),
         events: trace_events,
+        system: Vec::new(),
     };
 
     // JSONL 圓環：寫檔、讀回、重播要比對 frame 全對。

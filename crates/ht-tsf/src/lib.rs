@@ -65,6 +65,13 @@ pub mod render_fallback;
 /// 診斷紀錄、COM 邊界 `guarded`、物件計數。T7a 的過渡實作在 T6 改接這裡。
 pub mod log;
 
+/// debug build 的 TSF 錄製器（`HT_TSF_TRACE_PATH` → `ht-replay` trace JSONL）。
+///
+/// **release 建置不編譯這個模組**（`debug_assertions`），`service`／`session`
+/// 的 hook 也跟著消失。非 Windows 只在測試裡編（Linux 跑 writer 單元測試）。
+#[cfg(all(any(windows, test), debug_assertions))]
+pub mod recorder;
+
 // 讓起始自 0c 移植、之後大幅改寫的模組維持 `crate::guarded()` / `crate::object_created()` 的寫法。
 #[cfg(windows)]
 #[allow(unused_imports)]

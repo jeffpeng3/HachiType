@@ -29,6 +29,10 @@ mod config_watch;
 pub mod host;
 pub mod loader;
 mod personal_merge;
+/// debug build 的 `Request::Host`／`Response::Host` 錄製器（`HT_TRACE_PATH`）。
+/// **release 建置不編譯這個模組**，engine 也沒有錄製 hook。
+#[cfg(debug_assertions)]
+mod recorder;
 pub mod supervise;
 use ht_proto::message::ProtoError;
 use ht_proto::{
@@ -299,6 +303,8 @@ impl Connection {
             personal_prefix: self.personal_prefix.clone(),
             last_personal_flush: Instant::now(),
             peer: self.peer.clone(),
+            #[cfg(debug_assertions)]
+            recorder: recorder::EngineRecorder::new(),
         };
         // 交棒成功；之後由 Engine::finish_connection 負責清理。
         self.registered = false;
@@ -364,6 +370,9 @@ pub struct Engine {
     last_personal_flush: Instant,
     /// 對端身分；`None` 是受信任本機傳輸（stdio／unix／測試）。
     peer: Option<ht_transport::PeerIdentity>,
+    /// debug build 的 host 事件錄製器（`HT_TRACE_PATH`）；未設定時不做事。
+    #[cfg(debug_assertions)]
+    recorder: recorder::EngineRecorder,
 }
 
 impl Default for Engine {
@@ -433,6 +442,8 @@ impl Engine {
             personal_prefix: DEFAULT_PERSONAL_PREFIX.to_string(),
             last_personal_flush: Instant::now(),
             peer: None,
+            #[cfg(debug_assertions)]
+            recorder: recorder::EngineRecorder::new(),
         }
     }
 
@@ -864,12 +875,19 @@ impl Engine {
                     HostEvent::Probe(_) => Record::Nothing,
                     _ => Record::Request(Request::Host { event }),
                 };
-                self.with_current_host(record, |host| {
+                let response = self.with_current_host(record, |host| {
                     let frame = host.handle(event);
                     Response::Host {
                         frame: Box::new(frame.into_host_frame()),
                     }
-                })
+                });
+                // debug build 的錄製器：只有 `Response::Host`（真的進了 host
+                // frontend）才記；握手前被擋掉的錯誤回應沒有 frame，不錄。
+                #[cfg(debug_assertions)]
+                if let Response::Host { frame } = &response {
+                    self.note_host_event(event, frame);
+                }
+                response
             }
             Request::Toggle => self.with_current_host(Record::Request(Request::Toggle), |host| {
                 // 舊 wrapper 的 toggle：委派到同一個 HostSession 切換中英。
@@ -999,6 +1017,28 @@ impl Engine {
             // 能區分協定不認識與引擎尚未實作。
             other => Response::error(ErrorCode::Unsupported, format!("ht 尚未支援 {other:?}")),
         }
+    }
+
+    /// debug 錄製器：把這一則 `Request::Host { event }` 與回傳的 `HostFrame`
+    /// 寫進 trace JSONL（`HT_TRACE_PATH`）。未設定環境變數時只做一個 bool 檢查，
+    /// 不開檔、不鎖 registry 讀設定。
+    #[cfg(debug_assertions)]
+    fn note_host_event(&mut self, event: HostEvent, frame: &ht_proto::HostFrame) {
+        if !self.recorder.enabled() {
+            return;
+        }
+        let session = self.current_session();
+        let settings = {
+            let registry = lock(&self.shared);
+            match registry.settings_effective.as_ref() {
+                Some(effective) => recorder::HeaderSettings {
+                    neural: Some(effective.neural),
+                    learning: effective.learning,
+                },
+                None => recorder::HeaderSettings::default(),
+            }
+        };
+        self.recorder.record_host(session, event, frame, settings);
     }
 
     /// 為這條連線開一個 session；已有 current session 時直接沿用。

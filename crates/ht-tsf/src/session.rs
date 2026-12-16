@@ -1786,6 +1786,16 @@ impl Session {
     /// 連不上或引擎沒有回應時回傳沒有 frame 的結果：呼叫端一律 fail-open
     /// （按鍵交還宿主），不阻塞 TSF 的 UI 執行緒。
     pub fn host(&mut self, event: HostEvent) -> HostOutcome {
+        let outcome = self.host_event(event);
+        // debug build 的 TSF 錄製器（`HT_TSF_TRACE_PATH`）：所有 adapter→engine
+        // 的 HostEvent 都走這裡，統一記一則事件＋收到的 HostFrame。
+        #[cfg(all(debug_assertions, any(windows, test)))]
+        crate::recorder::record_host_event(&event, outcome.frame.as_ref(), !outcome.available());
+        outcome
+    }
+
+    /// [`Session::host`] 的主體（不含 debug 錄製）；錄製在外面統一記一則。
+    fn host_event(&mut self, event: HostEvent) -> HostOutcome {
         let envelope = host_envelope(&event);
         #[cfg(test)]
         self.sent.push(host_marker(&event).to_string());
@@ -2263,6 +2273,13 @@ impl Session {
         };
         self.idle_request = None;
         let outcome = self.accept_host(reply);
+        // idle 走非同步路徑（不經 `host`），收到回應時在這裡補記一則錄製。
+        #[cfg(all(debug_assertions, any(windows, test)))]
+        crate::recorder::record_host_event(
+            &HostEvent::Idle,
+            outcome.frame.as_ref(),
+            !outcome.available(),
+        );
         if !outcome.available() {
             return IdleOutcome::Lost;
         }
@@ -3252,6 +3269,76 @@ mod tests {
     /// 標準 mock 後端：握手／健康檢查照協定回，其餘回應由腳本決定。
     fn mock_session() -> (Session, Arc<Mutex<MockEngine>>) {
         MockBackend::session()
+    }
+
+    /// debug 錄製器：`Session::host` 送出的 HostEvent 與收到的 HostFrame 要
+    /// 寫成 ht-replay 讀得懂的事件行（事件行上的 system 由 service 附上）。
+    #[test]
+    fn debug_recorder_writes_host_events_and_frames() {
+        use ht_proto::host::HostKey;
+
+        let dir = std::env::temp_dir().join(format!(
+            "ht-tsf-session-recorder-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("時間")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("建暫存目錄");
+        let path = dir.join("tsf-trace.jsonl");
+        crate::recorder::reset_for_test(Some(path.clone()));
+
+        let (mut s, st) = mock_session();
+        {
+            let mut engine = st.lock().unwrap();
+            let mut probe_frame = frame(HostAction::Pass);
+            probe_frame.route = "pass".into();
+            probe_frame.revision = 4;
+            engine.reply_host_event("probe", host_frame(probe_frame));
+            let mut key_reply = host(HostAction::Consume, false);
+            key_reply["frame"]["route"] = json!("key");
+            key_reply["frame"]["revision"] = json!(5);
+            engine.reply_host_event("key", key_reply);
+        }
+        crate::recorder::set_event_context(crate::recorder::key_context(
+            ht_proto::host::FieldClass::Normal,
+            Some(crate::recorder::RawKey {
+                callback: "OnKeyDown",
+                vk: 74,
+                scan: 36,
+                key: HostKey::char('j'),
+            }),
+        ));
+        let probe = s.host(HostEvent::Probe(HostKey::char('j')));
+        assert!(probe.frame.is_some(), "Probe 要有 frame");
+        let key = s.host(HostEvent::Key(HostKey::char('j')));
+        assert!(key.frame.is_some(), "Key 要有 frame");
+        crate::recorder::reset_for_test(None);
+
+        let text = std::fs::read_to_string(&path).expect("讀 trace");
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("每行都是 JSON"))
+            .collect();
+        assert_eq!(lines.len(), 3, "header + probe + key");
+        assert_eq!(lines[0]["kind"], "header");
+        assert_eq!(lines[0]["format"], "hachitype-replay-trace");
+        assert_eq!(lines[0]["format_version"], 1);
+        assert_eq!(lines[1]["kind"], "event");
+        assert_eq!(lines[1]["event"]["kind"], "probe");
+        assert_eq!(lines[1]["event"]["text"], "j");
+        assert_eq!(lines[1]["frame"]["action"], "pass");
+        assert_eq!(lines[1]["frame"]["revision"], 4);
+        assert_eq!(
+            lines[1]["system"]["kind"], "raw_key",
+            "service 附上的系統側上下文要跟事件同一行"
+        );
+        assert_eq!(lines[2]["event"]["kind"], "key");
+        assert_eq!(lines[2]["frame"]["action"], "consume");
+        assert_eq!(lines[2]["frame"]["revision"], 5);
+        assert!(lines[2].get("system").is_none(), "上下文只附一次");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 排好一連串 `key` 的 State 回應：每一步引擎回報的組字由測試指定。
