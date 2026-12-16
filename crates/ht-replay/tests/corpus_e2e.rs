@@ -389,6 +389,50 @@ fn corpus_accepts_zh_word_committed_from_preedit() {
 }
 
 #[test]
+fn corpus_unicode_multi_char_is_not_reported_as_non_first_choice() {
+    let Some(data) = require_data() else {
+        return;
+    };
+    // 「あいう」的讀音鍵被混打時走 Unicode 前導；候選窗可能含目標（例如
+    // ["う", "あいう"]），但那是 preedit 直接插入、不是從候選清單選的：
+    // first_choice／selected_index 都要是 None，報告不能印出假 index=0。
+    let text = "あいう";
+    let mut backend = in_process(&data);
+    let (report, fixtures) = generate(&mut backend, &data, text, &options(true));
+    assert_eq!(report.failed, 0, "{}", report.render());
+    let chunk = &report.entries[0].chunks[0];
+    assert_eq!(chunk.kind, "ja");
+    assert_eq!(chunk.target, "あいう");
+    assert_eq!(chunk.method, "unicode", "{}", report.render());
+    assert_eq!(chunk.first_choice, None);
+    assert_eq!(chunk.selected_index, None);
+    assert!(
+        chunk
+            .candidates
+            .iter()
+            .any(|candidate| candidate == "あいう"),
+        "{:?}",
+        chunk.candidates
+    );
+    assert!(report.non_first_choice().is_empty(), "{}", report.render());
+    let rendered = report.render();
+    assert!(rendered.contains("非首選（0 筆）"), "{rendered}");
+    assert!(!rendered.contains("index="), "{rendered}");
+
+    assert_eq!(fixtures.len(), 1);
+    let (_, fixture) = &fixtures[0];
+    assert_eq!(fixture.expect_document.as_deref(), Some("あいう"));
+    assert!(
+        fixture.steps.iter().all(|step| step.select.is_none()),
+        "{:?}",
+        fixture.steps
+    );
+    let case = run_fixture(&mut *backend, fixture, Path::new("."));
+    assert!(case.ok(), "{}", case.render(true));
+    assert_eq!(case.document, "あいう");
+}
+
+#[test]
 fn corpus_handles_ascii_plus_and_unicode_fallback_chars() {
     let Some(data) = require_data() else {
         return;
@@ -421,6 +465,18 @@ fn corpus_handles_ascii_plus_and_unicode_fallback_chars() {
         .expect("a+b chunk");
     assert_eq!(plus.kind, "ascii");
     assert!(plus.keys.iter().any(|key| key == "+"), "{:?}", plus.keys);
+    // 全形加號 `＋` 已在前導表：`` ` ``＋`+`（不是 Unicode）。
+    let fullwidth_plus = report.entries[1]
+        .chunks
+        .iter()
+        .find(|chunk| chunk.target == "＋")
+        .expect("＋ chunk");
+    assert_eq!(fullwidth_plus.method, "prefix", "{}", report.render());
+    assert!(
+        fullwidth_plus.keys.iter().any(|key| key == "+"),
+        "{:?}",
+        fullwidth_plus.keys
+    );
     // 「😀」「—」不是前導表裡的字元（或前導不產生），要走 unicode 前導。
     let emoji = report.entries[2]
         .chunks

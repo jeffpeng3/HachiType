@@ -1396,7 +1396,6 @@ impl<'a> SegmentWriter<'a> {
         }
         let candidates = obs.candidates.clone();
         let candidate_count = candidates.len();
-        let index = candidates.iter().position(|c| c == target);
         self.commit_enter(
             target,
             &mut record,
@@ -1410,7 +1409,10 @@ impl<'a> SegmentWriter<'a> {
             method: "unicode".to_string(),
             reading: None,
             keys: all_keys,
-            first_choice: index.map(|i| i == 0),
+            // 跟 zh／ja 的 preedit 路徑一致：Unicode 前導是直接插入 preedit，
+            // 不是從候選清單選的，所以 first_choice／selected_index 都記 None
+            // （候選窗可能剛好也含目標，但那不是選取；不要讓 stdout 印假 index）。
+            first_choice: None,
             selected_index: None,
             candidate_count: Some(candidate_count),
             candidates,

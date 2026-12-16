@@ -17,7 +17,8 @@
         ▼
    逐個輸入單位送引擎（Driver＋真 backend）：注音鍵／羅馬字鍵／ASCII／反引號前導
         ▼
-   候選清單 index=0 → Enter；index>0 → select step＋紀錄；找不到 → 該段失敗
+   候選清單 index=0 → Enter；index>0 → select step＋紀錄；preedit 即目標 → Enter；
+   找不到（候選與 preedit 都沒有）→ 該段失敗
         ▼
    testdata/replay/generated/<source>-<n>.json ＋ 報告（stdout／JSON）
 ```
@@ -84,8 +85,9 @@ JSON 報告一筆與 stdout 一樣的內容；exit 0 表示所有 segment 都產
 Rust 端找 `scripts/corpus_text.py` 的方式與 `locate_engine` 類似：由
 `CARGO_MANIFEST_DIR` 往上兩層推 repo 根。要在 repo 裡跑；沒有 Python 或不想
 用 Python 時走 `--text-file`。Python 直譯器預設 `python3`，可用
-`HT_CORPUS_PYTHON` 覆寫。測試不打網路：`scripts/test_corpus_text.py` 只用
-本機字串／暫存檔。
+`HT_CORPUS_PYTHON` 覆寫。測試不打外網：`scripts/test_corpus_text.py` 用本機
+字串／暫存檔，URL 成功路徑另外開 `127.0.0.1`、port 0 的 `http.server`
+loopback（只在本機 socket，不連外部網路）。
 
 ## 切段
 
@@ -189,7 +191,8 @@ a..b）`）。換行本身不進任何 fixture 的文件（每段一份 fixture�
   正常。
 - 前導表沒有的標點或 `other` 字元：改用反引號 Unicode 前導
   （`` `u<hex>Space``，例：`` `u306eSpace`` → `の`、`😀`→`` `u1f600Space``），
-  報告註明。`＋`（全形加號）、`😀`、`——` 都會落到這條路。
+  報告註明。`😀`、`——`（切成兩個 `—`）會落到這條；`＋`（全形加號）引擎的
+  前導表有 `` `+ ``，走的是 `prefix`，不是 Unicode。
 
 ## 候選清單與非首選紀錄
 
@@ -201,12 +204,17 @@ a..b）`）。換行本身不進任何 fixture 的文件（每段一份 fixture�
      記 `selected_index`／`first_choice`（首選字面）／`selected`），選取後若
      引擎直接提交（注音非選取模式）就不再 Enter，若只套用（前導變體／選取
      模式）再補 `Enter`；`expect.committed` 同樣是目標。
-2. 目標不在候選窗（或讀音轉不出來）：這個輸入單位失敗 → 該 segment 失敗、
-   不寫 fixture、不寫假通過；原因列在報告 `entries[i].failures`（含讀音、
-   preedit、候選摘要）。
-3. 全部輸入單位都送完後，虛擬文件必須**等於原 segment**，否則也判失敗（不會
+2. 目標不在候選窗、但 **preedit 已經等於目標**：這是 zh（多字詞，例 `你好`）、
+   ja（かな直接顯示）與 `unicode` 前導的共同成功例外；送 `Enter` 送出 preedit，
+   `first_choice`／`selected_index` 都記 `null`（不是從候選清單選的），
+   `candidate_count`／`candidates` 照實記，不加 `select` step。Unicode 前導即使
+   候選窗剛好也含目標，也不記成非首選（避免 stdout 印出不存在的選取 index）。
+3. 目標不在候選窗、preedit 也不是目標（或讀音轉不出來）：這個輸入單位失敗 →
+   該 segment 失敗、不寫 fixture、不寫假通過；原因列在報告
+   `entries[i].failures`（含讀音、preedit、候選摘要）。
+4. 全部輸入單位都送完後，虛擬文件必須**等於原 segment**，否則也判失敗（不會
    模糊帶過）。
-4. 全部成功才寫 fixture：`expect_document` 是 segment 文字（`--no-expect` 時
+5. 全部成功才寫 fixture：`expect_document` 是 segment 文字（`--no-expect` 時
    不寫）；`source = { "kind": "corpus", url?, retrieved?, note: "segment n/N（行
    L，字元 a..b）；來源：..." }`；`driver = "adapter"`；`settings = {}`（固定
    預設：`learning=false`、不讀使用者設定）；每步 `note` 標出詞、讀音或按鍵
@@ -265,7 +273,10 @@ uv run python scripts/test_corpus_text.py
 `first_choice=false`、`selected_index=4`、`select` step 且重播通過；`「」`
 前導變體 index 1 的 `select` step；`你好` 以 preedit 送出成功（`first_choice`
 `null`、無 `select` step、重播文件是 `你好`）；`a+b`／`＋`／`😀`／`——`
-全部成功（`+` 字面按鍵、`😀` 與 `—` 走 `unicode` 前導）且重播通過；`今日は、`
+全部成功（`+` 字面按鍵、`＋` 走 `prefix`、`😀` 與 `—` 走 `unicode` 前導）且
+重播通過；`あいう` 的 Unicode 多字元路徑 `first_choice`／`selected_index` 皆
+`null`、非首選 0 筆、stdout 不印假 index、fixture 無 `select` step 且重播文件
+是 `あいう`；`今日は、`
 用 mozc 讀音 `きょう`；`の` 讀音鍵被混打當注音 → Unicode 後備、`--ja-fallback
 fail` 時該段失敗且不寫檔；`𠀀`（lexicon 沒有）失敗且不寫假通過；
 `--no-expect` 仍跑引擎、文件等於原 segment。
