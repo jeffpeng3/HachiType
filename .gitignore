@@ -39,3 +39,6 @@ bench/
 # Python 位元碼
 __pycache__/
 *.pyc
+
+# corpus 產生器輸出的 fixture（網路內容不進版控；要留的話自己挑小樣本改名放 testdata/replay/）
+/testdata/replay/generated/

@@ -8,6 +8,11 @@
 //!                                       [--record] [--name <name>]
 //! ht-replay trace <trace.json|jsonl>... [--engine <path>] [--data <dir>] [--in-process]
 //! ht-replay validate <fixture>...
+//! ht-replay corpus --text-file <path> | --html-file <path> | --url <url>
+//!                  [--out-dir <dir>] [--name <name>] [--report <path>] [--no-expect]
+//!                  [--split-after <chars>] [--split-before <chars>] [--max-chars <n>]
+//!                  [--ja-fallback unicode|fail] [--retrieved <YYYY-MM-DD>]
+//!                  [--engine <path>] [--data <dir>] [--in-process]
 //! ```
 //!
 //! 資料根目錄：`--data` > `HT_TESTDATA` > `HT_DATA` > repo 兄弟目錄
@@ -17,14 +22,14 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{anyhow, Context};
 
 use ht_replay::{
-    fixtures_in_dir, locate_engine, run_fixture, run_trace, Backend, Driver, DriverMode,
-    EngineSession, Fixture, FixtureSettings, InProcessBackend, ProcessBackend, Repl, ReplOptions,
-    Trace,
+    fixtures_in_dir, generate_corpus, locate_engine, run_fixture, run_trace, Backend,
+    CorpusOptions, CorpusSource, Driver, DriverMode, EngineSession, Fixture, FixtureSettings,
+    InProcessBackend, JaFallback, ProcessBackend, Readings, Repl, ReplOptions, SplitRules, Trace,
 };
 
 const USAGE: &str = "\
@@ -38,6 +43,11 @@ ht-replay：開發期 replay／fixture runner（dev-only）
                                         [--driver adapter|raw] [--record] [--name <name>]
   ht-replay trace <trace.json|jsonl>... [--engine <path>] [--data <dir>] [--in-process]
   ht-replay validate <fixture>...
+  ht-replay corpus --text-file <path> | --html-file <path> | --url <url>
+                   [--out-dir <dir>] [--name <name>] [--report <path>] [--no-expect]
+                   [--split-after <chars>] [--split-before <chars>] [--max-chars <n>]
+                   [--ja-fallback unicode|fail] [--retrieved <YYYY-MM-DD>]
+                   [--engine <path>] [--data <dir>] [--in-process]
 
 選項：
   --engine <path>    ht-engine 執行檔（預設 HT_ENGINE_BIN 或執行檔旁的 target/<profile>/ht-engine）
@@ -48,9 +58,20 @@ ht-replay：開發期 replay／fixture runner（dev-only）
   --learning on|off  repl 起始設定的 learning（預設 off）
   --driver mode      repl 的 driver：adapter（預設）或 raw
   --record           repl 記下每步 observed 值（:record on|off 可切換）
-  --name <name>      repl :save 的 fixture 名稱（預設用檔名）
+  --name <name>      repl :save 的 fixture 名稱；corpus 的來源名稱與檔名前綴
+  --text-file <path> corpus：純文字檔（UTF-8）
+  --html-file <path> corpus：本機 HTML（用 scripts/corpus_text.py 抽可見文字）
+  --url <url>        corpus：抓網頁 HTML（urllib；抓不到會明確報錯）
+  --out-dir <dir>    corpus：fixture 輸出目錄（預設 testdata/replay/generated）
+  --report <path>    corpus：整份報告寫成 JSON
+  --no-expect        corpus：不寫 expect_document（仍記錄 observed／報告）
+  --split-after <chars>  corpus：這些字之後切段（取代預設）
+  --split-before <chars> corpus：這些字之前切段（取代預設）
+  --max-chars <n>    corpus：一段最多 n 個字（0＝不切；預設 0）
+  --ja-fallback unicode|fail  corpus：日文讀音送鍵沒產出目標時改 Unicode 前導或直接失敗
+  --retrieved <date> corpus：寫進 source.retrieved（YYYY-MM-DD；不給就不寫）
 
-repl 輸入語法、fixture 與 trace 格式見 docs/port/replay.md。
+repl 輸入語法、fixture 與 trace 格式見 docs/port/replay.md；corpus 見 docs/port/corpus.md。
 ";
 
 /// 共用的命令列選項。
@@ -66,6 +87,18 @@ struct Options {
     driver: Option<DriverMode>,
     record: bool,
     name: Option<String>,
+    // corpus 子命令。
+    text_file: Option<PathBuf>,
+    html_file: Option<PathBuf>,
+    url: Option<String>,
+    out_dir: Option<PathBuf>,
+    report: Option<PathBuf>,
+    no_expect: bool,
+    split_after: Option<String>,
+    split_before: Option<String>,
+    max_chars: Option<usize>,
+    ja_fallback: Option<JaFallback>,
+    retrieved: Option<String>,
     help: bool,
 }
 
@@ -87,6 +120,33 @@ fn parse_args(args: &[String]) -> Result<(String, Vec<String>, Options), String>
             "--engine" => options.engine = Some(PathBuf::from(value("--engine")?)),
             "--data" => options.data = Some(PathBuf::from(value("--data")?)),
             "--name" => options.name = Some(value("--name")?),
+            "--text-file" => options.text_file = Some(PathBuf::from(value("--text-file")?)),
+            "--html-file" => options.html_file = Some(PathBuf::from(value("--html-file")?)),
+            "--url" => options.url = Some(value("--url")?),
+            "--out-dir" => options.out_dir = Some(PathBuf::from(value("--out-dir")?)),
+            "--report" => options.report = Some(PathBuf::from(value("--report")?)),
+            "--no-expect" => options.no_expect = true,
+            "--split-after" => options.split_after = Some(value("--split-after")?),
+            "--split-before" => options.split_before = Some(value("--split-before")?),
+            "--max-chars" => {
+                let raw = value("--max-chars")?;
+                options.max_chars = Some(
+                    raw.parse::<usize>()
+                        .map_err(|_| format!("--max-chars 要非負整數，收到 {raw:?}"))?,
+                )
+            }
+            "--ja-fallback" => {
+                options.ja_fallback = Some(match value("--ja-fallback")?.as_str() {
+                    "unicode" => JaFallback::Unicode,
+                    "fail" => JaFallback::Fail,
+                    other => {
+                        return Err(format!(
+                            "--ja-fallback 只接受 unicode 或 fail，收到 {other:?}"
+                        ))
+                    }
+                })
+            }
+            "--retrieved" => options.retrieved = Some(value("--retrieved")?),
             "--neural" => options.neural = Some(on_off("--neural", &value("--neural")?)?),
             "--learning" => options.learning = Some(on_off("--learning", &value("--learning")?)?),
             "--driver" => {
@@ -173,6 +233,7 @@ fn main() -> anyhow::Result<ExitCode> {
             trace_command(&options, &positional)
         }
         "repl" => repl_command(&options),
+        "corpus" => corpus_command(&options),
         "validate" => {
             if positional.is_empty() {
                 return Err(anyhow!("用法：ht-replay validate <fixture>..."));
@@ -320,6 +381,189 @@ fn repl_command(options: &Options) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `scripts/corpus_text.py` 的位置（由 crate 的 manifest 往上兩層推 repo 根）。
+fn corpus_text_script() -> Result<PathBuf, String> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest
+        .ancestors()
+        .nth(2)
+        .ok_or_else(|| format!("推不出 repo 根：{}", manifest.display()))?;
+    let script = root.join("scripts").join("corpus_text.py");
+    if !script.is_file() {
+        return Err(format!(
+            "找不到 HTML／URL 抽文字腳本：{}（要在 repo 裡跑，或改用 --text-file）",
+            script.display()
+        ));
+    }
+    Ok(script)
+}
+
+/// 用 Python stdlib 抽 HTML／抓 URL 的可見文字（`scripts/corpus_text.py`）。
+fn extract_text_via_python(mode: &str, arg: &str) -> Result<String, String> {
+    let script = corpus_text_script()?;
+    let python = std::env::var("HT_CORPUS_PYTHON").unwrap_or_else(|_| "python3".to_string());
+    let output = Command::new(&python)
+        .arg(&script)
+        .arg(mode)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("跑不起 {python} {}：{err}", script.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = stderr.trim();
+        return Err(if message.is_empty() {
+            format!(
+                "{python} {} {mode} 失敗（exit {:?}）",
+                script.display(),
+                output.status.code()
+            )
+        } else {
+            message.to_string()
+        });
+    }
+    String::from_utf8(output.stdout).map_err(|err| format!("抽出來的字不是 UTF-8：{err}"))
+}
+
+/// 來源名稱：ASCII 小寫英數與 `-`／`_`，其他換 `_`。
+fn slugify(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if (ch == '-' || ch == '_') && !out.is_empty() && !out.ends_with('_') {
+            out.push(ch);
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "corpus".to_string()
+    } else {
+        trimmed.chars().take(40).collect()
+    }
+}
+
+/// 從 URL 推一個來源名稱（host 的最後兩段＋可讀的字串）。
+fn name_from_url(url: &str) -> String {
+    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let host = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("url");
+    slugify(host)
+}
+
+fn corpus_command(options: &Options) -> anyhow::Result<ExitCode> {
+    let sources = [
+        options.text_file.is_some(),
+        options.html_file.is_some(),
+        options.url.is_some(),
+    ]
+    .iter()
+    .filter(|present| **present)
+    .count();
+    if sources != 1 {
+        return Err(anyhow!(
+            "corpus 需要恰好一個來源：--text-file <path>、--html-file <path> 或 --url <url>"
+        ));
+    }
+    let data = resolve_data(options.data.as_deref()).map_err(|err| anyhow!("{err}"))?;
+    let (text, source) = if let Some(path) = &options.text_file {
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| anyhow!("讀不到 {}：{err}", path.display()))?;
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("text");
+        let source = CorpusSource {
+            name: options.name.clone().unwrap_or_else(|| slugify(stem)),
+            url: None,
+            path: Some(path.display().to_string()),
+            retrieved: options.retrieved.clone(),
+        };
+        (text, source)
+    } else if let Some(path) = &options.html_file {
+        let text = extract_text_via_python("html", &path.display().to_string())
+            .map_err(|err| anyhow!("{err}"))?;
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("html");
+        let source = CorpusSource {
+            name: options.name.clone().unwrap_or_else(|| slugify(stem)),
+            url: None,
+            path: Some(path.display().to_string()),
+            retrieved: options.retrieved.clone(),
+        };
+        (text, source)
+    } else {
+        let url = options.url.clone().expect("上面已確認 url 存在");
+        let text = extract_text_via_python("url", &url).map_err(|err| anyhow!("{err}"))?;
+        let source = CorpusSource {
+            name: options.name.clone().unwrap_or_else(|| name_from_url(&url)),
+            url: Some(url),
+            path: None,
+            retrieved: options.retrieved.clone(),
+        };
+        (text, source)
+    };
+    if text.trim().is_empty() {
+        return Err(anyhow!("來源抽不到任何文字（{}）", source.name));
+    }
+    let mut split = SplitRules::default();
+    if let Some(after) = &options.split_after {
+        split.split_after = after.clone();
+    }
+    if let Some(before) = &options.split_before {
+        split.split_before = before.clone();
+    }
+    if let Some(max) = options.max_chars {
+        split.max_chars = max;
+    }
+    let corpus_options = CorpusOptions {
+        split,
+        expect_document: !options.no_expect,
+        ja_fallback: options.ja_fallback.unwrap_or_default(),
+    };
+    let readings = Readings::load(&data, &text).map_err(|err| anyhow!("{err}"))?;
+    let mut backend = build_backend(options).map_err(|err| anyhow!("{err}"))?;
+    let out_dir = options
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("testdata/replay/generated"));
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|err| anyhow!("建不了輸出目錄 {}：{err}", out_dir.display()))?;
+    let mut write = |file_name: &str, fixture: &Fixture| -> Result<String, String> {
+        let path = out_dir.join(file_name);
+        fixture.save(&path)?;
+        Ok(path.display().to_string())
+    };
+    let report = generate_corpus(
+        backend.as_mut(),
+        &text,
+        &readings,
+        &source,
+        &corpus_options,
+        Some(&mut write),
+    );
+    print!("{}", report.render());
+    if let Some(path) = &options.report {
+        let mut json = serde_json::to_string_pretty(&report)
+            .map_err(|err| anyhow!("報告序列化失敗：{err}"))?;
+        json.push('\n');
+        std::fs::write(path, json)
+            .map_err(|err| anyhow!("寫不了報告 {}：{err}", path.display()))?;
+        println!("報告：{}", path.display());
+    }
+    Ok(if report.failed == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn validate_command(paths: &[String]) -> anyhow::Result<ExitCode> {
