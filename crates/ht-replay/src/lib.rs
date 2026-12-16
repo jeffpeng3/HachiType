@@ -17,6 +17,7 @@
 //! - [`runner`]：跑 fixture、比對預期、報表。
 //! - [`trace`]：debug 錄製器的 replay trace（JSON／JSONL）格式與重播比對。
 //! - [`repl`]：interactive repl 的核心（token → 引擎 → 觀察值 → `:save`）。
+//! - [`corpus`]：文字 → 按鍵 → fixture 產生器（切段、讀音、候選非首選紀錄）。
 //!
 //! 完整說明與例子見 `docs/port/replay.md`。送給引擎的路徑一律是
 //! `ht_proto::Request::Host`（真 protocol JSON），不複製引擎的路由／決策。
@@ -25,6 +26,7 @@
 //! `idle` 事件，不 sleep），personal 目錄一律隔離在暫存目錄，不碰使用者資料或
 //! repo。
 
+pub mod corpus;
 pub mod driver;
 pub mod fixture;
 pub mod repl;
@@ -33,6 +35,10 @@ pub mod token;
 pub mod trace;
 pub mod transport;
 
+pub use corpus::{
+    generate_corpus, plan_chunks, segment_text, Chunk, ChunkKind, ChunkReport, CorpusOptions,
+    CorpusReport, CorpusSource, JaFallback, Readings, Segment, SegmentReport, SplitRules,
+};
 pub use driver::{Driver, Observation, Selection, StepRun};
 pub use fixture::{DriverMode, Expect, Fixture, FixtureSettings, Source, Step};
 pub use repl::{Repl, ReplOptions, ReplOutput};
