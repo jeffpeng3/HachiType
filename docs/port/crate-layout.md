@@ -75,8 +75,9 @@
 | `ht-tsf-register` | 共用的 COM／TSF 註冊常式；只有 rlib，不提供 COM 匯出 | `windows`（只有 Windows target） | `ht-tsf`、`ht-tsf-dll` | lib，連結進 `ht-tsf.dll` |
 | `ht-settings-ui` | GPUI Kit 設定程式，讀寫 `settings.json` | `ht-data`、`ht-settings`、`gpui-kit` | 無 | `ht-settings-ui.exe` |
 | `ht-tsf-smoke` | 安裝診斷工具（doctor），輸出 `hachitype-doctor/1` JSON，13 項檢查 | `ht-proto`、`ht-transport`、`windows` | 無 | `ht-tsf-smoke.exe` |
+| `ht-replay` | 開發期 replay／fixture（見 [`replay.md`](replay.md)）：fixture／trace 格式、adapter／raw driver、repl；CLI 標 `required-features = ["dev"]` | `ht-core`、`ht-engine`、`ht-proto`、`ht-settings`、`ht-testdata` | 無 | 否（開發工具，不出貨） |
 
-workspace 目前有 22 個成員（0.4.9）。
+workspace 目前有 23 個成員（0.4.9）。
 
 ## 語言 → crate 對照表
 

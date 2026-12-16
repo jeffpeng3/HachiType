@@ -23,6 +23,7 @@ members = [
     "crates/ht-tsf-smoke",
     "crates/ht-ja",
     "crates/ht-zh",
+    "crates/ht-replay",
 ]
 
 # 出貨 profile：strip 符號、thin LTO 換體積。panic 維持預設 unwind：TSF DLL

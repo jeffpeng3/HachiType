@@ -1,0 +1,73 @@
+{
+  "format": "hachitype-replay-fixture",
+  "format_version": 1,
+  "name": "en-shift-toggle",
+  "description": "單按右 Shift 切到英文：英文模式的 printable／Enter 由宿主處理（虛擬文件照打）；toggle 切回中文後字母重新進引擎開組字；idle 是明確事件，不 sleep。",
+  "source": {
+    "kind": "manual",
+    "note": "改編自 testdata/host/traces/en-mode-routing.json、shift-caps-routing.json"
+  },
+  "driver": "adapter",
+  "settings": {},
+  "steps": [
+    {
+      "key": "ShiftRight",
+      "note": "adapter：Probe＋Key＋KeyUp 三步；單按在 KeyUp 才切換",
+      "expect": {
+        "action": "pass",
+        "english": true,
+        "revision_increased": true
+      }
+    },
+    {
+      "key": "a",
+      "note": "英文模式沒有組字：Probe 回 pass，不送 Key，字由宿主自己打進文件",
+      "expect": {
+        "route": "none",
+        "action": "pass",
+        "preedit": "",
+        "english": true,
+        "revision_unchanged": true,
+        "document": "a"
+      }
+    },
+    {
+      "key": "Enter",
+      "expect": {
+        "action": "pass",
+        "english": true,
+        "document": "a\n"
+      }
+    },
+    {
+      "event": {
+        "kind": "toggle"
+      },
+      "expect": {
+        "action": "consume",
+        "revision_increased": true
+      }
+    },
+    {
+      "key": "j",
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄨ",
+        "composing": true
+      }
+    },
+    {
+      "event": {
+        "kind": "idle"
+      },
+      "note": "ライブ変換／settle 用明確的 idle 事件，不 sleep",
+      "expect": {
+        "action": "consume",
+        "preedit": "ㄨ",
+        "composing": true
+      }
+    }
+  ],
+  "expect_document": "a\n"
+}

@@ -1,0 +1,100 @@
+{
+  "format": "hachitype-replay-fixture",
+  "format_version": 1,
+  "name": "zh-hachi",
+  "description": "日文 lane：hachi 逐鍵組字、↓ 開候選窗、兩段式 Enter。從 testdata/host/traces/zh-hachi-ja.json 移植成使用者按鍵序列（adapter driver：Probe→Key→KeyUp）。",
+  "source": {
+    "kind": "trace",
+    "note": "testdata/host/traces/zh-hachi-ja.json"
+  },
+  "driver": "adapter",
+  "settings": {},
+  "steps": [
+    {
+      "key": "h",
+      "note": "第一鍵在混打推斷成注音 lane",
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "ㄘ",
+        "revision_increased": true
+      }
+    },
+    {
+      "key": "a",
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "は"
+      }
+    },
+    {
+      "key": "c",
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "hac"
+      }
+    },
+    {
+      "key": "h",
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "hach"
+      }
+    },
+    {
+      "key": "i",
+      "expect": {
+        "route": "key",
+        "action": "consume",
+        "preedit": "8",
+        "candidates_contain": [
+          "8",
+          "鉢",
+          "ハチ",
+          "蜂",
+          "は血"
+        ],
+        "composing": true
+      }
+    },
+    {
+      "key": "Down",
+      "note": "↓ 開候選窗：navigating 變成 true，preedit 不變",
+      "expect": {
+        "preedit": "8",
+        "candidates_contain": [
+          "8",
+          "鉢",
+          "ハチ",
+          "蜂",
+          "は血",
+          "８"
+        ],
+        "navigating": true
+      }
+    },
+    {
+      "key": "Enter",
+      "note": "第一段 Enter 只退出選取模式，不送出",
+      "expect": {
+        "action": "consume",
+        "preedit": "8",
+        "composing": true,
+        "committed": ""
+      }
+    },
+    {
+      "key": "Enter",
+      "expect": {
+        "action": "consume",
+        "preedit": "",
+        "committed": "8",
+        "document": "8"
+      }
+    }
+  ],
+  "expect_document": "8"
+}
