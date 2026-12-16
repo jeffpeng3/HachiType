@@ -132,7 +132,7 @@ impl HostConfig {
                 "fullwidth" | "space" | "single"
             ),
             ctrl_punct: config.ctrl_punct,
-            ctrl_punct_keys: ",.';?!:()".to_string(),
+            ctrl_punct_keys: ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS.to_string(),
             vocab_keys: true,
             convert_keys: true,
             ..Self::default()

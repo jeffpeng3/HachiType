@@ -229,7 +229,7 @@ pub fn effective(settings: &Settings, overrides: &Overrides, goos: &str) -> Effe
         shift_symbol_halfwidth: settings.shift_symbol_halfwidth,
         shift_space: matches!(rules.shift_space.as_str(), "fullwidth" | "space" | "single"),
         vocab_keys: true,
-        ctrl_punctuation_keys: ",.';?!:()".to_string(),
+        ctrl_punctuation_keys: ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS.to_string(),
         keybinds: settings.keybinds.clone(),
         bindings: settings.keybinds.bindings().unwrap_or_default(),
         rules,

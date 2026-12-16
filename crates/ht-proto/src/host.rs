@@ -270,6 +270,14 @@ impl KeySource {
     }
 }
 
+/// 引擎預設認得的 Ctrl＋標點字元清單（health 的 `ctrl_punctuation_keys`）。
+///
+/// 與 `ht-engine` 生效設定的預設值相同。`ht-tsf` 的測試假引擎（`Scripted`）
+/// 用它回 health 與模擬 Ctrl 標點路由，避免各自硬寫窄版清單而與
+/// `ht-engine` 的 `host::route` 漂移；新的字元由引擎設定
+/// `ctrl_punctuation_keys` 帶進 `HostConfig`。
+pub const DEFAULT_CTRL_PUNCT_KEYS: &str = ",.';?!:()";
+
 /// 一個原始按鍵事件。
 ///
 /// `text` 是 adapter 用平台鍵盤狀態轉出來的字元（Windows 的 `ToUnicode`），

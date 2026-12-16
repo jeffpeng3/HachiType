@@ -2,6 +2,13 @@
 
 last-updated：2026-12-03；來源基線：`e486183`（0.1.43，`main`）；文件修訂：`8c5feea`（初版）、`6389e51`（進度表修訂）。
 
+> **歷史註（2026-12-16 補記）**：`ht-tsf` 已完成 cutover（`tsf-adapter-cutover`），
+> 本文件對 `crates/ht-tsf/src/route.rs`（T14、第 9 節）與 `crates/ht-tsf/src/service.rs`
+> 本地決策的引用是 `e486183` 基線的清點紀錄，**該檔已刪**；決策現在在
+> `crates/ht-engine/src/host/route.rs`／`host/session.rs`（`english_route` 等語意
+> 照搬）。本文件其他列的行號也可能因後續重構漂移，修語言行為時以現行程式碼為準。
+> 這是一份歷史盤點，不是目前的現況表。
+
 本檔是重構進度表，不是一次性稽核報告。每一列都要能對回原始碼；每次改語言行為時，同一個 commit 要更新狀態、階段、證據與 blocked-by。
 
 ## 0 背景與七個系統性問題
@@ -168,7 +175,7 @@ last-updated：2026-12-03；來源基線：`e486183`（0.1.43，`main`）；文�
 | T11 | `crates/ht-tsf/src/service.rs:690-695, 773-818` | toggle_mode 與 langbar 只讀 session.english；英文時 learn_mode 跳過 health | 待處理 | D | 切換只改外殼；待 Q2 | Q2 | `e486183` 靜態清點（未修） |
 | T12 | `crates/ht-tsf/src/service.rs:1290, 1586-1610, 1676-1685, 2022-2028` | english 與 composing 決定按鍵與停頓是否進引擎 | 待處理 | C | 兩個布林決定整條路徑 | — | `e486183` 靜態清點（未修） |
 | T13 | `crates/ht-tsf/src/service.rs:2205, 2235-2244, 2981-2992, 3052-3064` | wants_key、OnKeyDown、english_key_policy 各自判斷 english | 待處理 | C | composing 只要一邊 stale 就不一致；待 Q2 | Q2 | `e486183` 靜態清點（未修） |
-| T14 | `crates/ht-tsf/src/route.rs:34-54` | english_route：非英文 Key、未組字 Host、navigating Key、printable Literal | 待處理 | C | 少數集中良好的判斷，但依賴呼叫端傳對旗標 | — | `e486183` 靜態清點（未修） |
+| T14 | `crates/ht-tsf/src/route.rs:34-54`（已刪；決策搬到 `crates/ht-engine/src/host/route.rs` 的 `english_route`） | english_route：非英文 Key、未組字 Host、navigating Key、printable Literal | 待處理 | C | 少數集中良好的判斷，但依賴呼叫端傳對旗標 | — | `e486183` 靜態清點（未修） |
 
 ## 4 稽核沒列到的項目（逐檔補）
 

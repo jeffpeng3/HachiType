@@ -831,13 +831,23 @@ impl Scripted {
         }
     }
 
-    /// Ctrl＋標點（引擎設定認得的那些字元）。
+    /// Ctrl＋標點（引擎認得的字元清單）。
+    ///
+    /// 清單用 `ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS`（與引擎 health 的
+    /// `ctrl_punctuation_keys` 同一個常數），不要在這裡另寫窄版，否則假引擎
+    /// 會和 `ht-engine` 的 `host::route` 漂移。
     fn ctrl_punct(&self, key: &HostKey) -> Option<String> {
+        if key.is_modifier() || key.named.is_some() || !key.source.is_keyboard() {
+            return None;
+        }
         if !key.modifiers.ctrl || key.modifiers.alt || key.modifiers.win {
             return None;
         }
         let text = key.literal()?;
-        ",.';?!/"
+        if text.chars().count() != 1 {
+            return None;
+        }
+        ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS
             .chars()
             .any(|c| text.starts_with(c))
             .then_some(text)
@@ -1016,7 +1026,7 @@ impl Scripted {
                 "output_simplified_live": "true",
                 "output_simplified": if self.simplified { "true" } else { "false" },
                 "ctrl_punctuation": "true",
-                "ctrl_punctuation_keys": ",.';?!/",
+                "ctrl_punctuation_keys": ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS,
             }})),
             "output_simplified" => {
                 self.simplified = request["on"].as_bool().unwrap_or(false);

@@ -292,6 +292,55 @@ HT_HOST_TRACE_VERBOSE=1 cargo nextest run -p ht-engine --test host_trace --succe
 與用法見 `ht_engine::host::trace` 的模組文件。需要真實詞庫的案例照既有慣例走
 `report_missing`，不另外發明跳過機制。
 
+### Linux 端到端 host/adapter e2e（真 `ht-tsf::session::Session` ＋ 真 `ht-engine`）
+
+`crates/ht-engine/tests/host_adapter_e2e.rs` 把 adapter 這一側也接進 Linux：
+
+- `ht-tsf::session::Session`（Linux 可編的 IPC client／狀態機）送出 `host` op。
+- 測試的 `WireTransport` 把請求**序列化成 JSON 文字**再反序列化成
+  `ht_proto::Request`，交給真的 `Engine::handle`（真資料
+  `load_engine_data` → `session_config(Mode::Mixed)`），回應以同樣的 JSON
+  wire 回到 `Session::decode_reply`。沒有繞過 `Request::Host`／
+  `Response::Host`，每則回應都先過 `Response::validate`。
+- `Adapter` 模擬 TSF 的三個回呼（`OnTestKeyDown` → `OnKeyDown` → `OnKeyUp`）：
+  Probe → 依 `HostFrame.action` 決定吃掉或交還；`commit_first` 時先送同一個
+  `Key` commit 再交還（`pre_sent`，`OnKeyDown` 不再送第二次）；焦點、Idle、
+  Toggle、CompositionTerminated、候選點選（帶 frame 的 `revision`／id）都走
+  `Session::host`。它維護虛擬文件（committed text）、preedit 與候選窗，
+  逐步斷言；`requests()`／`host_event_kinds()` 看 wire 上真的送了哪些事件。
+- `engine_restart()` 換一顆新引擎模擬引擎重啟：adapter 重連握手、補
+  `health`、英文時補 `Toggle`、重播 `host_log` 的組字。`engine_down()` 模擬
+  斷線：按鍵 fail-open 交還宿主，不送 Key、不清畫面。
+- 同一批 `testdata/host/traces/*.json` 也整套走真 wire 跑一遍
+  （`existing_trace_cases_pass_through_the_real_wire`），所以那份 trace 檔的
+  精神在兩層都守著：`host_trace` 守 `HostSession` 的決策，這裡守「adapter
+  狀態機＋wire 之後決策仍相同」。
+
+跑法（單一案例用 nextest filter）：
+
+```sh
+export HT_TESTDATA="$(git rev-parse --path-format=absolute --git-common-dir)/../../hachitype-data"
+cargo nextest run -p ht-engine --test host_adapter_e2e
+cargo nextest run -p ht-engine --test host_adapter_e2e -E 'test(page_down)'
+```
+
+新增案例：
+
+1. 純引擎決策（`HostFrame` 內容）先加 `testdata/host/traces/*.json`；那份
+   trace 會自動在這支 e2e 被重放。
+2. 牽涉 adapter 流程（Probe/Key/KeyUp/commit_first/pre_sent、候選窗開關與
+   `revision`、Toggle、Focus/Private/Blocked、Idle、重連與 `host_log` 重播）
+   就在 `host_adapter_e2e.rs` 加成一個 `#[test]`：用 `Adapter::new()`（需要
+   學習斷言時 `Adapter::with_learning(true)`）、`press(HostKey::…)`、
+   `type_str("ji3")`、`toggle()`／`focus()`／`select(id)`／`engine_restart()`
+   操作，斷言 `doc`／`preedit`／`window` 與 `host_event_kinds()`。
+3. 需要 `HT_TESTDATA` 的新測試照本檔慣例：`if !require_data() { return; }`
+   （走 `report_missing`）。
+
+這支測試證明的是「Linux 可編的 client＋wire＋engine 核心」；Windows 的
+COM／候選窗繪製／named pipe 與 `On*` 回呼本身仍只能在 Windows 或 CI 的
+`--target x86_64-pc-windows-msvc` 型別檢查驗證，不能把這裡當成實機畫面已驗。
+
 ## 視窗解碼與 stateless n-best 的既知分歧（已由 settle 重解修正）
 
 `ht-cli bench`（stateless）與 `ht-cli replay`（引擎實際路徑）在 1151 題

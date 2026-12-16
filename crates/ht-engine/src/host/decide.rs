@@ -144,8 +144,16 @@ pub fn apply_idle(session: &mut Session) -> (Snapshot, bool) {
     session.zh_settle_apply_pending();
     let before = session.snapshot();
     let after = session.ja_live_idle();
-    // 重繪失敗（模型失敗、逾時、沒有結果）不得清空非空組字。
-    // 空字串只能是「本來就沒有組字」；有組字時回報目前的畫面。
+    keep_composition_on_empty_redraw(before, after)
+}
+
+/// 停頓重繪的守衛：重繪回空畫面（模型失敗、逾時、沒有結果）時不得清空非空
+/// 組字，回報「沒處理」並保留原本的畫面。
+///
+/// 空字串只能是「本來就沒有組字」；有組字時回報目前的畫面。[`apply_idle`]
+/// 與單元測試共用這一份判斷——測試直接餵合成快照，不必湊出真的會回空畫面
+/// 的模型。
+fn keep_composition_on_empty_redraw(before: Snapshot, after: Snapshot) -> (Snapshot, bool) {
     if before.composing() && !after.composing() && after.preedit.is_empty() {
         return (before, false);
     }
@@ -272,6 +280,61 @@ mod tests {
         let (snapshot, handled) = apply_idle(&mut session);
         assert!(handled);
         assert!(!snapshot.composing());
+    }
+
+    #[test]
+    fn idle_empty_redraw_keeps_a_nonempty_composition() {
+        let before = Snapshot::from_preedit("ㄨㄛ");
+        assert!(before.composing(), "前提：進來時有組字");
+
+        // 空回覆（模型失敗／逾時／沒有結果）：回報沒處理，保留原本的畫面。
+        let (snapshot, handled) =
+            keep_composition_on_empty_redraw(before.clone(), Snapshot::default());
+        assert!(!handled, "空回覆要回報沒處理");
+        assert_eq!(snapshot.preedit, "ㄨㄛ", "不得清空非空組字");
+        assert_eq!(snapshot, before, "保留的是原本的完整快照");
+
+        // 本來就沒有組字：空畫面是正常結果，不是失敗。
+        let (snapshot, handled) =
+            keep_composition_on_empty_redraw(Snapshot::default(), Snapshot::default());
+        assert!(handled, "沒有組字時空回覆照常算處理過");
+        assert!(snapshot.preedit.is_empty());
+
+        // 有結果的畫面照常套用，不是一律保留舊畫面。
+        let after = Snapshot::from_preedit("我");
+        let (snapshot, handled) = keep_composition_on_empty_redraw(before, after);
+        assert!(handled);
+        assert_eq!(snapshot.preedit, "我", "非空的結果要套用");
+
+        // 候選窗開著（preedit 為空但有候選）也算組字：不得被空回覆清掉。
+        let window_only = Snapshot {
+            candidates: vec![ht_core::candidate::Candidate::new(
+                "我",
+                "ㄨㄛˇ",
+                0,
+                ht_core::CandidateSource::Literal,
+            )],
+            ..Snapshot::default()
+        };
+        assert!(window_only.composing());
+        let (snapshot, handled) =
+            keep_composition_on_empty_redraw(window_only, Snapshot::default());
+        assert!(!handled, "只有候選窗也算組字");
+        assert_eq!(snapshot.candidates.len(), 1, "候選窗不得被空回覆清掉");
+    }
+
+    #[test]
+    fn idle_keeps_the_composition_of_a_real_session() {
+        let mut session = new_session();
+        for ch in "ji".chars() {
+            session.press(Key::char(ch, false));
+        }
+        let before = session.snapshot();
+        assert_eq!(before.preedit, "ㄨㄛ");
+        let (after, handled) = apply_idle(&mut session);
+        assert!(handled);
+        assert_eq!(after.preedit, before.preedit, "Idle 不得清掉注音組字");
+        assert!(after.composing());
     }
 
     #[test]
