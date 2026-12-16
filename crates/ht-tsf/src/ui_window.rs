@@ -1470,3 +1470,43 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 顏色的 D2D 浮點 → Win32 `COLORREF`（0x00BBGGRR）。
+    #[test]
+    fn gdi_color_converts_channels_in_bgr_order() {
+        assert_eq!(gdi_color(color(1.0, 0.5, 0.0)), COLORREF(0x0000_80ff));
+        assert_eq!(gdi_color(color(0.0, 0.0, 0.0)), COLORREF(0));
+        assert_eq!(gdi_color(color(1.0, 1.0, 1.0)), COLORREF(0x00ff_ffff));
+    }
+
+    /// DIP 版面矩形 → 像素矩形，含非整數縮放。
+    #[test]
+    fn gdi_rect_scales_dip_rect_to_pixels() {
+        let dip = DipRect::new(10.0, 20.0, 30.0, 40.0);
+        let at_one = gdi_rect(dip, 1.0);
+        assert_eq!(
+            (at_one.left, at_one.top, at_one.right, at_one.bottom),
+            (10, 20, 40, 60)
+        );
+        let at_150 = gdi_rect(dip, 1.5);
+        assert_eq!(
+            (at_150.left, at_150.top, at_150.right, at_150.bottom),
+            (15, 30, 60, 90)
+        );
+    }
+
+    /// 淺色與深色主題確實不同，且 alpha 都是不透明。
+    #[test]
+    fn palettes_cover_light_and_dark_themes() {
+        let light = palette(false);
+        let dark = palette(true);
+        assert!(dark.background.r < light.background.r);
+        assert!(dark.text.r > light.text.r);
+        assert_eq!(light.highlight.a, 1.0);
+        assert_eq!(dark.highlight_text.a, 1.0);
+    }
+}

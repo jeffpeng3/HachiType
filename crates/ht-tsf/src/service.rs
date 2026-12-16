@@ -256,6 +256,61 @@ fn settle_step<T: PartialEq, C>(current: Option<&T>, owner: Option<&T>) -> Focus
     }
 }
 
+/// 全域快捷鍵轉送視窗的最小操作介面。
+///
+/// 正式實作是 [`crate::hotkey::HotkeyWindow`]（專用執行緒＋message-only window）；
+/// 測試換成記錄用的假物件，驗證 `OnSetFocus` 的 enable／drain／release 與失敗路徑，
+/// 不必真的呼叫 `RegisterHotKey` 或開執行緒。
+trait HotkeyControl {
+    /// 取得前景：重載設定並補註冊。
+    fn enable(&self);
+    /// 失去前景：全部反註冊。
+    fn disable(&self);
+    /// 取出熱鍵執行緒排進佇列的 chord。
+    fn take_pending(&self) -> Vec<crate::hotkey::Hotkey>;
+    /// 狀態忙碌而沒處理時把 chord 排回佇列。
+    fn requeue(&self, hotkey: crate::hotkey::Hotkey);
+}
+
+impl HotkeyControl for crate::hotkey::HotkeyWindow {
+    fn enable(&self) {
+        crate::hotkey::HotkeyWindow::enable(self);
+    }
+    fn disable(&self) {
+        crate::hotkey::HotkeyWindow::disable(self);
+    }
+    fn take_pending(&self) -> Vec<crate::hotkey::Hotkey> {
+        crate::hotkey::HotkeyWindow::take_pending(self)
+    }
+    fn requeue(&self, hotkey: crate::hotkey::Hotkey) {
+        crate::hotkey::HotkeyWindow::requeue(self, hotkey);
+    }
+}
+
+/// 測試：換掉全域快捷鍵視窗的建立（一次有效）；工廠回 `Err` 走建立失敗分支。
+#[cfg(test)]
+type HotkeyFactory = Box<dyn Fn(&TextService_Impl) -> Result<Box<dyn HotkeyControl>, String>>;
+
+#[cfg(test)]
+thread_local! {
+    static HOTKEY_FACTORY: RefCell<Option<HotkeyFactory>> = RefCell::new(None);
+}
+
+/// 測試：設定下一次 `create_hotkey_window` 的工廠（`None` 還原正式路徑）。
+#[cfg(test)]
+fn set_hotkey_factory(factory: Option<HotkeyFactory>) {
+    HOTKEY_FACTORY.with(|slot| *slot.borrow_mut() = factory);
+}
+
+/// 建立全域快捷鍵轉送視窗；測試可經 [`set_hotkey_factory`] 注入假物件。
+fn create_hotkey_control(service: &TextService_Impl) -> Result<Box<dyn HotkeyControl>, String> {
+    #[cfg(test)]
+    if let Some(factory) = HOTKEY_FACTORY.with(|slot| slot.borrow_mut().take()) {
+        return factory(service);
+    }
+    crate::hotkey::HotkeyWindow::new(service).map(|window| window as Box<dyn HotkeyControl>)
+}
+
 /// `callback` 是候選窗的訊息視窗（Activate 建立、Deactivate 拆除）；它決定焦點 `Undecided`
 /// 能不能等非同步確認，也接收 `WM_SELECT_CANDIDATE`。建立失敗時照 0c 立即送出。
 #[implement(
@@ -323,7 +378,7 @@ struct State {
     /// 候選窗的訊息視窗（0c 的 CandidateWindow）；收 `WM_SELECT_CANDIDATE` 與延後焦點確認。
     callback: Option<candidate::CandidateWindow>,
     /// 全域快捷鍵的 message-only window（Activate 建立、Deactivate 拆除）。
-    hotkey: Option<Box<crate::hotkey::HotkeyWindow>>,
+    hotkey: Option<Box<dyn HotkeyControl>>,
     /// settings 的 chord 表；`RegisterHotKey` 失敗時 key sink 用同一份表比對。
     keybinds: Keybinds,
     /// 候選窗訊息用戶端，持有 UI-less 宿主的候選清單元件。
@@ -1310,7 +1365,7 @@ impl TextService_Impl {
         if self.state.borrow().hotkey.is_some() {
             return true;
         }
-        match crate::hotkey::HotkeyWindow::new(self) {
+        match create_hotkey_control(self) {
             Ok(window) => {
                 self.state.borrow_mut().hotkey = Some(window);
                 true
@@ -2997,8 +3052,8 @@ fn foreground_exe(pid: u32) -> String {
 mod english_key_policy_tests {
     use super::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU,
-        VK_RWIN, VK_SHIFT,
+        GetKeyboardState, SetKeyboardState, VK_CAPITAL, VK_CONTROL, VK_LMENU, VK_LWIN, VK_MENU,
+        VK_RMENU, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::TextServices::ITfKeyEventSink;
 
@@ -3007,12 +3062,14 @@ mod english_key_policy_tests {
     const VK_RETURN: u32 = 0x0d;
     const RETURN_LPARAM: isize = 1 | (0x1c << 16);
 
-    /// 清掉 Ctrl／Alt／Win／Shift，只留英文模式。
+    /// 清掉 Ctrl／Alt／Win／Shift／Caps Lock，只留英文模式。
     fn plain_keyboard() {
         let mut state = [0u8; 256];
         unsafe {
             GetKeyboardState(&mut state).unwrap();
-            for vk in [VK_CONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_SHIFT] {
+            for vk in [
+                VK_CAPITAL, VK_CONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_SHIFT,
+            ] {
                 state[vk.0 as usize] = 0;
             }
             SetKeyboardState(&state).unwrap();
@@ -3115,6 +3172,51 @@ mod english_key_policy_tests {
             }
         }
         assert!(!service.state.borrow().composing(), "英文模式不建組字");
+
+        // Windows 這一側也直接讀 mock 記下的請求欄位（不只讀 session.sent）。
+        let probes = super::support::host_requests(&mock, "probe");
+        assert_eq!(probes.len(), 7, "7 個非純修飾鍵各問引擎一次 Probe");
+        assert_eq!(probes[0]["op"], "host");
+        assert_eq!(probes[0]["event"]["kind"], "probe");
+        assert_eq!(probes[0]["event"]["text"], "a");
+        assert!(
+            !probes[0]["event"]["modifiers"]["ctrl"]
+                .as_bool()
+                .unwrap_or(false),
+            "plain_keyboard 下沒有 Ctrl"
+        );
+        assert!(
+            !probes[0]["event"]["caps"].as_bool().unwrap_or(false),
+            "Caps Lock 關閉（serde 省略 false）"
+        );
+        assert_eq!(
+            probes[6]["event"]["named"]["shift"], "left",
+            "Shift 的 Probe 帶具名身分"
+        );
+
+        let keys = super::support::host_requests(&mock, "key");
+        assert_eq!(keys.len(), 1, "只有 Shift 的按下要送 Key 記時間");
+        assert_eq!(keys[0]["event"]["kind"], "key");
+        assert_eq!(keys[0]["event"]["named"]["shift"], "left");
+        assert!(
+            !keys[0]["event"]["modifiers"]["ctrl"]
+                .as_bool()
+                .unwrap_or(false),
+            "Shift 本身沒有 Ctrl"
+        );
+
+        let focus = super::support::last_host_request(&mock, "focus");
+        assert_eq!(focus["op"], "host");
+        assert_eq!(focus["event"]["kind"], "focus");
+        assert_eq!(focus["event"]["field"], "normal");
+        assert!(
+            !focus["event"]["secure"].as_bool().unwrap_or(false),
+            "一般欄位不在安全模式"
+        );
+        assert!(
+            focus["event"]["focused"].as_bool().unwrap_or(true),
+            "focused=true 為 serde 預設"
+        );
     }
 
     /// 組字中切到英文：leftover 組字留著，之後的 printable 走引擎 Literal。
@@ -3152,6 +3254,30 @@ mod english_key_policy_tests {
             key_path(&service),
             vec!["probe".to_string(), "key".to_string()],
             "組字中的英文只送一個 Key 事件"
+        );
+        let probes = super::support::host_requests(&mock, "probe");
+        let keys = super::support::host_requests(&mock, "key");
+        assert_eq!(
+            probes.len(),
+            1,
+            "一個 Probe：{:?}",
+            super::support::requests(&mock)
+        );
+        assert_eq!(probes[0]["event"]["kind"], "probe");
+        assert_eq!(probes[0]["event"]["text"], "a");
+        assert_eq!(
+            keys.len(),
+            1,
+            "一個 Key：{:?}",
+            super::support::requests(&mock)
+        );
+        assert_eq!(keys[0]["event"]["kind"], "key");
+        assert_eq!(keys[0]["event"]["text"], "a");
+        assert!(
+            !keys[0]["event"]["modifiers"]["ctrl"]
+                .as_bool()
+                .unwrap_or(false),
+            "字面 a 不帶 Ctrl"
         );
         let st = service.state.borrow();
         assert!(st.composing(), "切英文不得終止組字");
@@ -4431,3 +4557,7 @@ mod focus_host_tests;
 #[cfg(all(test, windows))]
 #[path = "imm32_order_tests.rs"]
 mod imm32_order_tests;
+
+#[cfg(all(test, windows))]
+#[path = "adapter_path_tests.rs"]
+mod adapter_path_tests;

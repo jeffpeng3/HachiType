@@ -74,6 +74,39 @@ pub struct CandidateWindow {
 }
 
 impl CandidateWindow {
+    /// 測試：把 `WM_SELECT_CANDIDATE` 直接送進回呼視窗的同一個分派（不經訊息迴圈）。
+    #[cfg(test)]
+    pub(crate) fn click_for_test(&self, revision: u32, id: i64) {
+        let _ = unsafe {
+            callback(
+                self.hwnd,
+                WM_SELECT_CANDIDATE,
+                WPARAM(revision as usize),
+                LPARAM(id as isize),
+            )
+        };
+    }
+
+    /// 測試：送出指定 timer id 的 `WM_TIMER`，驗證回呼視窗的分派。
+    #[cfg(test)]
+    pub(crate) fn timer_for_test(&self, timer: usize) {
+        let _ = unsafe { callback(self.hwnd, WM_TIMER, WPARAM(timer), LPARAM(0)) };
+    }
+
+    /// 測試：送出其他訊息，走 `DefWindowProcW` 分支。
+    #[cfg(test)]
+    pub(crate) fn default_message_for_test(&self, message: u32) {
+        let _ = unsafe { callback(self.hwnd, message, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// 測試用的 timer id 常數（與回呼裡的分派一致）。
+    #[cfg(test)]
+    pub(crate) const SETTLE_FOCUS_TIMER_FOR_TEST: usize = SETTLE_FOCUS_TIMER;
+    #[cfg(test)]
+    pub(crate) const JA_LIVE_IDLE_TIMER_FOR_TEST: usize = JA_LIVE_IDLE_TIMER;
+    #[cfg(test)]
+    pub(crate) const JA_IDLE_POLL_TIMER_FOR_TEST: usize = JA_IDLE_POLL_TIMER;
+
     pub fn new(service: &TextService_Impl) -> windows_core::Result<CandidateWindow> {
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
@@ -227,8 +260,37 @@ pub(crate) fn foreground_focus_window() -> Option<HWND> {
     }
 }
 
+// 測試用的前景覆寫：`select_in_edit` 與 `hotkey_pressed` 都會查「前景屬於本行程」，
+// 但測試行程的前景視窗由桌面環境決定，不能當測試前提。只影響目前執行緒。
+#[cfg(test)]
+thread_local! {
+    static FOREGROUND_FOR_TEST: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// 測試：在 scope 內把 [`foreground_belongs_to`] 固定成 `value`；離開時還原。
+#[cfg(test)]
+pub(crate) struct ForegroundOverride(Option<bool>);
+
+#[cfg(test)]
+pub(crate) fn override_foreground_belongs_to(value: bool) -> ForegroundOverride {
+    let previous = FOREGROUND_FOR_TEST.with(|slot| slot.replace(Some(value)));
+    ForegroundOverride(previous)
+}
+
+#[cfg(test)]
+impl Drop for ForegroundOverride {
+    fn drop(&mut self) {
+        FOREGROUND_FOR_TEST.with(|slot| slot.set(self.0));
+    }
+}
+
 /// 前景視窗屬於本行程，或前景執行緒的鍵盤焦點在本行程（WebView2，#144）。
 pub(crate) fn foreground_belongs_to(pid: u32) -> bool {
+    #[cfg(test)]
+    if let Some(value) = FOREGROUND_FOR_TEST.with(|slot| slot.get()) {
+        return value;
+    }
     unsafe {
         let foreground = GetForegroundWindow();
         let mut owner = 0;

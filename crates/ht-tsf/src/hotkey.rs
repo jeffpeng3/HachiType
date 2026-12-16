@@ -173,6 +173,24 @@ impl RegistrationStatus {
         self.registered.remove(chord);
         self.failures.remove(chord);
     }
+
+    /// 測試：直接把 chord 標成「已由 `RegisterHotKey` 攔截」（不碰真正的系統註冊）。
+    #[cfg(test)]
+    pub(crate) fn register_for_test(&mut self, chord: &str) {
+        self.set_registered(chord);
+    }
+
+    /// 測試：直接把 chord 標成註冊失敗（走 key sink fallback）。
+    #[cfg(test)]
+    pub(crate) fn fail_for_test(&mut self, chord: &str, reason: &str) {
+        self.set_failed(chord, reason.to_string());
+    }
+
+    /// 測試：清掉一個 chord 的註冊狀態。
+    #[cfg(test)]
+    pub(crate) fn clear_for_test(&mut self, chord: &str) {
+        self.clear(chord);
+    }
 }
 
 /// 行程共用的註冊狀態。TSF 的 UI 執行緒與熱鍵執行緒都看同一份。
@@ -1964,5 +1982,37 @@ mod tests {
         let note = registration_failure_hint("f12", "symbol_menu", 0x7b, 0x8007_0578);
         assert!(!note.contains("仍握著註冊"), "{note}");
         assert!(note.contains("HRESULT"), "{note}");
+    }
+
+    /// `RegistrationStatus` 的測試注入點要覆蓋 global／sink／none 三種路由，
+    /// 讓 Windows 的 `registered_globally` 測試可以指定「這個 chord 由系統攔下」，
+    /// 不必真的呼叫 `RegisterHotKey`。共享狀態是行程全域，測試共用一把鎖。
+    #[test]
+    fn registration_status_test_hook_covers_all_routes() {
+        let _serial = crate::host_test_lock::serial();
+        let status = shared_status();
+        {
+            let mut status = status
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            status.clear_for_test("ctrl+alt+f12");
+            assert_eq!(status.route("ctrl+alt+f12"), "none");
+            assert!(!status.is_registered("ctrl+alt+f12"));
+            assert!(status.failure("ctrl+alt+f12").is_none());
+
+            status.register_for_test("ctrl+alt+f12");
+            assert_eq!(status.route("ctrl+alt+f12"), "global");
+            assert!(status.is_registered("ctrl+alt+f12"));
+            assert!(status.failure("ctrl+alt+f12").is_none());
+
+            status.fail_for_test("ctrl+alt+f12", "被占用");
+            assert_eq!(status.route("ctrl+alt+f12"), "sink");
+            assert!(!status.is_registered("ctrl+alt+f12"));
+            assert_eq!(status.failure("ctrl+alt+f12"), Some("被占用"));
+
+            status.clear_for_test("ctrl+alt+f12");
+            assert_eq!(status.route("ctrl+alt+f12"), "none");
+        }
+        assert!(std::sync::Arc::ptr_eq(&status, &shared_status()));
     }
 }

@@ -712,10 +712,35 @@ fn english_mode_keys_are_raw_and_never_reach_the_engine() {
     assert_eq!(h.app.text(), "前abc ,1");
     assert!(!h.left(), "方向鍵交給程式");
     assert_eq!(h.app.caret, 7);
+    let path: Vec<String> = h.sent().into_iter().filter(|op| op != "focus").collect();
     assert_eq!(
-        h.sent(),
+        path,
         vec!["probe".to_string(); 7],
         "英文模式只問引擎、不送 Key"
+    );
+    // 直接讀 mock 記下的請求欄位（不只讀 session.sent）。
+    let probes = super::support::host_requests(&h.engine, "probe");
+    assert_eq!(probes.len(), 7, "7 個鍵各送一次 Probe");
+    assert_eq!(probes[0]["op"], "host");
+    assert_eq!(probes[0]["event"]["kind"], "probe");
+    assert_eq!(probes[0]["event"]["text"], "a");
+    assert!(
+        !probes[0]["event"]["modifiers"]["ctrl"]
+            .as_bool()
+            .unwrap_or(false),
+        "英文模式沒有 Ctrl"
+    );
+    assert!(
+        !probes[0]["event"]["caps"].as_bool().unwrap_or(false),
+        "Caps Lock 關閉（serde 省略 false）"
+    );
+    assert_eq!(
+        probes[6]["event"]["named"], "left",
+        "最後一鍵方向鍵帶 named"
+    );
+    assert!(
+        super::support::host_requests(&h.engine, "key").is_empty(),
+        "英文模式不送 Key"
     );
     assert!(!h.composing(), "仍然沒有組字");
 }
@@ -731,11 +756,12 @@ fn english_mode_tab_is_handed_back_to_the_host() {
     h.letters("abc");
     assert!(!h.press(0x09, 0x0f, Act::Char('\t')), "Tab 要交給宿主");
     assert_eq!(h.app.text(), "前abc\t");
-    assert_eq!(
-        h.sent(),
-        vec!["probe".to_string(); 4],
-        "Tab 只問引擎、不送 Key"
-    );
+    let path: Vec<String> = h.sent().into_iter().filter(|op| op != "focus").collect();
+    assert_eq!(path, vec!["probe".to_string(); 4], "Tab 只問引擎、不送 Key");
+    let probes = super::support::host_requests(&h.engine, "probe");
+    assert_eq!(probes.len(), 4);
+    assert_eq!(probes[3]["event"]["named"], "tab", "Tab 的具名身分");
+    assert_eq!(probes[3]["event"]["kind"], "probe");
 }
 
 #[test]
@@ -1021,6 +1047,11 @@ fn imm32_shortcut_commit_is_learned_and_ordered() {
         !after.iter().any(|t| t == "cancel"),
         "相容層終止組字不送取消：{after:?}"
     );
+    let commit_key = super::support::last_host_request(&h.engine, "key");
+    assert_eq!(commit_key["op"], "host");
+    assert_eq!(commit_key["event"]["kind"], "key");
+    assert_eq!(commit_key["event"]["text"], "a");
+    assert_eq!(commit_key["event"]["modifiers"]["ctrl"], true);
 }
 
 #[test]

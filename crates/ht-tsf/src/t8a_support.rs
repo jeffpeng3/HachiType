@@ -19,16 +19,21 @@ use std::collections::VecDeque;
 
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, S_OK};
 use windows::Win32::System::Com::{CoTaskMemAlloc, IDataObject};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
-    IEnumITfCompositionView, IEnumTfContextViews, IEnumTfProperties, IEnumTfRanges,
-    ITfCompositionSink_Impl, ITfCompositionView, ITfComposition_Impl, ITfContextComposition,
-    ITfContextComposition_Impl, ITfContextView, ITfContextView_Impl, ITfContext_Impl,
-    ITfDocumentMgr, ITfEditSession, ITfInputScope, ITfInputScope_Impl, ITfInsertAtSelection,
-    ITfInsertAtSelection_Impl, ITfProperty, ITfRange, ITfRangeBackup, ITfRange_Impl,
-    ITfReadOnlyProperty, ITfReadOnlyProperty_Impl, InputScope, TfAnchor, TfGravity, TfShiftDir,
+    IEnumITfCompositionView, IEnumTfContextViews, IEnumTfContexts, IEnumTfDocumentMgrs,
+    IEnumTfFunctionProviders, IEnumTfLangBarItems, IEnumTfProperties, IEnumTfRanges,
+    ITfCompartment_Impl, ITfCompositionSink_Impl, ITfCompositionView, ITfComposition_Impl,
+    ITfContextComposition, ITfContextComposition_Impl, ITfContextView, ITfContextView_Impl,
+    ITfContext_Impl, ITfDocumentMgr, ITfDocumentMgr_Impl, ITfEditRecord, ITfEditRecord_Impl,
+    ITfEditSession, ITfInputScope, ITfInputScope_Impl, ITfInsertAtSelection,
+    ITfInsertAtSelection_Impl, ITfLangBarItemMgr_Impl, ITfProperty, ITfRange, ITfRangeBackup,
+    ITfRange_Impl, ITfReadOnlyProperty, ITfReadOnlyProperty_Impl, ITfThreadMgr, ITfThreadMgr_Impl,
+    InputScope, TfAnchor, TfGravity, TfShiftDir, GET_TEXT_AND_PROPERTY_UPDATES_FLAGS,
     GUID_PROP_INPUTSCOPE, INSERT_TEXT_AT_SELECTION_FLAGS, IS_DEFAULT, TF_ANCHOR_START,
     TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_E_SYNCHRONOUS,
-    TF_HALTCOND, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC, TS_E_NOLAYOUT, TS_STATUS,
+    TF_HALTCOND, TF_LANGBARITEMINFO, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC, TS_E_NOLAYOUT,
+    TS_STATUS,
 };
 use windows_core::{AsImpl, IUnknown, OutRef, Ref, BOOL, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
 
@@ -122,6 +127,22 @@ impl Doc {
     /// 結束組字、文字留在文件裡成為已提交（系統相容層替程式完成組字，#66）。
     pub(crate) fn end_composition(&self) {
         *self.live.borrow_mut() = None;
+    }
+    /// 測試：目前排隊中的非同步 edit session 數量。
+    pub(crate) fn pending_edits(&self) -> usize {
+        self.queued.borrow().len()
+    }
+    /// 測試：把文件設成唯讀（欄位政策會明確 Blocked）。
+    pub(crate) fn set_read_only(&self, on: bool) {
+        self.dynamic.set(if on {
+            windows::Win32::UI::TextServices::TF_SD_READONLY
+        } else {
+            0
+        });
+    }
+    /// 測試：GetTextExt 有實際版面（`OnLayoutChange` 重查位置用）。
+    pub(crate) fn layout_ready(&self) {
+        self.layout.set(Layout::Ready);
     }
     /// 已提交的文字：整份文件扣掉進行中的組字。IMM32 程式只看得到這部分（系統相容層的結果字串）。
     pub(crate) fn committed(&self) -> String {
@@ -664,7 +685,7 @@ pub(crate) fn host(sync: Sync) -> (Rc<Doc>, ITfContext) {
 }
 
 /// 執行排隊的非同步 edit session（宿主稍後才給寫入權限）。
-fn drain(doc: &Doc) {
+pub(crate) fn drain(doc: &Doc) {
     loop {
         let next = doc.queued.borrow_mut().pop_front();
         let Some(session) = next else { break };
@@ -674,6 +695,280 @@ fn drain(doc: &Doc) {
 
 fn text(doc: &Doc) -> String {
     String::from_utf16(&doc.text.borrow()).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// 假宿主的延伸：compartment（Ctrl+Space 鍵盤開關）、焦點文件管理員、
+// edit record（OnEndEdit 的選取變更旗標）與語言列管理器。
+// ---------------------------------------------------------------------------
+
+struct CompartmentState {
+    value: Cell<Option<i32>>,
+    fail_set: Cell<bool>,
+    sets: Cell<u32>,
+}
+
+#[implement(ITfCompartment)]
+struct FakeCompartment {
+    state: Rc<CompartmentState>,
+}
+
+impl ITfCompartment_Impl for FakeCompartment_Impl {
+    fn SetValue(&self, _: u32, pvarvalue: *const VARIANT) -> windows_core::Result<()> {
+        if self.state.fail_set.get() {
+            return Err(E_FAIL.into());
+        }
+        // service 寫入的永遠是 VT_I4（`VARIANT::from(1i32)`）。
+        let value = unsafe {
+            let variant = std::ptr::read(pvarvalue);
+            variant.Anonymous.Anonymous.Anonymous.lVal
+        };
+        self.state.value.set(Some(value));
+        self.state.sets.set(self.state.sets.get() + 1);
+        Ok(())
+    }
+    fn GetValue(&self) -> windows_core::Result<VARIANT> {
+        self.state
+            .value
+            .get()
+            .map(VARIANT::from)
+            .ok_or_else(|| E_FAIL.into())
+    }
+}
+
+/// 假 compartment 的測試把手：接口給 `State.openclose`，把手改值／查 `SetValue` 次數。
+pub(crate) struct Compartment {
+    interface: ITfCompartment,
+    state: Rc<CompartmentState>,
+}
+
+impl Compartment {
+    pub(crate) fn interface(&self) -> ITfCompartment {
+        self.interface.clone()
+    }
+    pub(crate) fn set(&self, value: Option<i32>) {
+        self.state.value.set(value);
+    }
+    pub(crate) fn fail_set(&self, on: bool) {
+        self.state.fail_set.set(on);
+    }
+    pub(crate) fn set_calls(&self) -> u32 {
+        self.state.sets.get()
+    }
+}
+
+pub(crate) fn compartment(value: Option<i32>) -> Compartment {
+    let state = Rc::new(CompartmentState {
+        value: Cell::new(value),
+        fail_set: Cell::new(false),
+        sets: Cell::new(0),
+    });
+    let interface: ITfCompartment = ComObject::new(FakeCompartment {
+        state: state.clone(),
+    })
+    .into_interface();
+    Compartment { interface, state }
+}
+
+#[implement(ITfDocumentMgr)]
+struct FakeDocumentMgr {
+    top: RefCell<Option<ITfContext>>,
+}
+
+impl ITfDocumentMgr_Impl for FakeDocumentMgr_Impl {
+    fn CreateContext(
+        &self,
+        _: u32,
+        _: u32,
+        _: Ref<IUnknown>,
+        _: OutRef<ITfContext>,
+        _: *mut u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Push(&self, _: Ref<ITfContext>) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Pop(&self, _: u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetTop(&self) -> windows_core::Result<ITfContext> {
+        self.top.borrow().clone().ok_or_else(|| E_NOTIMPL.into())
+    }
+    fn GetBase(&self) -> windows_core::Result<ITfContext> {
+        self.GetTop()
+    }
+    fn EnumContexts(&self) -> windows_core::Result<IEnumTfContexts> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+#[implement(ITfThreadMgr)]
+struct FakeThreadMgr {
+    focus: RefCell<Option<ITfDocumentMgr>>,
+}
+
+impl ITfThreadMgr_Impl for FakeThreadMgr_Impl {
+    fn Activate(&self) -> windows_core::Result<u32> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Deactivate(&self) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn CreateDocumentMgr(&self) -> windows_core::Result<ITfDocumentMgr> {
+        Err(E_NOTIMPL.into())
+    }
+    fn EnumDocumentMgrs(&self) -> windows_core::Result<IEnumTfDocumentMgrs> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetFocus(&self) -> windows_core::Result<ITfDocumentMgr> {
+        self.focus.borrow().clone().ok_or_else(|| E_NOTIMPL.into())
+    }
+    fn SetFocus(&self, pdimfocus: Ref<ITfDocumentMgr>) -> windows_core::Result<()> {
+        *self.focus.borrow_mut() = pdimfocus.ok().ok().cloned();
+        Ok(())
+    }
+    fn AssociateFocus(
+        &self,
+        _: windows::Win32::Foundation::HWND,
+        _: Ref<ITfDocumentMgr>,
+    ) -> windows_core::Result<ITfDocumentMgr> {
+        Err(E_NOTIMPL.into())
+    }
+    fn IsThreadFocus(&self) -> windows_core::Result<BOOL> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetFunctionProvider(
+        &self,
+        _: *const GUID,
+    ) -> windows_core::Result<windows::Win32::UI::TextServices::ITfFunctionProvider> {
+        Err(E_NOTIMPL.into())
+    }
+    fn EnumFunctionProviders(&self) -> windows_core::Result<IEnumTfFunctionProviders> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetGlobalCompartment(
+        &self,
+    ) -> windows_core::Result<windows::Win32::UI::TextServices::ITfCompartmentMgr> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+/// 假的 thread focus：`GetFocus()` 回一個 `GetTop()` 是 `ctx` 的文件管理員。
+pub(crate) fn thread_mgr_focusing(ctx: Option<&ITfContext>) -> ITfThreadMgr {
+    let doc: Option<ITfDocumentMgr> = ctx.map(|ctx| {
+        ComObject::new(FakeDocumentMgr {
+            top: RefCell::new(Some(ctx.clone())),
+        })
+        .into_interface()
+    });
+    ComObject::new(FakeThreadMgr {
+        focus: RefCell::new(doc),
+    })
+    .into_interface()
+}
+
+#[implement(ITfEditRecord)]
+struct FakeEditRecord {
+    selection_changed: Option<bool>,
+}
+
+impl ITfEditRecord_Impl for FakeEditRecord_Impl {
+    fn GetSelectionStatus(&self) -> windows_core::Result<BOOL> {
+        self.selection_changed
+            .map(|changed| BOOL(i32::from(changed)))
+            .ok_or_else(|| E_FAIL.into())
+    }
+    fn GetTextAndPropertyUpdates(
+        &self,
+        _: GET_TEXT_AND_PROPERTY_UPDATES_FLAGS,
+        _: *const *const GUID,
+        _: u32,
+    ) -> windows_core::Result<IEnumTfRanges> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+/// `None` 代表 `GetSelectionStatus` 失敗（service 要往保守方向當成有變更）。
+pub(crate) fn edit_record(selection_changed: Option<bool>) -> ITfEditRecord {
+    ComObject::new(FakeEditRecord { selection_changed }).into_interface()
+}
+
+#[implement(ITfLangBarItemMgr)]
+struct FakeLangBarMgr;
+
+impl ITfLangBarItemMgr_Impl for FakeLangBarMgr_Impl {
+    fn EnumItems(&self) -> windows_core::Result<IEnumTfLangBarItems> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItem(
+        &self,
+        _: *const GUID,
+    ) -> windows_core::Result<windows::Win32::UI::TextServices::ITfLangBarItem> {
+        Err(E_NOTIMPL.into())
+    }
+    fn AddItem(
+        &self,
+        _: Ref<windows::Win32::UI::TextServices::ITfLangBarItem>,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn RemoveItem(
+        &self,
+        _: Ref<windows::Win32::UI::TextServices::ITfLangBarItem>,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn AdviseItemSink(
+        &self,
+        _: Ref<windows::Win32::UI::TextServices::ITfLangBarItemSink>,
+        _: *mut u32,
+        _: *const GUID,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn UnadviseItemSink(&self, _: u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItemFloatingRect(
+        &self,
+        _: u32,
+        _: *const GUID,
+    ) -> windows_core::Result<windows::Win32::Foundation::RECT> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItemsStatus(&self, _: u32, _: *const GUID, _: *mut u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItemNum(&self) -> windows_core::Result<u32> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItems(
+        &self,
+        _: u32,
+        _: OutRef<windows::Win32::UI::TextServices::ITfLangBarItem>,
+        _: *mut TF_LANGBARITEMINFO,
+        _: *mut u32,
+        _: *mut u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn AdviseItemsSink(
+        &self,
+        _: u32,
+        _: *const Option<windows::Win32::UI::TextServices::ITfLangBarItemSink>,
+        _: *const GUID,
+        _: *mut u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn UnadviseItemsSink(&self, _: u32, _: *const u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+pub(crate) fn lang_bar_mgr() -> windows::Win32::UI::TextServices::ITfLangBarItemMgr {
+    ComObject::new(FakeLangBarMgr).into_interface()
 }
 
 // ---------------------------------------------------------------------------
@@ -703,6 +998,31 @@ pub(crate) fn session() -> (Session, Mock) {
 /// 接上 mock 引擎的 session，`hello`／`health` 回這份 info（能力由測試宣告）。
 pub(crate) fn session_with_info(info: Value) -> (Session, Mock) {
     MockBackend::session_with_info(info)
+}
+
+/// 送出的每個請求完整 JSON（依序）。
+pub(crate) fn requests(mock: &Mock) -> Vec<Value> {
+    mock.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .requests
+        .clone()
+}
+
+/// 送出的 `host` 事件（`event.kind == kind`）完整 JSON（依序）。
+pub(crate) fn host_requests(mock: &Mock, kind: &str) -> Vec<Value> {
+    requests(mock)
+        .into_iter()
+        .filter(|request| {
+            request["op"] == "host" && request["event"]["kind"].as_str() == Some(kind)
+        })
+        .collect()
+}
+
+/// 最後一則指定種類的 `host` 事件；沒有時 panic（測試要確認真的送出了）。
+pub(crate) fn last_host_request(mock: &Mock, kind: &str) -> Value {
+    host_requests(mock, kind)
+        .pop()
+        .unwrap_or_else(|| panic!("沒有送出 kind={kind} 的 host 事件"))
 }
 
 /// 宣告「輸出簡體字」與 Ctrl+Shift+F11 快捷鍵的 health info（#192）。
@@ -762,6 +1082,12 @@ pub(crate) fn script_key_up(mock: &Mock, reply: Value) {
 pub(crate) fn script_toggle(mock: &Mock, reply: Value) {
     let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     engine.reply_host_event("toggle", reply);
+}
+
+/// 排一則候選點選（`select`）的回應。
+pub(crate) fn script_select(mock: &Mock, reply: Value) {
+    let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    engine.reply_host_event("select", reply);
 }
 
 /// 排好連續幾鍵：每一鍵先 `Probe`（吃掉），再由 `Key` 回報新的組字。
