@@ -87,6 +87,22 @@ cache-prune.yml 1）全部改成 `@<40 位 SHA>` 並在行尾註解原本的 tag
 `build-windows`，與最小權限衝突；目前接受範圍縮小，並在 `sign-windows` job
 註解與這裡記錄。
 
+### 相依更新（2026-12-16，dependabot PR 重套在目前 main）
+
+dependabot 的 PR 分支 base 是舊 main，直接合會把舊 base 帶回來；改在目前 main 上
+重套同樣的版本變更，action 維持 SHA pin：
+
+| action | 舊 | 新 |
+|---|---|---|
+| `actions/checkout` | v5 `fbc6f399…` | v7.0.1 `3d3c42e5…` |
+| `actions/cache/{restore,save}` | v5 `caa29612…` | v6.1.0 `55cc8345…` |
+| `actions/download-artifact` | v7 `37930b1c…` | v8.0.2 `9000827c…` |
+| `github/codeql-action/{init,analyze}` | v3 `bd1677e6…` | v4.39.7 `536ab0cf…` |
+
+`github/codeql-action` 的 init 與 analyze 必須同版本：只升 init 的 PR 會讓 CodeQL
+job 直接 configuration error（analyze 會比對 init 寫下的版本）。v4.39.7 是 v4 線
+含 GHSA-r4rr-x8p7-qv2x 修正的版本。
+
 ### CI-6／CI-4：Linux tarball smoke（tag 與 PR 各一處）
 
 `build-linux` 在 `pack-release.sh` 之後、上傳 artifact 之前跑

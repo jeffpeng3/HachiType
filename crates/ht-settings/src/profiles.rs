@@ -244,17 +244,29 @@ fn builtin_profile(preset: &Preset) -> Profile {
     }
 }
 
+/// 位元組的 SHA-256，小寫十六進位。
+///
+/// sha2 0.11 的輸出型別不再實作 `LowerHex`，整數格式化字串要自己轉。
+fn sha256_hex(data: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 fn new_profile_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let mut hasher = Sha256::new();
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
-    let digest = format!("{:x}", hasher.finalize());
+    let mut seed = Vec::with_capacity(28);
+    seed.extend_from_slice(&std::process::id().to_le_bytes());
+    seed.extend_from_slice(&nanos.to_le_bytes());
+    seed.extend_from_slice(&COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    let digest = sha256_hex(&seed);
     format!("custom-{}", &digest[..24])
 }
 
@@ -430,7 +442,7 @@ impl Settings {
             "Rules": profile.rules,
         });
         let bytes = serde_json::to_vec(&payload).unwrap_or_default();
-        format!("{:x}", Sha256::digest(bytes))
+        sha256_hex(&bytes)
     }
 
     /// 這一項是否由選用的風格固定。
@@ -673,6 +685,20 @@ pub(crate) fn fresh_settings(goos: &str) -> Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sha2 0.11 的輸出型別不再實作 `LowerHex`，指紋與自訂 id 的十六進位要
+    /// 自己轉；內容必須仍是標準的 SHA-256 小寫十六進位。
+    #[test]
+    fn sha256_hex_matches_known_vectors() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
 
     /// 舊版 store 的 `values` 一定有 `caps-lock-english`；欄位已退休，讀取時
     /// 丟棄，不能讓整個風格變成 invalid／唯讀。

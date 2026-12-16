@@ -56,9 +56,9 @@ use crate::log;
 
 /// `RegisterProfile` 的 `pchiconfile`：指向一個真正的 NUL，長度仍是 0。
 ///
-/// `windows` 0.62 的 `RegisterProfile` 用 slice 長度當 `cchIconFile`，傳 `&[]` 會
-/// 拿到對齊用的非 NULL 位址；msctf 若先讀指標再判斷長度就是存取違規。這裡的指標
-/// 有效可讀、長度 0，等於「沒有圖示」。
+/// `windows` 的 `RegisterProfile` 用 slice 長度當 `cchIconFile`（0.62 與 0.101
+/// 相同），傳 `&[]` 會拿到對齊用的非 NULL 位址；msctf 若先讀指標再判斷長度就是
+/// 存取違規。這裡的指標有效可讀、長度 0，等於「沒有圖示」。
 static NO_ICON: [u16; 1] = [0];
 
 /// 註冊的七個分類；順序與日誌名稱一起固定在這裡。
@@ -168,7 +168,7 @@ fn machine_register_impl(identity: &Identity) -> Result<(), Error> {
             &CLSID_TF_InputProcessorProfiles,
         )?;
 
-        // 去掉結尾的 NUL：windows 0.62 用 slice 長度當 cchDesc。
+        // 去掉結尾的 NUL：windows 用 slice 長度當 cchDesc（0.62／0.101 相同）。
         let description = wide(identity.description);
         let description = &description[..description.len() - 1];
         log::step(&format!("RegisterProfile({})：開始", identity.description));

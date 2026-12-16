@@ -20,7 +20,7 @@ env_logger.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # 監督者身分檔用執行檔 SHA-256 判斷「同一顆 binary」，不只靠單例鎖。
-sha2 = "0.10"
+sha2 = "0.11"
 
 [dev-dependencies]
 ht-testdata = { path = "../ht-testdata" }
