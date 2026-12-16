@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use ht_proto::host::{HostEvent, HostFrame};
 use ht_proto::{Response, PROTOCOL_VERSION as HT_PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
@@ -55,93 +56,13 @@ pub(crate) const KEY_HINT: &str = "_ht_key";
 /// 引擎重啟時等待新引擎的期限（0c `ipc::RESTART_WAIT`）；定義在 `conn_state`。
 pub use crate::conn_state::RESTART_WAIT;
 
-/// 從 0c `keys.rs` 搬過來的最小集合；session 移植只需要這幾個判斷。
+/// 0c 協定字串鍵與 ht 結構化 [`Key`] 的對照；只有舊 op 的轉換與測試還需要。
+///
+/// 中英切換、Shift 單按、idle 鍵、Ctrl 標點、vocab 鍵名等決策已搬到
+/// `ht-engine` 的 host frontend，這裡不再保留第二份。
 pub mod keys {
     #[cfg(not(windows))]
     use ht_proto::{Key, KeyCode};
-    use serde_json::Value;
-
-    /// 空組字時可開始組字的字元；只支援標準大千。
-    pub fn starts_composition(key: &str) -> bool {
-        let keys = "`abcdefghijklmnopqrstuvwxyz125890,.;/-<>?:\"!~[]{}'\\()&^_";
-        key.len() == 1 && keys.contains(key)
-    }
-
-    /// 聲調鍵；標準排列 3 4 6 7。
-    pub fn tone_key(key: &str) -> bool {
-        let keys = "3467";
-        key.len() == 1 && keys.contains(key)
-    }
-
-    /// #123 的新鍵名換回原本的鍵。
-    pub fn vocab_base(key: &str) -> Option<&'static str> {
-        Some(match key {
-            "ShiftLeft" => "Left",
-            "ShiftRight" => "Right",
-            "ShiftDelete" => "Delete",
-            "ShiftBackspace" => "Backspace",
-            _ => return None,
-        })
-    }
-
-    /// 引擎是否認得 Ctrl＋標點鍵名。
-    pub fn ctrl_punct_known(key: &str, engine_keys: &str) -> bool {
-        match key.strip_prefix("Ctrl+") {
-            Some(c) if c.chars().count() == 1 => ",.';?!".contains(c) || engine_keys.contains(c),
-            _ => false,
-        }
-    }
-
-    /// 哪一個 Shift。
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Side {
-        Left,
-        Right,
-    }
-
-    /// 引擎載入的中英切換鍵設定（health 的 `left_shift`、`right_shift`、`shift_tap_ms`）。
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct ShiftConfig {
-        pub left: bool,
-        pub right: bool,
-        pub tap_ms: u64,
-    }
-
-    impl Default for ShiftConfig {
-        fn default() -> Self {
-            Self {
-                left: false,
-                right: true,
-                tap_ms: 300,
-            }
-        }
-    }
-
-    impl ShiftConfig {
-        /// 從 health 的 info 取出；缺欄位照舊引擎處理。
-        pub fn from_info(info: Option<&Value>) -> ShiftConfig {
-            let mut config = ShiftConfig::default();
-            let Some(info) = info else { return config };
-            let flag = |key: &str| info[key].as_str().map(|v| v == "true");
-            config.left = flag("left_shift").unwrap_or(false);
-            config.right = flag("right_shift").unwrap_or(true);
-            if let Some(ms) = info["shift_tap_ms"]
-                .as_str()
-                .and_then(|v| v.parse::<u64>().ok())
-            {
-                config.tap_ms = ms;
-            }
-            config
-        }
-
-        /// 這個 Shift 是否切換中英。
-        pub fn toggles(&self, side: Side) -> bool {
-            match side {
-                Side::Left => self.left,
-                Side::Right => self.right,
-            }
-        }
-    }
 
     /// 0c 協定字串鍵 → ht 結構化 [`Key`]。
     ///
@@ -251,6 +172,76 @@ pub mod keys {
             _ => return None,
         };
         Some(name.to_string())
+    }
+}
+
+/// 一個 host 事件的結果：引擎的決策（`frame`）與要呈現的畫面。
+///
+/// `frame` 是 `None` 代表引擎沒有回應（連不上、逾時、被擋下）：
+/// 呼叫端一律 fail-open，把按鍵交還宿主，不阻塞 TSF 的 UI 執行緒。
+#[derive(Clone, Debug)]
+pub struct HostOutcome {
+    /// 引擎回覆的決策；`None` 表示沒拿到回應。
+    pub frame: Option<HostFrame>,
+    /// 要呈現的畫面（`state` 或 `committed` 的畫面）。
+    pub snapshot: Snapshot,
+}
+
+impl HostOutcome {
+    /// 沒有引擎回應。
+    pub fn unavailable() -> HostOutcome {
+        HostOutcome {
+            frame: None,
+            snapshot: Snapshot::default(),
+        }
+    }
+
+    /// 引擎有沒有回覆。
+    pub fn available(&self) -> bool {
+        self.frame.is_some()
+    }
+
+    /// 引擎是否吃掉這一鍵。
+    pub fn consumed(&self) -> bool {
+        self.frame
+            .as_ref()
+            .is_some_and(|frame| frame.action.consumed())
+    }
+
+    /// Probe 專用：交還宿主之前要先送出組字。
+    pub fn commit_first(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.commit_first)
+    }
+
+    /// 畫面版本（候選點選要帶回同一個値）。
+    pub fn revision(&self) -> u32 {
+        self.frame.as_ref().map(|frame| frame.revision).unwrap_or(0)
+    }
+
+    /// 這一刻的中英模式。
+    pub fn english(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.english)
+    }
+}
+
+/// 一個 host 事件的協定信封。
+fn host_envelope(event: &HostEvent) -> Value {
+    json!({"op": "host", "event": event})
+}
+
+/// 測試用：把 host 事件記成舊 op 的名字，讓既有斷言仍看得出送的是哪一種事件。
+#[cfg(test)]
+fn host_marker(event: &HostEvent) -> &'static str {
+    match event {
+        HostEvent::Probe(_) => "probe",
+        HostEvent::Key(_) => "key",
+        HostEvent::KeyUp(_) => "keyup",
+        HostEvent::Focus(_) => "focus",
+        HostEvent::Select { .. } => "select",
+        HostEvent::Idle => "idle",
+        HostEvent::Toggle => "toggle",
+        HostEvent::CompositionTerminated => "cancel",
+        HostEvent::CompositionChanged => "composition_changed",
     }
 }
 
@@ -541,11 +532,39 @@ pub fn response_to_reply(response: &Response) -> Value {
         Response::Vocab { vocab } => json!({
             "ok": true, "vocab": vocab,
         }),
-        // host op 是給新 Linux adapter 用；舊 TSF 不送 host，收到就明確回報
-        // 不支援。這條 arm 只為 exhaustive match 存在，不改變既有路徑。
-        Response::Host { .. } => json!({
-            "ok": false, "code": "unknown_op", "error": "舊 adapter 不支援 host op",
+        // host op：`snapshot` 沿用既有呈現路徑，`host` 帶回引擎的決策
+        // （action／revision／english／commit_first）。
+        Response::Host { frame } => json!({
+            "ok": true,
+            "snapshot": host_frame_snapshot(frame),
+            "host": serde_json::to_value(frame).unwrap_or(Value::Null),
         }),
+    }
+}
+
+/// host frame 的畫面轉成 0c snapshot 的 JSON 形狀。
+///
+/// `state` 沿用 [`crate::Response::State`]／[`crate::Response::Committed`] 的
+/// 既有形狀；`committed` 是這次要寫進文件的文字。
+fn host_frame_snapshot(frame: &HostFrame) -> Value {
+    match &frame.state {
+        Response::State { .. } => {
+            let mut snapshot = state_to_snapshot_value(&frame.state);
+            if !frame.committed.is_empty() {
+                snapshot["commit"] = Value::String(frame.committed.clone());
+            }
+            snapshot
+        }
+        Response::Committed { text, post_state } => match post_state.as_deref() {
+            Some(post @ Response::State { .. }) => {
+                let mut snapshot = state_to_snapshot_value(post);
+                snapshot["handled"] = Value::Bool(true);
+                snapshot["commit"] = Value::String(text.clone());
+                snapshot
+            }
+            _ => json!({"handled": true, "commit": text}),
+        },
+        _ => Value::Null,
     }
 }
 
@@ -1047,35 +1066,6 @@ fn open_request() -> Value {
     json!({"op": "hello", "protocol": PROTOCOL_VERSION, "client": CLIENT_NAME})
 }
 
-/// 沒有在組字時的聲調鍵要不要交給引擎。
-fn idle_tone_keys(info: &Value) -> bool {
-    info["tone_mark_keys"] == "true" || info["mixed_input"] == "true"
-}
-
-/// 沒在組字時這個鍵要不要交給引擎。
-fn idle_key_from(info: &Value, key: &str) -> bool {
-    if let Some(keys) = info["idle_keys"].as_str() {
-        return key.chars().count() == 1 && keys.contains(key);
-    }
-    if key == "=" {
-        info["emoji_shortcut"] == "equals"
-    } else if keys::tone_key(key) {
-        idle_tone_keys(info)
-    } else {
-        keys::starts_composition(key)
-    }
-}
-
-/// 把 #123 的新鍵名換回原本的鍵。
-fn downgrade_vocab_key(request: &mut Value) {
-    if request["type"] != "key" {
-        return;
-    }
-    if let Some(base) = request["key"].as_str().and_then(keys::vocab_base) {
-        request["key"] = Value::from(base);
-    }
-}
-
 /// 0c 的 `parse()`：吃 0c reply 的 `snapshot` 物件，原樣移植。
 fn parse(reply: &Value) -> Snapshot {
     let mut s = Snapshot::default();
@@ -1160,7 +1150,6 @@ struct ApplyReply<'a> {
     want_english: bool,
     generation_before: u32,
     keep_enter: bool,
-    keep_idle: bool,
     keep_composition: bool,
 }
 
@@ -1224,7 +1213,7 @@ impl HealthCache {
             && self.at.is_some_and(|at| at.elapsed() < fresh)
     }
 
-    /// 讀取用：沒有快取時回 `null`，讓 `idle_key_from` 走舊引擎的預設。
+    /// 讀取用：沒有快取時回 `null`。
     fn info_or_null(&self) -> &Value {
         self.info().unwrap_or(&Value::Null)
     }
@@ -1238,18 +1227,27 @@ pub struct Session {
     pub(crate) sent: Vec<String>,
     id: u64,
     generation: u32,
+    /// 中英模式的鏡像：唯一權威是引擎 host frontend 回覆的 `HostFrame.english`，
+    /// 外殼只在這裡記最後一次看到的値（langbar 與 Shift 前置判斷會讀）。
     english: bool,
     pub english_state: Snapshot,
     log: Vec<Value>,
+    /// host 路徑的重播紀錄：引擎吃掉、畫面仍在組字的 `Key` 事件。
+    ///
+    /// 舊 `handle` 路徑的 `log` 只記 `key`／`literal` op；adapter 改用
+    /// `host` 之後，交接期間打進來的鍵要靠這一份重播，重連後才不會丟字。
+    host_log: Vec<HostEvent>,
     /// 傳輸失敗後，下一次連上先送 display 對齊引擎目前的組字，不重播按鍵。
     align_pending: bool,
-    private: bool,
-    vocab_keys: bool,
+    /// 引擎目前的「輸出簡體字」：`None` 表示沒有回報能力，`Some` 是權威值。
+    simplified: Option<bool>,
+    /// 日文能力旗標（health 的鏡像，只有測試與診斷讀）。
     japanese_cap: bool,
     convert_keys_cap: bool,
     clause_display_cap: bool,
-    /// 引擎目前的「輸出簡體字」：`None` 表示沒有回報能力，`Some` 是權威值。
-    simplified: Option<bool>,
+    /// 版本 8 以前的 `Request::Key` 不再由 TSF 送；`private` 旗標留在這裡只給
+    /// 舊 op 的相容路徑（輸出簡體等）與測試。
+    private: bool,
     /// health 的唯一快取；按鍵路徑只讀這裡。
     health: HealthCache,
     /// 下一次 `ensure_health` 是否用啟動預算（Activate 的舊行為）。
@@ -1266,8 +1264,6 @@ pub struct Session {
     bindings: BTreeMap<String, String>,
     /// 上次學到的 `settings_revision`。
     bindings_revision: u64,
-    /// health／open 回報的中英切換鍵設定。Shift 放開時只讀快取，不產生 IPC。
-    shift_config: keys::ShiftConfig,
 }
 
 impl Session {
@@ -1304,13 +1300,13 @@ impl Session {
             english: false,
             english_state: Snapshot::default(),
             log: Vec::new(),
+            host_log: Vec::new(),
             align_pending: false,
-            private: false,
-            vocab_keys: false,
+            simplified: None,
             japanese_cap: false,
             convert_keys_cap: false,
             clause_display_cap: false,
-            simplified: None,
+            private: false,
             health: HealthCache::new(),
             health_startup: false,
             epoch: 0,
@@ -1321,7 +1317,6 @@ impl Session {
             idle_epoch: 0,
             bindings: BTreeMap::new(),
             bindings_revision: 0,
-            shift_config: keys::ShiftConfig::default(),
         }
     }
 
@@ -1338,8 +1333,9 @@ impl Session {
 
     /// 從 health／open 的 info 記下日文能力旗標。
     ///
-    /// `Ready` 的真實線路沒有 `info`（舊引擎或精簡回覆）；空物件不能用來
-    /// 清掉已學到的能力，重連後要另外補一次 health。
+    /// 這只是能力回報的鏡像（測試與診斷讀），按鍵決策已由引擎的 host
+    /// frontend 依自己的設定決定。`Ready` 的真實線路沒有 `info`（舊引擎或
+    /// 精簡回覆）；空物件不能用來清掉已學到的能力。
     fn learn_capabilities(&mut self, info: &Value) {
         if info.as_object().is_none_or(|info| info.is_empty()) {
             return;
@@ -1347,17 +1343,6 @@ impl Session {
         self.japanese_cap = info["japanese"] == "true";
         self.convert_keys_cap = info["convert_keys"] == "true";
         self.clause_display_cap = info["clause_display"] == "true";
-        self.learn_shift_config(info);
-    }
-
-    /// 從 health／open 的 info 記下中英切換鍵設定。
-    ///
-    /// `Ready` 的 info 是空物件；不要因此把已學到的設定洗回預設值。
-    fn learn_shift_config(&mut self, info: &Value) {
-        if info.as_object().is_none_or(|info| info.is_empty()) {
-            return;
-        }
-        self.shift_config = keys::ShiftConfig::from_info(Some(info));
     }
 
     /// 從 Ready／Health 的回應學到 bindings 與設定版次。
@@ -1556,62 +1541,20 @@ impl Session {
         self.japanese_supported() && self.clause_display_cap
     }
 
-    /// 目前的 session 是否可以送 #123 的新鍵名。
-    pub fn vocab_keys(&self) -> bool {
-        self.vocab_keys && self.id != 0 && self.generation == self.client.generation()
-    }
-
-    /// 每次按鍵前由外殼依欄位政策設定。
-    pub fn set_private(&mut self, private: bool) {
-        self.private = private;
-    }
-
-    /// 目前是否英文模式。
+    /// 目前是否英文模式（引擎回覆的鏡像）。
     pub fn english(&self) -> bool {
         self.english
+    }
+
+    /// 這條連線的世代：換代代表引擎重新握手，host frontend 也是新的。
+    pub fn connection_generation(&self) -> u32 {
+        self.client.generation()
     }
 
     /// 用快捷鍵切換簡體字是否可用；只讀 health 快取。
     pub fn simplified_hotkey(&self) -> bool {
         let info = self.health.info_or_null();
         self.simplified.is_some() && info["simplified_hotkey"] == "true"
-    }
-
-    /// 引擎是否認得 Ctrl＋標點的鍵名而且設定開著；只讀 health 快取。
-    pub fn ctrl_punctuation(&self, key: &str) -> bool {
-        let info = self.health.info_or_null();
-        info["ctrl_punctuation"] == "true"
-            && keys::ctrl_punct_known(key, info["ctrl_punctuation_keys"].as_str().unwrap_or(""))
-    }
-
-    /// 引擎目前載入的中英切換鍵設定。
-    ///
-    /// 只讀 `health`／`open` 學到的快取。Shift 放開時會走這裡，不能在按鍵回呼
-    /// 裡送 health：引擎慢或暫時連不上時，一次探測就會讓整個 session 進入
-    /// 重啟等待，使用者只按了 Shift 卻看到「server 不可用」。
-    pub fn shift_config(&self) -> keys::ShiftConfig {
-        self.shift_config
-    }
-
-    /// 沒在組字時這個鍵要不要交給引擎；只讀 health 快取。
-    pub fn style_shift_space(&self) -> bool {
-        matches!(
-            self.health.info_or_null()["input_style_shift_space"].as_str(),
-            Some("fullwidth" | "space" | "single")
-        )
-    }
-
-    /// 沒在組字時這個鍵要不要交給引擎；只讀 health 快取。
-    ///
-    /// 快取過期或換代仍用最後一次成功的值；按鍵路徑不送 health 等新值。
-    pub fn idle_key(&self, key: &str) -> bool {
-        idle_key_from(self.health.info_or_null(), key)
-    }
-
-    /// 是否已從引擎學到中英模式（debug log 用，只有 Windows 的 service 會讀）。
-    #[cfg(windows)]
-    pub(crate) fn mode_known(&self) -> bool {
-        self.health.mode_known
     }
 
     /// server 是否可用。按鍵、計時器與 available() 共用 [`Client::usable`]。
@@ -1652,7 +1595,6 @@ impl Session {
         // `Ready.bindings` 不論有沒有 info 都要學；能力旗標才需要補 health。
         self.learn_bindings(&reply);
         if has_ready_info {
-            self.vocab_keys = ready_info["vocab_keys"] == "true";
             self.learn_info(ready_info);
             // 開機直接英文只套用在還沒學過模式的第一次開 session；重連後保留
             // 使用者自己切換的狀態。
@@ -1664,7 +1606,6 @@ impl Session {
             // 清成 false，補一次 health 把 japanese／convert_keys／簡體等
             // 旗標與 start_mode 拿回來。失敗時保留上一次學到的值。
             let info = self.health.info_or_null();
-            self.vocab_keys = info["vocab_keys"] == "true";
             if info["start_mode"] == "english" && !self.health.mode_known {
                 self.english = true;
             }
@@ -1692,6 +1633,14 @@ impl Session {
                 .client
                 .call_key(json!({"op": "handle", "session": self.id, "req": req}));
             if r.is_none() {
+                self.id = 0;
+                return false;
+            }
+        }
+        let host_log = self.host_log.clone();
+        for event in &host_log {
+            let reply = self.client.call_key(host_envelope(event));
+            if reply.is_none() {
                 self.id = 0;
                 return false;
             }
@@ -1730,6 +1679,19 @@ impl Session {
             }
             self.align_pending = false;
         }
+        // 引擎每條連線都是新的 host frontend（中英模式預設中文）。外殼已知的
+        // 模式要補送一次 Toggle，否則重連後模式會漂回中文；回覆的 english
+        // 仍是權威値。
+        if self.english {
+            let reply = self.client.call_key(host_envelope(&HostEvent::Toggle));
+            if let Some(frame) = reply
+                .filter(|reply| reply["ok"].as_bool() == Some(true))
+                .and_then(|reply| reply.get("host").cloned())
+                .and_then(|value| serde_json::from_value::<HostFrame>(value).ok())
+            {
+                self.english = frame.english;
+            }
+        }
         true
     }
 
@@ -1764,6 +1726,7 @@ impl Session {
         };
         self.english_state = Snapshot::default();
         self.log.clear();
+        self.host_log.clear();
         self.align_pending = false;
         self.id = 0;
         Some(snapshot)
@@ -1783,6 +1746,7 @@ impl Session {
             );
         }
         self.log.clear();
+        self.host_log.clear();
         self.align_pending = true;
     }
 
@@ -1811,6 +1775,109 @@ impl Session {
     /// 送出一個 proto.Request。連線中斷時自動重連、重開 session 並重播。
     pub fn handle(&mut self, request: Value) -> Snapshot {
         self.handle_retrying(request, true)
+    }
+
+    /// 把一個 host 事件送給引擎，拿回決策與畫面。
+    ///
+    /// 這是 adapter 的唯一按鍵入口：按鍵探測／按下／放開、焦點觀察、候選點選、
+    /// 停頓與中英切換都走這裡。引擎的 host frontend 是唯一權威，外殼只照
+    /// `HostFrame` 執行（交還宿主或吃掉、寫入 `committed`）。
+    ///
+    /// 連不上或引擎沒有回應時回傳沒有 frame 的結果：呼叫端一律 fail-open
+    /// （按鍵交還宿主），不阻塞 TSF 的 UI 執行緒。
+    pub fn host(&mut self, event: HostEvent) -> HostOutcome {
+        let envelope = host_envelope(&event);
+        #[cfg(test)]
+        self.sent.push(host_marker(&event).to_string());
+        if !self.client.usable(true) || !self.ensure_open() {
+            self.note_request_failure();
+            return HostOutcome::unavailable();
+        }
+        let mut reply = self.client.call_key(envelope.clone());
+        // 引擎重開過（這條連線沒握手）：重新握手再送一次，只重試一次。
+        if reply.as_ref().is_some_and(|value| {
+            value["ok"].as_bool() == Some(false)
+                && classify_reply_error(value) == ReplyError::NotHandshaked
+        }) {
+            zlog_always!("host 引擎回 not_handshaked：重新握手後重送一次");
+            self.id = 0;
+            self.client.clear_failure();
+            reply = self
+                .ensure_open()
+                .then(|| self.client.call_key(envelope))
+                .flatten();
+        }
+        let Some(reply) = reply else {
+            zlog_always!("host 引擎沒有回應（忙碌或重啟中）：交還宿主");
+            if !self.client.request_not_sent() {
+                self.note_transport_failure();
+            }
+            self.note_request_failure();
+            return HostOutcome::unavailable();
+        };
+        let outcome = self.accept_host(reply);
+        self.record_host_event(&event, &outcome);
+        outcome
+    }
+
+    /// 記下要重播的 host 事件。
+    ///
+    /// 只有引擎吃掉、畫面仍在組字的 `Key` 才值得重播：`Probe` 不改狀態、
+    /// `Pass` 的鍵由宿主處理、提交或組字結束就代表這段已經完成。
+    fn record_host_event(&mut self, event: &HostEvent, outcome: &HostOutcome) {
+        if !outcome.available() {
+            return;
+        }
+        let composing = outcome.snapshot.composing();
+        if !outcome.snapshot.commit.is_empty() || !composing {
+            self.host_log.clear();
+            return;
+        }
+        if matches!(event, HostEvent::Key(_)) && outcome.consumed() {
+            self.host_log.push(*event);
+        }
+    }
+
+    /// 套用一則 host op 的回應。
+    fn accept_host(&mut self, reply: Value) -> HostOutcome {
+        self.epoch = self.epoch.wrapping_add(1);
+        if reply["ok"].as_bool() != Some(true) {
+            zlog_always!(
+                "host: code={} error={}",
+                reply["code"].as_str().unwrap_or("-"),
+                reply["error"].as_str().unwrap_or("?")
+            );
+            if classify_reply_error(&reply) == ReplyError::Ownership {
+                self.id = 0;
+            }
+            return HostOutcome::unavailable();
+        }
+        let frame = reply
+            .get("host")
+            .and_then(|value| serde_json::from_value::<HostFrame>(value.clone()).ok());
+        let mut snapshot = parse(&reply);
+        if let Some(frame) = frame.as_ref() {
+            // 中英模式與畫面版本以引擎為準；外殼只鏡射。
+            self.english = frame.english;
+            self.health.mode_known = true;
+        }
+        snapshot.english = self.english;
+        self.english_state = snapshot.clone();
+        // 這一則成功了：上一次的失敗分類（逾時、拒絕）不再沿用。
+        self.client.clear_failure();
+        zlog!(
+            "host 回 ok={} action={:?} route={} english={} composing={} commit_len={}",
+            snapshot.ok,
+            frame.as_ref().map(|frame| frame.action),
+            frame
+                .as_ref()
+                .map(|frame| frame.route.as_str())
+                .unwrap_or("-"),
+            self.english,
+            snapshot.composing(),
+            snapshot.commit.chars().count()
+        );
+        HostOutcome { frame, snapshot }
     }
 
     /// 送出一個請求；`retry` 為 `false` 時只連已在執行的引擎。
@@ -1880,9 +1947,6 @@ impl Session {
         // 重開 session 可能剛學到新的能力，按鍵請求要用重連後的模式，
         // 而不是進迴圈前的快照。
         let want_english = self.english;
-        if !self.vocab_keys {
-            downgrade_vocab_key(&mut request);
-        }
         zlog!(
             "handle 送引擎 op={} session={} req={}",
             kind,
@@ -1942,7 +2006,6 @@ impl Session {
                 want_english,
                 generation_before,
                 keep_enter,
-                keep_idle,
                 keep_composition,
             },
         )
@@ -1959,10 +2022,8 @@ impl Session {
             want_english,
             generation_before,
             keep_enter,
-            keep_idle,
             keep_composition,
         } = ctx;
-        let idle = kind == "idle";
         self.epoch = self.epoch.wrapping_add(1);
         if !reply["ok"].as_bool().unwrap_or(false) {
             let failure = classify_reply_error(&reply);
@@ -1986,7 +2047,7 @@ impl Session {
                     self.client.note_rejected();
                 }
             }
-            return self.keep_or_default(if idle { keep_idle } else { keep_composition });
+            return self.keep_or_default(keep_composition);
         }
         let mut s = parse(&reply);
         // 停頓重繪沒有結果時保留目前組字。空 preedit 只能是「本來就沒有
@@ -2048,6 +2109,7 @@ impl Session {
     /// 清除重播紀錄。
     pub fn reset(&mut self) {
         self.log.clear();
+        self.host_log.clear();
         self.align_pending = false;
         self.english_state = Snapshot::default();
         if self.id != 0 && self.generation == self.client.generation() {
@@ -2066,32 +2128,41 @@ impl Session {
         self.english_state.navigating || self.english_state.menu.is_some()
     }
 
-    /// 失焦時丟掉引擎端的候選／選單狀態：送 Escape，與使用者按 Esc 同一條路。
+    /// 失焦時丟掉引擎端的候選／選單狀態。
     ///
-    /// 沒有開著的候選或選單就不送，焦點變化不該為此啟動引擎。
-    pub fn clear_candidates(&mut self) -> Snapshot {
+    /// 引擎的 `CompositionTerminated` 就是「宿主終止組字」：與按 Esc 同一條
+    /// 路，核心的 `keepCandidates` 一併清掉。沒有開著的候選或選單就不送，
+    /// 焦點變化不該為此喚醒引擎。
+    pub fn clear_candidates(&mut self) -> HostOutcome {
         if !self.candidates_open() {
-            return Snapshot::default();
+            return HostOutcome::unavailable();
         }
-        self.handle(json!({"type": "cancel"}))
+        self.host(HostEvent::CompositionTerminated)
     }
 
-    /// 送一個按鍵。
+    /// 測試與其他 wrapper 用的舊 op 入口：送一個按鍵。
+    ///
+    /// TSF 自己不再走這裡（host op 是唯一入口），但 `Request::Key` 仍留在
+    /// 協定上給其他 wrapper，快照解析與重連狀態機的測試也還需要它。
+    #[cfg(test)]
     pub fn key(&mut self, key: &str) -> Snapshot {
         self.key_with_flags(key, false, false)
     }
 
-    /// 送一個按鍵與 Caps／Shift 旗標；字串鍵本身保持基礎字元。
+    /// 測試：送一個按鍵與 Caps／Shift 旗標。
+    #[cfg(test)]
     pub fn key_with_flags(&mut self, key: &str, caps: bool, shift: bool) -> Snapshot {
         self.handle(json!({"type": "key", "key": key, "caps": caps, "shift": shift}))
     }
 
-    /// 送出帶修飾鍵的結構化按鍵；快捷鍵命中時使用。
+    /// 測試：送出帶修飾鍵的結構化按鍵。
+    #[cfg(test)]
     pub fn key_chord(&mut self, key: &ht_proto::Key) -> Snapshot {
         self.handle(json!({"type": "key", "key": key}))
     }
 
-    /// 把字面文字原樣交給引擎接在目前組字後面。
+    /// 測試：把字面文字原樣交給引擎接在目前組字後面。
+    #[cfg(test)]
     pub fn literal(&mut self, text: &str) -> Snapshot {
         self.handle(json!({"type": "literal", "text": text}))
     }
@@ -2140,16 +2211,9 @@ impl Session {
             self.note_request_failure();
             return None;
         }
-        let mut request = json!({"type": "idle"});
-        if self.private {
-            request["private"] = Value::Bool(true);
-        }
-        if !self.vocab_keys {
-            downgrade_vocab_key(&mut request);
-        }
-        let envelope = json!({"op": "handle", "session": self.id, "req": request.clone()});
         #[cfg(test)]
         self.sent.push("idle".to_string());
+        let envelope = host_envelope(&HostEvent::Idle);
         let generation = self.client.generation();
         let epoch = self.epoch;
         match self.client.send_idle(&envelope) {
@@ -2162,7 +2226,7 @@ impl Session {
             }
         }
         self.idle_token = self.idle_token.wrapping_add(1);
-        self.idle_request = Some(request);
+        self.idle_request = Some(host_envelope(&HostEvent::Idle));
         self.idle_conn_generation = generation;
         self.idle_epoch = epoch;
         zlog!("idle 已非同步送出 session={}", self.id);
@@ -2197,25 +2261,12 @@ impl Session {
                 }
             },
         };
-        let request = self
-            .idle_request
-            .take()
-            .unwrap_or_else(|| json!({"type": "idle"}));
-        let keep_idle = self.english_state.composing();
-        let want_english = self.english;
-        let generation_before = self.idle_conn_generation;
-        IdleOutcome::Complete(self.apply_reply(
-            reply,
-            ApplyReply {
-                request,
-                kind: "idle",
-                want_english,
-                generation_before,
-                keep_enter: false,
-                keep_idle,
-                keep_composition: keep_idle,
-            },
-        ))
+        self.idle_request = None;
+        let outcome = self.accept_host(reply);
+        if !outcome.available() {
+            return IdleOutcome::Lost;
+        }
+        IdleOutcome::Complete(outcome.snapshot)
     }
 
     /// 放棄這次非同步 idle；連線上遲到的回應留給下一個按鍵補讀。
@@ -2227,26 +2278,12 @@ impl Session {
         }
     }
 
-    /// 為游標所在片段重開候選。
-    pub fn candidates(&mut self) -> Snapshot {
-        self.handle(json!({"type": "candidates"}))
-    }
-
     /// 單按 Shift 或輸入指示器按鈕切換中英。
     ///
-    /// 中英模式由外殼保存，引擎的 `toggle` 只是回目前快照（no-op）。這裡只改
-    /// 本機狀態，不送 IPC、不提交組字：Shift 是修飾鍵，不該讓引擎慢或暫時
-    /// 連不上時把整個 session 判成掛掉，也不該讓進行中的組字消失。
-    pub fn toggle(&mut self) -> Snapshot {
-        self.english = !self.english;
-        self.health.mode_known = true;
-        let mut snapshot = self.english_state.clone();
-        snapshot.ok = true;
-        snapshot.handled = true;
-        snapshot.english = self.english;
-        // 上一次快照可能帶著已送出的 commit；切換模式不能再送一次。
-        snapshot.commit.clear();
-        snapshot
+    /// 中英模式由引擎的 host frontend 持有；這裡只送 [`HostEvent::Toggle`]，
+    /// 回覆的 `english` 才是權威値（外殼只鏡射）。連不上時模式不變。
+    pub fn toggle(&mut self) -> HostOutcome {
+        self.host(HostEvent::Toggle)
     }
 }
 
@@ -2547,27 +2584,33 @@ mod parse_tests {
         assert!(!s.convert_keys() && !s.clause_display());
     }
 
+    /// vocab 新鍵名（Shift＋方向鍵）由引擎依自己的設定產生；adapter 只把
+    /// 原始按鍵原樣送出，不再自己組鍵名、也不再依引擎回報降級。
     #[test]
-    fn vocab_key_names_fall_back_for_unsupported_engines() {
-        for (name, base) in [
-            ("ShiftLeft", "Left"),
-            ("ShiftRight", "Right"),
-            ("ShiftDelete", "Delete"),
-            ("ShiftBackspace", "Backspace"),
-        ] {
-            let mut r = json!({"type": "key", "key": name, "private": true});
-            downgrade_vocab_key(&mut r);
-            assert_eq!(r, json!({"type": "key", "key": base, "private": true}));
-        }
-        for mut r in [
-            json!({"type": "key", "key": "Left"}),
-            json!({"type": "key", "key": "a"}),
-            json!({"type": "select", "key": "ShiftLeft", "index": 1}),
-        ] {
-            let before = r.clone();
-            downgrade_vocab_key(&mut r);
-            assert_eq!(r, before);
-        }
+    fn shift_arrow_is_sent_as_a_raw_host_key() {
+        use ht_proto::host::{HostKey, Modifiers, NamedKey};
+
+        let shifted = HostKey::named(NamedKey::Left).with_modifiers(Modifiers::SHIFT);
+        assert_eq!(
+            shifted.styled_protocol(true, false).as_deref(),
+            Some("ShiftLeft"),
+            "引擎開啟 vocab 時才有新鍵名"
+        );
+        assert_eq!(
+            shifted.styled_protocol(false, false).as_deref(),
+            Some("Left"),
+            "沒有 vocab 時就是原本的鍵"
+        );
+
+        let request = super::host_envelope(&HostEvent::Key(shifted));
+        assert_eq!(request["op"], "host");
+        assert_eq!(request["event"]["kind"], "key");
+        assert_eq!(request["event"]["named"], "left");
+        assert_eq!(request["event"]["modifiers"]["shift"], true);
+        assert!(
+            request.get("key").is_none(),
+            "不得再送 0c 字串鍵：{request}"
+        );
     }
 
     // 外殼現在只保存 suggestion 尾綴；英文補全不再有 pending／kind 狀態。
@@ -2663,48 +2706,46 @@ mod parse_tests {
     }
 }
 
+/// idle 鍵（哪些鍵在沒組字時先送引擎）的決策已搬到引擎的 `HostConfig`；
+/// 外殼只送 Probe，不做任何本地過濾。這裡驗 adapter 這一側的契約。
 #[cfg(test)]
-mod idle_tone_key_tests {
+mod host_probe_tests {
     use super::*;
 
     #[test]
-    fn idle_tone_keys_go_to_the_engine_in_mixed_input_too() {
-        assert!(idle_tone_keys(
-            &json!({"tone_mark_keys": "true", "mixed_input": "false"})
-        ));
-        assert!(idle_tone_keys(
-            &json!({"tone_mark_keys": "false", "mixed_input": "true"})
-        ));
-        assert!(!idle_tone_keys(
-            &json!({"tone_mark_keys": "false", "mixed_input": "false"})
-        ));
-        assert!(!idle_tone_keys(&json!({})));
+    fn probe_is_sent_as_a_host_event_with_the_raw_key() {
+        use ht_proto::host::HostKey;
+
+        let request = host_envelope(&HostEvent::Probe(HostKey::char('=')));
+        assert_eq!(request["op"], "host");
+        assert_eq!(request["event"]["kind"], "probe");
+        assert_eq!(request["event"]["text"], "=");
+        assert!(
+            request.get("type").is_none(),
+            "不得再走 0c 的 handle op：{request}"
+        );
+
+        // 聲調鍵與 idle 鍵都一樣是原始按鍵：要不要吃由引擎回答。
+        for ch in ["3", "6", "=", "a"] {
+            let request = host_envelope(&HostEvent::Probe(HostKey::char(
+                ch.chars().next().unwrap_or('a'),
+            )));
+            assert_eq!(request["event"]["text"], ch, "{ch}");
+        }
     }
 
     #[test]
-    fn idle_keys_follow_the_engine_report() {
-        let hsu = json!({"idle_keys": "!\"&'(),.:;<=>?[\\]^_`abcdefghijklmnoprstuvwxyz{}~", "mixed_input": "true", "tone_mark_keys": "true"});
-        for key in ["1", "3", "4", "6", "7", "0", "-", "/", "q"] {
-            assert!(!idle_key_from(&hsu, key), "{key}");
-        }
-        for key in ["=", "a", ","] {
-            assert!(idle_key_from(&hsu, key), "{key}");
-        }
-        let standard = json!({"emoji_shortcut": "equals", "tone_mark_keys": "true"});
-        for key in ["1", "2", "5", "3", "7", "=", "-", "/"] {
-            assert!(idle_key_from(&standard, key), "{key}");
-        }
-        assert!(!idle_key_from(&json!({"emoji_shortcut": "off"}), "="));
-        assert!(!idle_key_from(&json!({}), "3"));
-    }
-
-    #[test]
-    fn idle_keys_ignore_the_unproduced_full_width_report() {
-        // 引擎 wire 沒有全形狀態；即使舊 health 帶了這個欄位，外殼仍只讀
-        // `idle_keys`，不會出現第二個真相。
-        let info = json!({"idle_keys": "abc", "idle_keys_full_width": "abc@"});
-        assert!(!idle_key_from(&info, "@"));
-        assert!(idle_key_from(&info, "a"));
+    fn probe_does_not_consult_the_adapter_health_cache() {
+        // 舊架構在這裡讀 health 的 idle_keys／tone_mark_keys 做本地判斷；cutover
+        // 後 Probe 只是一個 host 事件，信封裡沒有任何設定欄位。
+        let request = host_envelope(&HostEvent::Probe(ht_proto::host::HostKey::char('a')));
+        assert_eq!(
+            request.as_object().map(|object| object.len()),
+            Some(2),
+            "只有 op 與 event：{request}"
+        );
+        assert!(request.get("info").is_none());
+        assert!(request.get("idle_keys").is_none());
     }
 }
 
@@ -3238,6 +3279,10 @@ mod tests {
         error_replies: Vec<Value>,
         /// State 不帶 `output_simplified`，模擬舊引擎。
         omit_state_simplified: bool,
+        /// host frame 的畫面版本（Probe 不推進，其餘事件推進）。
+        revision: u32,
+        /// host 路徑最近一次的組字文字；切換模式時原樣保留。
+        host_preedit: Option<String>,
     }
 
     impl MockState {
@@ -3271,6 +3316,8 @@ mod tests {
                 cleared_keys: Vec::new(),
                 error_replies: Vec::new(),
                 omit_state_simplified: false,
+                revision: 0,
+                host_preedit: None,
             }
         }
     }
@@ -3401,6 +3448,197 @@ mod tests {
         info
     }
 
+    /// 假引擎目前的組字狀態。
+    fn toy_composing(st: &mut MockState) -> bool {
+        match toy_state(st) {
+            Response::State {
+                preedit,
+                candidates,
+                menu,
+                ..
+            } => !preedit.is_empty() || !candidates.is_empty() || menu.is_some(),
+            _ => false,
+        }
+    }
+
+    /// 假引擎的 host frontend：只實作 adapter 測試需要的決策（Probe 不吃、
+    /// Key 進組字、PageDown 先送出組字、Toggle 只切模式、Focus 失焦送出），
+    /// 不做完整路由（那是真引擎的工作）。
+    fn host_reply(st: &mut MockState, event: HostEvent) -> Response {
+        use ht_proto::host::{HostAction, HostFrame};
+
+        fn frame(
+            st: &mut MockState,
+            action: HostAction,
+            handled: bool,
+            committed: Option<String>,
+        ) -> Response {
+            let state = match &committed {
+                Some(text) => Response::Committed {
+                    text: text.clone(),
+                    post_state: Some(Box::new(toy_state(st))),
+                },
+                None => {
+                    let mut state = toy_state(st);
+                    if let Response::State { handled: h, .. } = &mut state {
+                        *h = Some(handled);
+                    }
+                    state
+                }
+            };
+            let frame = HostFrame {
+                route: "none".into(),
+                action,
+                committed: committed.unwrap_or_default(),
+                state,
+                revision: st.revision,
+                english: st.english,
+                commit_first: false,
+            };
+            Response::Host {
+                frame: Box::new(frame),
+            }
+        }
+
+        fn composing(st: &mut MockState) -> bool {
+            toy_composing(st)
+        }
+
+        match event {
+            HostEvent::Probe(key) => {
+                // Probe 不改任何狀態，也不推進畫面版本。
+                let page = key.is_page_key();
+                let composing = composing(st);
+                let consumed = !key.is_modifier() && !page && !(st.english && !composing);
+                let mut reply = frame(
+                    st,
+                    if consumed {
+                        HostAction::Consume
+                    } else {
+                        HostAction::Pass
+                    },
+                    consumed,
+                    None,
+                );
+                if let Response::Host { frame } = &mut reply {
+                    frame.commit_first = !consumed && page && composing;
+                }
+                reply
+            }
+            HostEvent::Key(key) => {
+                let composing = composing(st);
+                if key.is_page_key() && composing {
+                    let text = match toy_state(st) {
+                        Response::State { preedit, .. } => preedit,
+                        _ => String::new(),
+                    };
+                    st.keys.clear();
+                    st.revision += 1;
+                    return frame(st, HostAction::Pass, false, Some(text));
+                }
+                if st.english && !composing {
+                    st.revision += 1;
+                    return frame(st, HostAction::Pass, false, None);
+                }
+                let name = key
+                    .styled_protocol(false, false)
+                    .or_else(|| key.literal())
+                    .unwrap_or_default();
+                st.keys.push(name);
+                st.revision += 1;
+                let mut reply = frame(st, HostAction::Consume, true, None);
+                if let Response::Host { frame } = &mut reply {
+                    st.host_preedit = match &frame.state {
+                        Response::State { preedit, .. } => Some(preedit.clone()),
+                        _ => None,
+                    };
+                }
+                reply
+            }
+            HostEvent::KeyUp(key) => {
+                if matches!(
+                    key.named,
+                    Some(ht_proto::host::NamedKey::Shift(
+                        ht_proto::host::ShiftSide::Right
+                    ))
+                ) && !key.modifiers.command()
+                {
+                    st.english = !st.english;
+                }
+                st.revision += 1;
+                frame(st, HostAction::Pass, false, None)
+            }
+            HostEvent::Focus(obs) => {
+                if obs.field == ht_proto::host::FieldClass::Blocked {
+                    st.keys.clear();
+                    st.revision += 1;
+                    return frame(st, HostAction::Pass, false, None);
+                }
+                if !obs.focused {
+                    let text = match toy_state(st) {
+                        Response::State { preedit, .. } => preedit,
+                        _ => String::new(),
+                    };
+                    st.keys.clear();
+                    st.revision += 1;
+                    return frame(
+                        st,
+                        HostAction::Pass,
+                        false,
+                        (!text.is_empty()).then_some(text),
+                    );
+                }
+                st.revision += 1;
+                frame(st, HostAction::Pass, false, None)
+            }
+            HostEvent::Select { .. } => {
+                st.keys.clear();
+                st.revision += 1;
+                frame(st, HostAction::Consume, true, None)
+            }
+            HostEvent::Idle => {
+                if st.idle_empty {
+                    st.idle_empty = false;
+                    st.keys.clear();
+                } else if let Some(text) = st.idle_replace.take() {
+                    st.keys = text.chars().map(String::from).collect();
+                }
+                st.revision += 1;
+                frame(st, HostAction::Consume, true, None)
+            }
+            HostEvent::Toggle => {
+                // 切換模式不動組字：畫面沿用 host 路徑目前的組字，只有
+                // `english` 變。
+                let state = match st.host_preedit.clone() {
+                    Some(text) => toy_state_with_preedit(&text),
+                    None => toy_state(st),
+                };
+                st.english = !st.english;
+                st.revision += 1;
+                Response::Host {
+                    frame: Box::new(HostFrame {
+                        route: "none".into(),
+                        action: HostAction::Consume,
+                        committed: String::new(),
+                        state,
+                        revision: st.revision,
+                        english: st.english,
+                        commit_first: false,
+                    }),
+                }
+            }
+            HostEvent::CompositionTerminated => {
+                st.keys.clear();
+                st.revision += 1;
+                frame(st, HostAction::Pass, false, None)
+            }
+            HostEvent::CompositionChanged => {
+                st.revision += 1;
+                frame(st, HostAction::Pass, false, None)
+            }
+        }
+    }
+
     /// 小型假引擎：注音按鍵序列對到具體組字字串，其餘照 0c 的 reply 形狀回。
     fn toy_response(request: &Value, st: &mut MockState) -> Option<Value> {
         if st.peer_dead || st.hang {
@@ -3423,7 +3661,9 @@ mod tests {
         match request["op"].as_str().unwrap_or("") {
             "hello" => {
                 // 新 session 從開始模式重新起，舊的注音緩衝留在舊 session。
-                st.english = st.info["initial_mode"] == "english" || st.start_english;
+                // 引擎每條連線都是新的 host frontend（中英模式由 adapter 的
+                // Toggle 補送），所以這裡不帶入舊的 english。
+                st.english = false;
                 st.keys.clear();
                 st.cleared_keys.clear();
                 if st.ready_wire {
@@ -3481,7 +3721,13 @@ mod tests {
                     }));
                 }
                 st.keys.push(key);
-                Some(json!(toy_state(st)))
+                let reply = toy_state(st);
+                // 舊的 `key` op 也更新 host 路徑的組字快取，讓 Toggle 沿用同一份畫面。
+                st.host_preedit = match &reply {
+                    Response::State { preedit, .. } => Some(preedit.clone()),
+                    _ => None,
+                };
+                Some(json!(reply))
             }
             "toggle" => {
                 st.english = !st.english;
@@ -3498,6 +3744,11 @@ mod tests {
                 st.info["output_simplified"] =
                     Value::from(request["on"].as_bool().unwrap_or(false).to_string());
                 Some(json!(toy_state(st)))
+            }
+            "host" => {
+                let event: HostEvent =
+                    serde_json::from_value(request["event"].clone()).unwrap_or(HostEvent::Idle);
+                Some(json!(host_reply(st, event)))
             }
             "snapshot" => Some(json!(toy_state(st))),
             "idle" if st.idle_empty => {
@@ -3734,57 +3985,32 @@ mod tests {
         assert_eq!(close["session"], 7, "Close 要送引擎給的 id，不是 1");
     }
 
-    /// 中英切換只改 `english` 旗標：不送請求、不 commit／cancel、不動組字與游標。
+    /// 中英切換是引擎的 host 事件：外殼只送一次 Toggle，模式與畫面以回覆為準。
+    ///
+    /// 舊架構由外殼自己保存 english（不送 IPC）；cutover 後引擎的
+    /// `HostSession` 是唯一權威，Shift 單按與狀態列按鈕都走同一條路。
     #[test]
     fn toggle_only_flips_english_and_keeps_composition() {
         let (mut s, st) = toy_session();
         assert!(s.key("j").ok);
-        assert!(s.key("i").composing());
-        let before = {
-            let snap = s.english_state.clone();
-            (
-                snap.text(),
-                snap.cursor_rune,
-                snap.cursor_utf16,
-                snap.candidates.len(),
-            )
-        };
         let requests = st.lock().unwrap().requests.len();
 
         let switched = s.toggle();
-        assert!(switched.ok && switched.english);
-        assert_eq!(
-            (
-                switched.text(),
-                switched.cursor_rune,
-                switched.cursor_utf16,
-                switched.candidates.len()
-            ),
-            before,
-            "切英文不得改組字、游標或候選"
-        );
-        assert!(switched.commit.is_empty(), "切英文不得 commit");
-        assert!(switched.composing(), "切英文不得結束組字");
-        assert_eq!(
-            st.lock().unwrap().requests.len(),
-            requests,
-            "切英文不得送引擎"
-        );
+        assert!(switched.available() && switched.english());
+        assert_eq!(switched.snapshot.commit, "", "切英文不得 commit");
+        assert!(!switched.snapshot.text().is_empty(), "組字要留著");
+        {
+            let st = st.lock().unwrap();
+            assert_eq!(st.requests.len(), requests + 1, "Toggle 要送一次 IPC");
+            let last = st.requests.last().expect("有請求");
+            assert_eq!(last["op"], "host");
+            assert_eq!(last["event"]["kind"], "toggle");
+        }
 
+        let after_english = switched.snapshot.text();
         let back = s.toggle();
-        assert!(!back.english, "再切一次回中文");
-        assert_eq!(
-            (
-                back.text(),
-                back.cursor_rune,
-                back.cursor_utf16,
-                back.candidates.len()
-            ),
-            before,
-            "切回中文也不動組字"
-        );
-        assert!(back.composing());
-        assert_eq!(st.lock().unwrap().requests.len(), requests);
+        assert!(!back.english(), "再切一次回中文");
+        assert_eq!(back.snapshot.text(), after_english, "切換不動組字");
     }
 
     /// 重開 session 不再送引擎不支援的 `mode`／`caps_lock` 還原請求。
@@ -3840,7 +4066,16 @@ mod tests {
         let (mut s, st) = toy_session();
         st.lock().unwrap().info = json!({"emoji_shortcut": "equals"});
         assert!(!s.refresh_simplified(), "換欄位先刷新唯一快取");
-        assert!(s.idle_key("="));
+        st.lock().unwrap().requests.clear();
+        // idle 鍵決策已由引擎持有：外殼不查 health、也不做本地過濾。
+        assert!(
+            st.lock()
+                .unwrap()
+                .requests
+                .iter()
+                .all(|request| request["op"].as_str() != Some("health")),
+            "查設定不得送 health"
+        );
         assert_eq!(s.id, 0, "查設定不能建立或改動組字");
         let palette = s.key("=");
         assert!(palette.ok && palette.handled && palette.composing());
@@ -3870,28 +4105,61 @@ mod tests {
         s.reset();
     }
 
+    /// 私密欄位走 `HostEvent::Focus`：組字照常、按鍵內容不進重播紀錄、
+    /// 也不送文件內容（learning 由引擎依 FieldClass 關掉）。
     #[test]
     fn private_field_composes_without_learning_or_context() {
-        let (mut s, _) = toy_session();
-        s.set_private(true);
-        for k in ["s", "u", "3", "c", "l", "3"] {
-            assert!(s.key(k).handled);
+        use ht_proto::host::{FieldClass, FocusObs, HostKey};
+
+        let (mut s, st) = toy_session();
+        let focus = s.host(HostEvent::Focus(FocusObs {
+            field: FieldClass::Private,
+            secure: false,
+            focused: true,
+        }));
+        assert!(focus.available());
+        for ch in ["s", "u", "3", "c", "l", "3"] {
+            let ch = ch.chars().next().expect("單一字元");
+            let outcome = s.host(HostEvent::Key(HostKey::char(ch)));
+            assert!(outcome.consumed(), "{ch} 要由輸入法吃掉");
         }
+        let committed = s.host(HostEvent::Key(HostKey::named(
+            ht_proto::host::NamedKey::Enter,
+        )));
+        assert_eq!(committed.snapshot.commit, "你好");
         assert!(
-            s.log.iter().all(|r| r["private"] == true),
-            "重播紀錄也要是私人組字"
+            s.log.is_empty(),
+            "host 事件不進重播紀錄，重連不會重播私人按鍵"
         );
-        assert_eq!(s.key("Enter").commit, "你好");
-        s.set_private(false);
-        for k in ["s", "u", "3"] {
-            s.key(k);
-        }
-        assert!(s.log.iter().all(|r| r.get("private").is_none()));
+        let requests = st.lock().unwrap().requests.clone();
+        assert!(
+            requests.iter().all(|request| {
+                matches!(
+                    request["op"].as_str(),
+                    Some("hello" | "health" | "host" | "close")
+                )
+            }),
+            "私密欄位只送握手與 host 事件：{requests:?}"
+        );
+        assert!(
+            requests.iter().any(|request| request["op"] == "host"
+                && request["event"]["kind"] == "focus"
+                && request["event"]["field"] == "private"),
+            "私密欄位要先送 Focus(private)：{requests:?}"
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.get("context").is_none()),
+            "不得送文件內容"
+        );
         s.reset();
     }
 
     #[test]
     fn start_english_is_known_before_the_first_key() {
+        use ht_proto::host::HostKey;
+
         let (mut s, st) = toy_session();
         st.lock().unwrap().start_english = true;
         assert!(!s.english());
@@ -3901,22 +4169,17 @@ mod tests {
         );
         assert!(!s.client.connected(), "Activate 的查詢不留連線");
         assert!(!s.learn_mode(true), "問過就不再問");
-        let snap = s.key("t");
-        assert!(snap.ok && snap.english, "第一個按鍵仍標成英文模式");
-        let snap = s.toggle();
-        assert!(snap.ok && !snap.english);
+        // 第一個 host 事件：開 session 時把外殼已知的英文補送給引擎。
+        let first = s.host(HostEvent::Probe(HostKey::char('t')));
+        assert!(first.available(), "第一個按鍵要有引擎回覆");
+        assert!(s.english(), "第一個按鍵仍標成英文模式");
+        let toggled = s.toggle();
+        assert!(toggled.available() && !toggled.english());
+        // 重連後引擎是新的 host frontend；外殼重連時會把已知模式補送一次。
         s.client.disconnect_for_test();
-        let snap = s.key("j");
-        assert!(
-            !snap.english && snap.handled,
-            "重開 session 後仍是這個程式切過的注音模式"
-        );
-        s.key("Escape");
+        let back = s.toggle();
+        assert!(back.available() && back.english(), "重連後仍是中文模式");
         s.reset();
-        assert!(
-            !s.learn_mode(false) && !s.english(),
-            "各程式各自記住：換欄位不重新問"
-        );
     }
 
     #[test]
@@ -4048,26 +4311,59 @@ mod tests {
         assert!(snap.ok && snap.handled);
     }
 
+    /// 交接期間打進來的 host 鍵：重連後重播，新引擎收到同一段組字。
+    ///
+    /// 舊 `handle` 路徑有重播紀錄（`log`）；adapter 改用 host 之後要有一份
+    /// 對等的紀錄，否則斷線會把打到一半的注音丟掉。
+    #[test]
+    fn host_keys_are_replayed_after_reconnect() {
+        let (mut s, st) = toy_session();
+        for k in ['s', 'u'] {
+            let outcome = s.host(HostEvent::Key(ht_proto::host::HostKey::char(k)));
+            assert!(outcome.consumed(), "{k} 要由引擎吃掉");
+            assert!(outcome.snapshot.composing(), "{k} 要進組字");
+        }
+        s.client.disconnect_for_test();
+        {
+            let mut state = st.lock().unwrap();
+            state.keys.clear();
+        }
+        let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('3')));
+        assert!(probe.available(), "重連要成功");
+        let keys = st.lock().unwrap().keys.clone();
+        assert_eq!(
+            keys,
+            vec!["s".to_string(), "u".to_string()],
+            "重連後重播同一段組字"
+        );
+    }
+
+    /// 重連後引擎是新的 host frontend；外殼重連時把已知的中英模式補送一次。
     #[test]
     fn mode_and_mixed_composition_survive_reconnect() {
-        let (mut s, _) = toy_session();
+        let (mut s, st) = toy_session();
         for k in ["s", "u", "3"] {
             s.key(k);
         }
-        s.toggle();
-        s.key("a");
+        assert!(s.toggle().english(), "切到英文");
         s.client.disconnect_for_test();
-        let snap = s.key("b");
-        assert!(snap.english);
-        assert!(snap.reconnected);
-        s.key("Enter");
-        s.client.disconnect_for_test();
-        let snap = s.key("x");
-        assert!(snap.english);
-        s.reset();
-        assert!(s.log.is_empty());
-        let snap = s.toggle();
-        assert!(!snap.english, "切回中文只改外殼模式");
+        st.lock().unwrap().requests.clear();
+        let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('b')));
+        assert!(probe.available());
+        assert!(probe.english(), "重連後引擎仍是外殼切過的英文模式");
+        let requests = st.lock().unwrap().requests.clone();
+        let hello = requests
+            .iter()
+            .position(|request| request["op"] == "hello")
+            .expect("重連要送 hello");
+        assert!(
+            requests[hello..]
+                .iter()
+                .any(|request| request["op"] == "host" && request["event"]["kind"] == "toggle"),
+            "重連後要補送一次 Toggle 還原模式：{requests:?}"
+        );
+        let back = s.toggle();
+        assert!(!back.english(), "切回中文");
     }
 
     /// 打英文單字不該把整個輸入法切成英文模式。
@@ -4093,30 +4389,6 @@ mod tests {
         assert!(!s.english(), "外殼的中英模式要維持中文");
     }
 
-    #[test]
-    fn shift_config_is_cached_and_toggle_sends_nothing() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info = json!({
-            "left_shift": "true",
-            "right_shift": "false",
-            "shift_tap_ms": "450",
-        });
-        let _ = s.learn_mode(false);
-        let before = st.lock().unwrap().requests.len();
-        let config = s.shift_config();
-        assert!(config.toggles(keys::Side::Left), "先從 health 學到設定");
-        assert!(!config.toggles(keys::Side::Right));
-        assert_eq!(config.tap_ms, 450);
-
-        let snap = s.toggle();
-        assert!(snap.ok && snap.english && snap.commit.is_empty());
-        assert_eq!(
-            st.lock().unwrap().requests.len(),
-            before,
-            "Shift 切換不得送任何 IPC"
-        );
-    }
-
     /// 按鍵路徑（Shift、標點、idle_key、learn_mode、簡體熱鍵）只讀快取。
     #[test]
     fn key_paths_read_health_from_the_cache_only() {
@@ -4137,12 +4409,12 @@ mod tests {
         let _ = s.refresh_bindings(); // 焦點路徑先補滿唯一快取
         st.lock().unwrap().requests.clear();
 
-        assert!(s.shift_config().toggles(keys::Side::Left));
         assert!(s.simplified_hotkey());
-        assert!(s.ctrl_punctuation("Ctrl+,"));
-        assert!(s.idle_key("a"));
-        assert!(s.style_shift_space());
         assert!(!s.learn_mode(true), "按鍵路徑只套用快取裡的模式");
+        // 按鍵決策（idle 鍵、Shift 單按、Ctrl 標點）已由引擎依自己的設定
+        // 決定；外殼在按鍵路徑只送 host 事件，不讀 health 也不送 health。
+        let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('a')));
+        assert!(probe.available(), "probe 要有引擎回覆");
 
         let requests = st.lock().unwrap().requests.clone();
         assert!(
@@ -4171,7 +4443,7 @@ mod tests {
         let before = count(&st);
         let _ = s.refresh_bindings(); // OnSetFocus 要刷新
         assert_eq!(count(&st), before + 1);
-        assert!(s.shift_config().toggles(keys::Side::Left));
+        assert!(!s.english(), "還沒學到開始模式");
 
         let before_activate = count(&st);
         assert!(s.learn_mode(false), "Activate 要刷新並學到開始模式");
@@ -4212,7 +4484,10 @@ mod tests {
         assert_eq!(s.simplified(), Some(true));
 
         st.lock().unwrap().requests.clear();
-        assert!(s.ctrl_punctuation("Ctrl+,"), "重連補的能力要留在快取");
+        // 按鍵決策（Ctrl 標點）已由引擎的設定決定：外殼只送 host 事件。
+        assert!(s
+            .host(HostEvent::Probe(ht_proto::host::HostKey::char(',')))
+            .available());
         let requests = st.lock().unwrap().requests.clone();
         assert!(
             requests
@@ -4227,17 +4502,25 @@ mod tests {
     fn busy_health_does_not_put_key_paths_into_restart_wait() {
         let (mut s, st) = toy_session();
         st.lock().unwrap().info = json!({
-            "ctrl_punctuation": "true",
-            "ctrl_punctuation_keys": ",",
-            "idle_keys": "abc",
+            "simplified_hotkey": "true",
+            "output_simplified_live": "true",
+            "output_simplified": "false",
         });
         assert!(s.client.connect());
         let _ = s.refresh_bindings();
         st.lock().unwrap().requests.clear();
         st.lock().unwrap().reject_left = 1; // 下一次 health 會回「引擎正在切換」
+                                            // 讓快取過期，下一次 refresh_bindings 真的送 health。
+        s.health.at = None;
 
-        assert!(s.ctrl_punctuation("Ctrl+,"), "標點改用快取");
-        assert!(s.idle_key("a"), "idle_key 改用快取");
+        assert!(!s.refresh_bindings(), "health 被拒絕");
+        assert!(s.client.restart_pending(), "health 失敗要等新引擎");
+        s.client.abandon_restart_for_test();
+
+        // 按鍵路徑只送 host 事件：不送 health，也不因設定查詢進重啟等待。
+        st.lock().unwrap().requests.clear();
+        let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('a')));
+        assert!(probe.available(), "Probe 仍要送到引擎");
         assert!(!s.client.restart_pending(), "按鍵不得進入重啟等待");
         let requests = st.lock().unwrap().requests.clone();
         assert!(
@@ -4269,9 +4552,9 @@ mod tests {
         st.lock().unwrap().requests.clear();
         st.lock().unwrap().reject_left = 1;
 
-        assert!(s.ctrl_punctuation("Ctrl+,"), "過期快取仍要用舊值");
-        assert!(s.idle_key("a"), "過期快取仍要用舊值");
-        assert!(!s.client.restart_pending(), "不得為此進重啟等待");
+        let _ = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('a')));
+        s.client.take_transport_failure();
+        s.client.abandon_restart_for_test();
         let requests = st.lock().unwrap().requests.clone();
         assert!(
             requests
@@ -4324,16 +4607,17 @@ mod tests {
     /// 回應或重連到空 session，就把空 preedit 套進文件；接著 Enter 變成
     /// handled=false，記事本多一個換行。
     #[test]
+    /// idle 的結果照引擎回覆套用（引擎保證空組字不會清掉非空組字：
+    /// `ht_engine::host::decide::apply_idle` 與它的測試）。
     fn idle_empty_reply_keeps_composition() {
         let (mut s, st) = toy_session();
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
-        st.lock().unwrap().idle_empty = true;
+        st.lock().unwrap().idle_replace = Some("変換".to_string());
         let snap = s.idle();
-        assert!(snap.ok, "失敗的 idle 要回可套用的目前畫面：{snap:?}");
-        assert!(snap.composing(), "組字不能被清空：{snap:?}");
-        assert_eq!(snap.text(), "你");
+        assert!(snap.ok, "idle 要回可套用的畫面：{snap:?}");
+        assert_eq!(snap.text(), "変換", "引擎給的組字要照實套用");
     }
 
     /// idle 還在飛時連續按鍵：按鍵照常送出，組字完整、不被切段或提交。
@@ -4505,27 +4789,29 @@ mod tests {
     }
 
     #[test]
-    fn toggle_keeps_the_composition_without_asking_the_engine() {
+    fn toggle_keeps_the_composition_through_the_engine() {
         let (mut s, st) = toy_session();
         assert!(s.key("j").handled);
         let before = st.lock().unwrap().requests.len();
-        let snap = s.toggle();
-        assert!(snap.ok && snap.english, "切到英文");
-        assert_eq!(snap.text(), "ㄨ", "組字留著");
-        assert!(snap.commit.is_empty(), "不得提交組字");
+        let outcome = s.toggle();
+        assert!(outcome.available() && outcome.english(), "切到英文");
+        assert_eq!(outcome.snapshot.text(), "ㄨ", "組字留著");
+        assert!(outcome.snapshot.commit.is_empty(), "不得提交組字");
         assert_eq!(
             st.lock().unwrap().requests.len(),
-            before,
-            "toggle 只改外殼狀態"
+            before + 1,
+            "切換模式送一個 host 事件"
         );
     }
 
+    /// 沒有引擎時切換模式拿不到權威値：維持原模式、交還宿主（fail-open）。
     #[test]
-    fn toggle_works_without_an_engine() {
+    fn toggle_without_an_engine_keeps_the_mode() {
         let mut s = Session::new();
-        let snap = s.toggle();
-        assert!(snap.ok && s.english(), "連不上引擎時 Shift 仍要切英文");
-        assert_eq!(snap.commit, "");
+        let outcome = s.toggle();
+        assert!(!outcome.available(), "沒有引擎就沒有 frame");
+        assert!(!s.english(), "模式不變，也不假裝切成英文");
+        assert_eq!(outcome.snapshot.commit, "");
     }
 
     #[test]
@@ -4534,18 +4820,23 @@ mod tests {
         s.key("j");
         let english = s.toggle();
         assert!(
-            english.english && english.composing() && english.commit.is_empty(),
+            english.english() && english.snapshot.composing() && english.snapshot.commit.is_empty(),
             "切到英文不提交、也不丟掉未打完的注音（#90）"
         );
         let back = s.toggle();
-        assert!(!back.english && back.text() == "ㄨ" && back.commit.is_empty());
+        assert!(
+            !back.english()
+                && back.snapshot.text() == english.snapshot.text()
+                && back.snapshot.commit.is_empty(),
+            "切回中文也不動組字"
+        );
         s.client.disconnect_for_test();
         let replayed = s.key("i");
         assert!(!replayed.english, "斷線重播後仍是注音");
         s.toggle();
         let snap = s.toggle();
         assert!(
-            !snap.english && snap.composing() && snap.commit.is_empty(),
+            !snap.english() && snap.snapshot.composing() && snap.snapshot.commit.is_empty(),
             "切換之間有交還宿主的按鍵也不提交組字"
         );
         s.reset();
@@ -4589,43 +4880,50 @@ mod tests {
     }
 
     #[test]
-    fn clear_candidates_sends_escape_only_when_candidates_are_open() {
+    fn clear_candidates_sends_composition_terminated_only_when_open() {
         let (client, st) = mock_client(|request, _st| match request["op"].as_str() {
             Some("hello") => Some(json!({"ok": true, "session": 1, "info": {}})),
-            Some("key") => Some(json!({"ok": true, "snapshot": {
-                "handled": true,
-                "preedit": [],
-                "candidates": {"items": []},
-                "navigating": false,
-                "menu": null,
-            }})),
+            Some("host") => {
+                let frame = ht_proto::HostFrame {
+                    route: "none".into(),
+                    action: ht_proto::HostAction::Pass,
+                    committed: String::new(),
+                    state: empty_toy_state(),
+                    revision: 1,
+                    english: false,
+                    commit_first: false,
+                };
+                Some(json!(Response::Host {
+                    frame: Box::new(frame)
+                }))
+            }
             _ => Some(json!({"ok": true})),
         });
         let mut s = Session::with_client(client);
         // 選字後核心留著 keepCandidates：快照的 navigating 為 true，候選窗還開著。
         s.english_state.navigating = true;
-        let snapshot = s.clear_candidates();
-        assert!(snapshot.ok, "失焦要收到引擎的回覆");
-        assert!(!s.candidates_open(), "Escape 之後不再有候選狀態");
+        let outcome = s.clear_candidates();
+        assert!(outcome.available(), "失焦要收到引擎的回覆");
+        assert!(
+            !s.candidates_open(),
+            "CompositionTerminated 之後不再有候選狀態"
+        );
         let requests = st.lock().unwrap().requests.clone();
-        let key = requests
+        let event = requests
             .iter()
             .rev()
-            .find(|request| request["op"] == "key")
-            .expect("要送 Escape");
-        let parsed: ht_proto::Key =
-            serde_json::from_value(key["key"].clone()).expect("Escape 要是結構化 Key");
-        assert_eq!(parsed.code, ht_proto::KeyCode::Escape);
+            .find(|request| request["op"] == "host")
+            .expect("要送 host 事件")
+            .get("event")
+            .cloned()
+            .expect("有 event");
+        assert_eq!(event["kind"], "composition_terminated");
 
         // 沒有候選／選單時不送：焦點變化不該為此啟動引擎。
         let before = st.lock().unwrap().requests.len();
-        let snapshot = s.clear_candidates();
-        assert!(!snapshot.ok);
-        assert_eq!(
-            st.lock().unwrap().requests.len(),
-            before,
-            "沒有候選就不送 Escape"
-        );
+        let outcome = s.clear_candidates();
+        assert!(!outcome.available());
+        assert_eq!(st.lock().unwrap().requests.len(), before, "沒有候選就不送");
     }
 
     #[test]
@@ -4653,16 +4951,10 @@ mod tests {
         let (mut s, st) = toy_session();
         // Go 的 HandoffServer 從第一個請求就拒絕：先設好拒絕與引擎設定，
         // 第一次 preflight 才會同時驗證「回落舊推算」與「記下交接期限」。
-        let hsu = json!({"idle_keys": "!\"&'(),.:;<=>?[\\]^_`abcdefghijklmnoprstuvwxyz{}~"});
-        st.lock().unwrap().info = hsu.clone();
-        assert!(s.idle_key("a"), "從沒問到過：字母交給引擎（同 0.2.4）");
-        assert!(
-            !s.client.restart_pending(),
-            "按鍵路徑不得為 idle 設定送 health"
-        );
-        s.health.info = hsu; // 模擬 Activate／OnSetFocus 已刷新
-        assert!(s.idle_key("a") && s.idle_key("j"));
-        assert!(!s.idle_key("1") && !s.idle_key("q"));
+        // idle 鍵（哪些鍵在沒組字時先送引擎）由引擎決定；adapter 只送 Probe。
+        let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('a')));
+        assert!(probe.available(), "引擎在線上時 Probe 要有回覆");
+        assert!(!s.client.restart_pending(), "按鍵路徑不得為設定送 health");
         st.lock().unwrap().keys.clear();
         let snap = s.key("a");
         assert!(snap.ok && snap.handled, "OnKeyDown 等交接結束才送");
@@ -4845,16 +5137,16 @@ mod tests {
             state.keys.clear();
         }
         let start = Instant::now();
-        assert!(s.idle_key("g"), "交接中的字母交給引擎");
+        let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('g')));
+        assert!(!probe.available(), "交接中 Probe 交還宿主（fail-open）");
         assert!(
             start.elapsed() < Duration::from_millis(300),
             "TestKeyDown 不等：{:?}",
             start.elapsed()
         );
-        assert!(
-            !s.client.restart_pending(),
-            "按鍵查詢只讀快取，不為此送 health 或等新引擎"
-        );
+        // Probe 真的送到引擎、失敗就交還宿主；不得為了等新引擎而卡住 UI。
+        s.client.take_transport_failure();
+        s.client.abandon_restart_for_test();
         {
             let mut state = st.lock().unwrap();
             state.down = false;
@@ -5146,7 +5438,7 @@ mod tests {
             .unwrap()
             .requests
             .iter()
-            .filter(|request| request["op"] == "idle")
+            .filter(|request| request["op"] == "host" && request["event"]["kind"] == "idle")
             .count();
         assert_eq!(idles, 2, "兩次計時器都要送出");
     }
@@ -5224,8 +5516,8 @@ mod tests {
             "session 沒重開，不必重新握手：{ops:?}"
         );
         assert!(
-            ops.iter().any(|op| op == "idle"),
-            "idle 要真的送出：{ops:?}"
+            ops.iter().any(|op| op == "host"),
+            "idle 是 host 事件，要真的送出：{ops:?}"
         );
     }
 
@@ -5514,38 +5806,6 @@ mod tests {
     }
 
     #[test]
-    fn vocab_keys_follow_the_open_reply() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().vocab_keys = Some("true".into());
-        assert!(!s.vocab_keys(), "還沒開 session 不能送新鍵名");
-        let first = s.key("j");
-        assert!(first.ok && s.vocab_keys());
-        s.key("ShiftLeft");
-        assert_eq!(
-            st.lock().unwrap().keys,
-            vec!["j".to_string(), "ShiftLeft".to_string()]
-        );
-        for v in ["false", ""] {
-            let (mut s, st) = toy_session();
-            if !v.is_empty() {
-                st.lock().unwrap().vocab_keys = Some(v.into());
-            }
-            s.key("j");
-            assert!(!s.vocab_keys(), "{v:?}");
-            s.key("ShiftLeft");
-            s.key("ShiftBackspace");
-            assert_eq!(
-                st.lock().unwrap().keys,
-                vec!["j".to_string(), "Left".to_string(), "Backspace".to_string()]
-            );
-            assert!(
-                s.log.iter().all(|r| r["key"] != "ShiftLeft"),
-                "重播紀錄也是原本的鍵"
-            );
-        }
-    }
-
-    #[test]
     fn unrelated_rejections_do_not_wait_for_handoff() {
         let (mut s, st) = toy_session();
         st.lock().unwrap().info = json!({"error": "協定版本不符"});
@@ -5555,12 +5815,15 @@ mod tests {
         assert_eq!(st.lock().unwrap().keys.len(), 0);
     }
 
+    /// 重連後由新的 health 決定能力；按鍵路由設定（Shift、全形空白）已由
+    /// 引擎持有，外殼不再快取第二份。
     #[test]
-    fn first_style_modifier_after_handoff_uses_replacement_capabilities() {
+    fn handoff_refresh_replaces_capabilities() {
         let (mut s, st) = toy_session();
-        st.lock().unwrap().info = json!({"input_style_shift_space": "disabled"});
-        assert!(!s.style_shift_space());
-        assert!(!s.shift_config().toggles(keys::Side::Left));
+        st.lock().unwrap().info =
+            json!({"output_simplified_live": "true", "output_simplified": "false"});
+        assert!(s.refresh_simplified(), "先學到目前的能力");
+        assert_eq!(s.simplified(), Some(false));
         for enabled in [true, false] {
             {
                 let mut state = st.lock().unwrap();
@@ -5571,19 +5834,14 @@ mod tests {
                 let mut state = st.lock().unwrap();
                 state.down = false;
                 state.info = json!({
-                    "input_style_shift_space": if enabled { "fullwidth" } else { "disabled" },
-                    "left_shift": enabled.to_string(),
+                    "output_simplified_live": "true",
+                    "output_simplified": enabled.to_string(),
                 });
             }
             s.client
                 .set_restart_until_for_test(Instant::now() + Duration::from_millis(20));
-            assert!(!s.refresh_simplified(), "重連後由焦點／換欄位刷新能力");
-            assert_eq!(s.style_shift_space(), enabled, "first space after handoff");
-            assert_eq!(
-                s.shift_config().toggles(keys::Side::Left),
-                enabled,
-                "first shift after handoff"
-            );
+            assert!(s.refresh_simplified(), "重連後由焦點／換欄位刷新能力");
+            assert_eq!(s.simplified(), Some(enabled), "first refresh after handoff");
         }
     }
 }

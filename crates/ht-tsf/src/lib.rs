@@ -18,9 +18,6 @@ pub mod session;
 #[doc(hidden)]
 pub mod conn_state;
 
-/// 按鍵路由決策（Linux 也編、也測）。
-pub mod route;
-
 /// 焦點重設的清除集合（Linux 也編、也測）。
 #[cfg(any(windows, test))]
 pub(crate) mod focus_clear;
@@ -28,9 +25,6 @@ pub(crate) mod focus_clear;
 /// 讀不到 InputScope 屬性時的欄位政策（Linux 也編、也測）。
 #[cfg(any(windows, test))]
 pub(crate) mod field_policy;
-
-/// 快捷鍵 chord 的正規化（Linux 也編、也測）。
-pub mod chord;
 
 /// 熱鍵取得焦點文件的決策（Linux 也編、也測）。
 pub mod hotkey_focus;

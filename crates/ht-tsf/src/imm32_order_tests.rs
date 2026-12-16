@@ -520,8 +520,24 @@ fn open(_pipe: &str, static_flags: u32) -> Host {
     let service = ComObject::new(TextService::new());
     service.state.borrow_mut().session = super::support::session();
     let english = service.state.borrow_mut().session.toggle();
-    assert!(english.ok && english.english, "測試引擎要開著英文自動補字");
+    assert!(
+        english.available() && english.english(),
+        "測試引擎要開著英文自動補字"
+    );
     new_host(service, doc, ctx, static_flags)
+}
+
+/// 把目前的組字當成引擎剛送出的文字。
+///
+/// `complete_text_via_cuas` 不再自己送 commit：引擎的 host 事件先 commit，
+/// 呼叫端把回覆的 `committed` 帶進來。
+fn committed(doc: &support::Doc) -> Snapshot {
+    Snapshot {
+        ok: true,
+        handled: true,
+        commit: doc.composing_text(),
+        ..Default::default()
+    }
 }
 
 /// 注音模式（預設）、文件原本是「前」的宿主（#262），用一般的 HT_TEST_PIPE。
@@ -904,15 +920,15 @@ fn imm32_shortcut_commit_is_learned_and_ordered() {
     let completions = h.cuas.completions.borrow().clone();
     assert_eq!(
         completions,
-        vec![(word, Some("commit".to_string()))],
+        vec![(word, Some("key".to_string()))],
         "complete 當下引擎已收到 commit，組字區是送出文字"
     );
     let sent = h.sent();
     let after = &sent[sent_before..];
     assert_eq!(
-        after.iter().filter(|t| *t == "commit").count(),
+        after.iter().filter(|t| *t == "key").count(),
         1,
-        "引擎只收到一次 commit：{after:?}"
+        "引擎只收到一次 Key（commit）：{after:?}"
     );
     assert!(
         !after.iter().any(|t| t == "cancel"),
@@ -938,6 +954,7 @@ fn imm32_shortcut_commits_even_if_cuas_does_not() {
         h.cuas.result_on_self_end.set(true); // 真實相容層：外殼自己結束組字時結果字串仍會晚到
         h.zhuyin("ji3");
         let word = h.doc.composing_text();
+        let sent_before = h.sent().len();
         h.ctrl_down(false);
         assert!(
             !h.ctrl_key(0x41, Act::Shortcut),
@@ -961,10 +978,11 @@ fn imm32_shortcut_commits_even_if_cuas_does_not() {
             "{result:?}/{terminates}"
         );
         let sent = h.sent();
+        let after = &sent[sent_before..];
         assert_eq!(
-            sent.iter().filter(|t| *t == "commit").count(),
+            after.iter().filter(|t| *t == "key").count(),
             1,
-            "{result:?}/{terminates}：引擎只收到一次 commit：{sent:?}"
+            "{result:?}/{terminates}：引擎只收到一次 Key（commit）：{after:?}"
         );
     }
 }
@@ -983,6 +1001,7 @@ fn imm32_shortcut_with_a_dead_engine_does_not_notify_cuas() {
         .borrow_mut()
         .session
         .set_client_for_test(super::support::dead_client());
+    let sent_before = h.sent().len();
     h.ctrl_down(false);
     assert!(!h.ctrl_key(0x41, Act::Shortcut), "不吃鍵，快捷鍵交給程式");
     h.ctrl_up();
@@ -992,10 +1011,11 @@ fn imm32_shortcut_with_a_dead_engine_does_not_notify_cuas() {
     );
     assert_eq!(h.app.fired.len(), 1, "快捷鍵照常作用");
     let sent = h.sent();
+    let after = &sent[sent_before..];
     assert_eq!(
-        sent.iter().filter(|t| *t == "commit").count(),
-        1,
-        "只請引擎 commit 一次，不因為沒有東西可送而重送：{sent:?}"
+        after.iter().filter(|t| *t == "key").count(),
+        0,
+        "引擎沒有回應時不送 Key；也不會為了送不出東西而重送：{after:?}"
     );
 }
 
@@ -1013,6 +1033,7 @@ fn imm32_focus_move_during_completion_keeps_the_text() {
         .set(Some(HWND(0x2000 as *mut std::ffi::c_void)));
     h.zhuyin("ji3");
     let word = h.doc.composing_text();
+    let sent_before = h.sent().len();
     h.ctrl_down(false);
     assert!(!h.ctrl_key(0x41, Act::Shortcut));
     h.ctrl_up();
@@ -1021,10 +1042,11 @@ fn imm32_focus_move_during_completion_keeps_the_text() {
     assert_eq!(h.app.text(), format!("前{word}"), "字只出現一次、沒被蓋掉");
     assert_eq!(h.doc.committed(), format!("前{word}"));
     let sent = h.sent();
+    let after = &sent[sent_before..];
     assert_eq!(
-        sent.iter().filter(|t| *t == "commit").count(),
+        after.iter().filter(|t| *t == "key").count(),
         1,
-        "引擎只收到一次 commit：{sent:?}"
+        "引擎只收到一次 Key（commit）：{after:?}"
     );
 }
 
@@ -1342,6 +1364,7 @@ fn imm32_any_doubt_falls_back_to_not_eating() {
             _ => h.cuas.silent_end.set(true),
         }
         h.app = App::new();
+        let sent_before = h.sent().len();
         set_mods(true, false, false, false);
         let eaten = h.press(0x53, scan_of(0x53), Act::Shortcut);
         set_mods(false, false, false, false);
@@ -1365,10 +1388,11 @@ fn imm32_any_doubt_falls_back_to_not_eating() {
         assert_eq!(h.app.fired.len(), 1, "{name}：快捷鍵作用一次");
         assert!(keys_in(&h).is_empty(), "{name}：沒有重排的鍵留下");
         let sent = h.sent();
+        let after = &sent[sent_before..];
         assert_eq!(
-            sent.iter().filter(|t| *t == "commit").count(),
+            after.iter().filter(|t| *t == "key").count(),
             1,
-            "{name}：引擎只收到一次 commit"
+            "{name}：引擎只收到一次 Key（commit）：{after:?}"
         );
     }
 }
@@ -1383,7 +1407,8 @@ fn imm32_complete_reports_by_cuas_only_when_cuas_ended_it() {
     h.view_is_app();
     h.zhuyin("ji3");
     assert_eq!(
-        h.service.complete_via_cuas(Some(&h.ctx), app_hwnd()),
+        h.service
+            .complete_text_via_cuas(Some(&h.ctx), app_hwnd(), &committed(&h.doc)),
         Completed::ByCuas,
         "相容層終止了組字"
     );
@@ -1396,7 +1421,8 @@ fn imm32_complete_reports_by_cuas_only_when_cuas_ended_it() {
     h.cuas.silent_end.set(true);
     h.zhuyin("ji3");
     assert_eq!(
-        h.service.complete_via_cuas(Some(&h.ctx), app_hwnd()),
+        h.service
+            .complete_text_via_cuas(Some(&h.ctx), app_hwnd(), &committed(&h.doc)),
         Completed::BySelf,
         "組字狀態是別的路徑清掉的，不是相容層終止的"
     );

@@ -685,6 +685,8 @@ pub(crate) struct Scripted {
     pub(crate) simplified: bool,
     /// literal 是否回 handled=true；false 模擬引擎拒收字面。
     literal_handled: bool,
+    /// host 畫面版本：每個 host 事件推進一次（Probe 除外）。
+    revision: u32,
 }
 
 impl Scripted {
@@ -701,6 +703,7 @@ impl Scripted {
             english: false,
             simplified: false,
             literal_handled,
+            revision: 0,
         }
     }
 
@@ -753,6 +756,258 @@ impl Scripted {
 }
 
 impl Scripted {
+    /// 目前有組字（注音或英文字面）。
+    fn composing(&self) -> bool {
+        !self.preedit().is_empty()
+    }
+
+    /// 組字中的完整畫面（`Response::State`）。
+    fn state(&self, committed: String) -> ht_proto::Response {
+        let preedit = if committed.is_empty() {
+            self.preedit()
+        } else {
+            String::new()
+        };
+        serde_json::from_value(json!({
+            "op": "state",
+            "committed": committed,
+            "preedit": preedit,
+            "cursor": preedit.chars().count(),
+            "candidates": Vec::<String>::new(),
+            "cursor_rune": preedit.chars().count(),
+            "handled": true,
+            "output_simplified": self.simplified,
+        }))
+        .expect("假引擎的 State 形狀")
+    }
+
+    /// 包一個 host 回覆；`committed` 有值時畫面是送出後的樣子。
+    fn host_frame(
+        &mut self,
+        action: ht_proto::host::HostAction,
+        committed: Option<String>,
+        commit_first: bool,
+    ) -> ht_proto::Response {
+        let state = match &committed {
+            Some(text) => ht_proto::Response::Committed {
+                text: text.clone(),
+                post_state: Some(Box::new(self.state(String::new()))),
+            },
+            None => self.state(String::new()),
+        };
+        ht_proto::Response::Host {
+            frame: Box::new(ht_proto::HostFrame {
+                route: "none".into(),
+                action,
+                committed: committed.unwrap_or_default(),
+                state,
+                revision: self.revision,
+                english: self.english,
+                commit_first,
+            }),
+        }
+    }
+
+    /// 送一顆協定鍵名進假引擎；回傳（送出文字、是否吃掉）。
+    ///
+    /// 與真正引擎一樣：Backspace 刪一個字元，字詞邊界鍵送出整段組字，
+    /// 其他鍵接進注音緩衝。
+    fn press_name(&mut self, key: &str) -> (String, bool) {
+        if key == "Backspace" {
+            if self.literal.pop().is_none() {
+                self.keys.pop();
+            }
+            return (String::new(), true);
+        }
+        let boundary = matches!(key, " " | "Left" | "Enter" | "Delete" | "Tab" | ".");
+        if boundary {
+            let commit = self.preedit();
+            self.keys.clear();
+            self.literal.clear();
+            (commit, true)
+        } else {
+            self.keys.push(key.to_string());
+            (String::new(), true)
+        }
+    }
+
+    /// Ctrl＋標點（引擎設定認得的那些字元）。
+    fn ctrl_punct(&self, key: &HostKey) -> Option<String> {
+        if !key.modifiers.ctrl || key.modifiers.alt || key.modifiers.win {
+            return None;
+        }
+        let text = key.literal()?;
+        ",.';?!/"
+            .chars()
+            .any(|c| text.starts_with(c))
+            .then_some(text)
+    }
+
+    /// 這一鍵會不會被吃掉（`Probe`）。
+    ///
+    /// 決策本身在引擎（`ht-engine::host::route`）；這裡只做 adapter 測試需要
+    /// 的那幾條：英文沒組字純 raw、修飾鍵與換頁鍵交還宿主、沒組字只有字元鍵
+    /// 先送引擎。
+    fn wants(&self, key: &HostKey) -> bool {
+        let composing = self.composing();
+        if key.is_modifier() || key.is_page_key() {
+            return false;
+        }
+        // 已綁定的快捷鍵（測試用 Ctrl＋Alt 組合）不是文字輸入。
+        if key.modifiers.ctrl && key.modifiers.alt {
+            return true;
+        }
+        if composing && self.ctrl_punct(key).is_some() {
+            return true;
+        }
+        if self.english && !composing {
+            return false;
+        }
+        if composing {
+            return !key.modifiers.command();
+        }
+        key.literal().is_some() || key.styled_protocol(false, false).is_some()
+    }
+
+    /// 送一個 host 事件並依同一套規則回覆。
+    fn host(&mut self, event: HostEvent) -> ht_proto::Response {
+        use ht_proto::host::HostAction;
+        if !matches!(event, HostEvent::Probe(_)) {
+            self.revision += 1;
+        }
+        match event {
+            HostEvent::Probe(key) => {
+                let composing = self.composing();
+                let consumed = self.wants(&key);
+                let commit_first = !consumed
+                    && composing
+                    && (key.is_page_key()
+                        || (key.modifiers.command() && self.ctrl_punct(&key).is_none()));
+                self.host_frame(
+                    if consumed {
+                        HostAction::Consume
+                    } else {
+                        HostAction::Pass
+                    },
+                    None,
+                    commit_first,
+                )
+            }
+            HostEvent::Key(key) => {
+                let composing = self.composing();
+                // 綁定的快捷鍵由引擎執行 command，不外送。
+                if key.modifiers.ctrl && key.modifiers.alt && !key.is_modifier() {
+                    return self.host_frame(HostAction::Consume, None, false);
+                }
+                // Ctrl＋標點：插進同一段組字（引擎的 CtrlPunct 路由）。
+                if composing {
+                    if let Some(text) = self.ctrl_punct(&key) {
+                        self.literal.push_str(&text);
+                        return self.host_frame(HostAction::Consume, None, false);
+                    }
+                }
+                // 英文模式組字中：可列印字元接在組字後面（引擎的 Literal 路由）。
+                if self.english && composing && !key.modifiers.command() && key.literal().is_some()
+                {
+                    if self.literal_handled {
+                        if let Some(text) = key.literal() {
+                            self.literal.push_str(&text);
+                        }
+                    }
+                    return self.host_frame(HostAction::Consume, None, false);
+                }
+                // 組字中的命令組合鍵：先送出組字，按鍵交還宿主。
+                if composing && key.modifiers.command() {
+                    let text = self.preedit();
+                    self.keys.clear();
+                    self.literal.clear();
+                    return self.host_frame(
+                        HostAction::Pass,
+                        (!text.is_empty()).then_some(text),
+                        false,
+                    );
+                }
+                if self.english && !composing {
+                    return self.host_frame(HostAction::Pass, None, false);
+                }
+                if key.is_page_key() {
+                    let text = if composing {
+                        self.preedit()
+                    } else {
+                        String::new()
+                    };
+                    self.keys.clear();
+                    self.literal.clear();
+                    return self.host_frame(
+                        HostAction::Pass,
+                        (!text.is_empty()).then_some(text),
+                        false,
+                    );
+                }
+                let name = key
+                    .styled_protocol(false, false)
+                    .or_else(|| key.literal())
+                    .unwrap_or_default();
+                let (commit, handled) = self.press_name(&name);
+                self.host_frame(
+                    if handled {
+                        HostAction::Consume
+                    } else {
+                        HostAction::Pass
+                    },
+                    (!commit.is_empty()).then_some(commit),
+                    false,
+                )
+            }
+            HostEvent::KeyUp(key) => {
+                if matches!(
+                    key.named,
+                    Some(ht_proto::host::NamedKey::Shift(
+                        ht_proto::host::ShiftSide::Right
+                    ))
+                ) && !key.modifiers.command()
+                {
+                    self.english = !self.english;
+                }
+                self.host_frame(HostAction::Pass, None, false)
+            }
+            HostEvent::Focus(obs) => {
+                if obs.field == ht_proto::host::FieldClass::Blocked {
+                    self.keys.clear();
+                    self.literal.clear();
+                    return self.host_frame(HostAction::Pass, None, false);
+                }
+                if !obs.focused {
+                    let text = self.preedit();
+                    self.keys.clear();
+                    self.literal.clear();
+                    return self.host_frame(
+                        HostAction::Pass,
+                        (!text.is_empty()).then_some(text),
+                        false,
+                    );
+                }
+                self.host_frame(HostAction::Pass, None, false)
+            }
+            HostEvent::Select { .. } => {
+                self.keys.clear();
+                self.literal.clear();
+                self.host_frame(HostAction::Consume, None, false)
+            }
+            HostEvent::Idle => self.host_frame(HostAction::Consume, None, false),
+            HostEvent::Toggle => {
+                self.english = !self.english;
+                self.host_frame(HostAction::Consume, None, false)
+            }
+            HostEvent::CompositionTerminated => {
+                self.keys.clear();
+                self.literal.clear();
+                self.host_frame(HostAction::Pass, None, false)
+            }
+            HostEvent::CompositionChanged => self.host_frame(HostAction::Pass, None, false),
+        }
+    }
+
     fn respond(&mut self, request: &Value) -> Option<Value> {
         match request["op"].as_str().unwrap_or("") {
             "hello" => Some(json!({"ok": true, "session": 1, "info": {}})),
@@ -791,30 +1046,8 @@ impl Scripted {
                         }
                     }
                 };
-                if key == "Backspace" {
-                    // 字面尾巴只刪一個字元；沒有尾巴時刪最後一個按鍵。
-                    if self.literal.pop().is_none() {
-                        self.keys.pop();
-                    }
-                    return Some(self.snapshot(String::new()));
-                }
-                let boundary = matches!(
-                    key.as_str(),
-                    " " | "Left" | "Enter" | "Delete" | "Tab" | "."
-                );
-                let commit = if boundary {
-                    self.preedit()
-                } else {
-                    String::new()
-                };
-                if boundary {
-                    self.keys.clear();
-                    self.literal.clear();
-                    Some(self.snapshot(commit))
-                } else {
-                    self.keys.push(key);
-                    Some(self.snapshot(String::new()))
-                }
+                let (commit, _) = self.press_name(&key);
+                Some(self.snapshot(commit))
             }
             "literal" => {
                 self.literal
@@ -835,6 +1068,10 @@ impl Scripted {
                 self.keys.clear();
                 self.literal.clear();
                 Some(self.snapshot(String::new()))
+            }
+            "host" => {
+                let event: HostEvent = serde_json::from_value(request["event"].clone()).ok()?;
+                Some(json!(self.host(event)))
             }
             "snapshot" => Some(self.snapshot(String::new())),
             _ => Some(json!({"ok": true})),

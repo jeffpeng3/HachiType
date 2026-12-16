@@ -35,11 +35,13 @@
 //!
 //! TSF COM 生命週期、`ITfComposition`／caret／edit session、CUAS／IMM32、
 //! 候選窗繪製、InputScope 探測本身、隱私判定的探測（只留結果型別
-//! [`event::FieldClass`]）、「keydown 吃掉、keyup 也吃掉」的 vk 配對記錄。
-//! `ht-tsf` 這一版仍是原本的決策；cutover 之後它改成呼叫這裡並刪掉自己
-//! 那一份（`service.rs` 的 `wants_key`／`handle_key`／`english_key_policy`／
-//! `commit_before_host_key`、`keys.rs` 的 `ShiftTap`／`named`／`to_key`、
-//! `route.rs`、`chord.rs`）。
+//! [`event::FieldClass`]）、「keydown 吃掉、keyup 也吃掉」的 vk 配對記錄、
+//! Windows 的 vk／lParam → [`HostKey`] 轉換（含 Caps、自動重複與時間）。
+//!
+//! `ht-tsf` 已完成 cutover：它只送 [`HostEvent`] 並照 [`Frame`] 執行，原本
+//! 自己那一份決策已刪（`service.rs` 的 `wants_key`／`handle_key`／
+//! `english_key_policy`／`commit_before_host_key`、`keys.rs` 的 `ShiftTap`／
+//! `named`／`to_key`、`route.rs`、`chord.rs`）。
 
 pub mod decide;
 pub mod event;

@@ -16,7 +16,7 @@
 | AF_UNIX socket | 已實作，限 unix；Linux 是 abstract socket（無檔案節點），macOS／其他 unix 是 `/tmp/` 檔案路徑 | 同上 |
 | Windows named pipe | 已實作，`--socket` 或 `--supervise` 走 pipe | `crates/ht-engine/src/pipe_listener.rs` |
 | 長度前綴＋JSON 訊框 | 已實作，上限 1 MiB | `crates/ht-proto/src/frame.rs` |
-| 版本握手 | 已實作，精確比對 `7` | `crates/ht-engine/src/lib.rs` |
+| 版本握手 | 已實作，精確比對 `8` | `crates/ht-engine/src/lib.rs` |
 | 按鍵／快照／提交／關機 | 已實作 | `ht-proto` 的 `Request`／`Response` |
 | 候選明細與分段 | 已實作，v3 新增；日文候選帶 `pos` | `State.details`、`State.segments` |
 | IME 開關 | 引擎沒有這個概念，由 wrapper 自己管 | 無 |
@@ -30,7 +30,7 @@
 | 神經模型（注音選字） | 已接線，資料與模型存在時啟動即安裝 | `crates/ht-core/src/zh/select.rs` |
 | 神經模型（日文轉換） | 已接線，Jinen small 預設開啟，逾時回退統計 | `crates/ht-core/src/session/neural.rs` |
 | 學習資料持久化 | 已實作，啟動載入 `personal.json`，定期與關線時寫回 | `crates/ht-engine/src/main.rs`、`lib.rs` |
-| Windows TSF wrapper | 已實作（x64／x86 DLL），可安裝並用 `Win+Space` 選取 | `crates/ht-tsf` |
+| Windows TSF wrapper | 已實作（x64／x86 DLL），可安裝並用 `Win+Space` 選取；v8 起只送 `host` 事件、照 `HostFrame` 執行 | `crates/ht-tsf` |
 
 ## 1. 生命週期
 
@@ -443,40 +443,46 @@ Shift+Tab 有兩種表示：`{"kind":"shift_tab"}` 配 `shift:true`，或
 - 關閉時：一個按鍵都不送引擎，全部 pass-through；同時要把引擎裡殘留的
   組字收掉。
 - 開啟時：依 §4.5 的規則送。
-- 中英切換：單按左／右 Shift 由 wrapper 自己切換並保存，不送引擎、不送
-  `toggle` 請求。引擎只回快照，不會改變組字。
-  搭配其他鍵的 Shift 不算單按。
+- 中英切換：權威値在引擎。單按左／右 Shift 由引擎判斷——wrapper 把 Shift
+  的按下（`host` 的 `key`）與放開（`key_up`）照實送出，引擎在 `key_up`
+  回覆 `english`；狀態列按鈕則送 `host` 的 `toggle`。
+  wrapper 只鏡射回覆的 `english`，不再自己保存一份。重連後引擎是新的
+  host frontend、模式從中文起，wrapper 要把已知模式補送一次 `toggle`。
 - 全形／半形、標點樣式、Shift+Space：都是 wrapper 的 UI 決策。引擎沒有
   這些請求，Shift+Space 也不要送給引擎。
 
 ### 4.5 pass-through 決策
 
-引擎收到不認得的具名鍵會**默默吃掉**，回應仍是 `State`，不會告訴 wrapper
-「這個鍵我沒處理」。所以 wrapper 必須自己決定哪些鍵不要送。
+v8 起這一段不再是 wrapper 的規則，而是引擎的 `host` 路由（`ht-engine` 的
+`host::route`，Linux 有測試）。wrapper 只要照下面送，不要自己判斷：
 
-以最近一次 `State` 判斷：
+1. `OnTestKeyDown`：送 `{"kind":"probe","text":...}`（`HostEvent::Probe`）。
+   - `action = "consume"`：吃掉這一鍵，接著送 `key`。
+   - `action = "pass"`：交還宿主；若同時 `commit_first = true`（組字中的
+     PageUp／PageDown、修飾鍵組合），先送一次同一個 `key` 讓引擎送出組字，
+     再把原按鍵交還宿主。`commit_first` 只出現在 probe 的回覆。
+2. `OnKeyDown`：送 `key`，照回覆的 `action`（`consume`＝吃掉、`pass`＝交還
+   宿主）與 `committed`（要寫進文件的文字）執行。
+3. `OnKeyUp`：Shift 的放開送 `key_up`（引擎用它判斷單按切換中英）；其他鍵
+   沿用自己「keydown 吃掉、keyup 也吃掉」的 vk 配對，不必送 IPC。
 
-| 狀態 | 送引擎 | 傳給應用程式 |
-|---|---|---|
-| `preedit` 空、`candidates` 空 | 可列印字元，含 `` ` `` 與 `=` | Enter、Tab、Esc、Backspace、Delete、Space、方向鍵、Page、Home、End、F1–F24 |
-| `preedit` 非空 | 可列印字元、Enter、Esc、Backspace、Delete、Space、Tab、Shift+Tab、方向鍵、Page、Home、End | F1–F24、Ctrl／Alt／Win 組合 |
-| `candidates` 非空 | 同 `preedit` 非空 | 同上 |
+舊 `key` op 的路由表（preedit 空送什麼、候選窗開著送什麼）已經搬進引擎的
+`host::route`，wrapper 不要再抄一份：抄一份就會和引擎的設定（`idle_keys`、
+`ctrl-punctuation`、`vocab`、綁定的快捷鍵）不同步。
 
-規則的理由：
-
-- `preedit` 空時送 Enter，引擎會回一個空 `State`，應用程式收不到換行。
-- `preedit` 空時送 Space，引擎什麼都不做，應用程式收不到空白。
-- `preedit` 非空時一定要吃掉 Enter，否則提交與換行會同時發生。
-- 組字中送給應用程式的方向鍵會讓游標跑掉，與候選導航衝突。
-
-`Esc` 不保證一次清空：候選窗開著時只關窗，暫存注音還在時只清暫存。焦點
-遺失請連續送 `Esc` 直到 `preedit` 變空，最多 3 次。
+焦點與欄位：欄位類別或焦點變化時送 `{"kind":"focus","field":...}`。被擋下的
+欄位（`field = "blocked"`）只送這一個事件，不要把按鍵內容送進引擎；幽靈
+（`private`）欄位照常送，引擎不學習。
 
 ### 4.6 輸入模式
 
 引擎只有一種輸入模式：混打。注音、日文羅馬字與英數由引擎內的分段器逐段
-判斷；沒有 `--mode`，也沒有純注音、純日文或純英文的啟動模式。中英切換由
-外殼保存，引擎沒有執行期 `Toggle`。
+判斷；沒有 `--mode`，也沒有純注音、純日文或純英文的啟動模式。
+
+中英模式（english）由引擎的 host frontend 持有，回覆在 `HostFrame.english`；
+wrapper 只鏡射（狀態列圖示、下一次按鍵的前置判斷），不再自己保存另一份。
+切換來源有三個，全部走同一條路：狀態列按鈕送 `toggle`、單按 Shift 走
+`key_up`、重連後補送一次 `toggle`。
 
 舊 wrapper 若仍傳 `--mode`，新引擎會把它當成不認得的參數並以 exit 2
 結束；啟動時請移除這個參數。舊設定檔的 `mode` 欄位仍會被讀取，只用來
