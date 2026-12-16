@@ -1,0 +1,17 @@
+{
+  "op": "host",
+  "frame": {
+    "route": "none",
+    "action": "pass",
+    "state": {
+      "op": "state",
+      "preedit": "ㄨㄛ",
+      "cursor": 2,
+      "candidates": [],
+      "cursor_rune": 2,
+      "handled": false
+    },
+    "revision": 3,
+    "commit_first": true
+  }
+}

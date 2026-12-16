@@ -132,6 +132,7 @@ fn response_host_round_trips_and_validates() {
         state: Response::state(ht_core::Snapshot::from_preedit("")),
         revision: 1,
         english: false,
+        commit_first: false,
     };
     assert!(bad.validate().is_err(), "committed 不一致要拒絕");
     let wrong_state = HostFrame {
@@ -141,11 +142,34 @@ fn response_host_round_trips_and_validates() {
         state: Response::Acknowledged { session: 0 },
         revision: 0,
         english: false,
+        commit_first: false,
     };
     assert!(
         wrong_state.validate().is_err(),
         "state 只能是 state／committed"
     );
+}
+
+#[test]
+fn response_host_probe_commit_first_round_trips_and_validates() {
+    let response: Response = round_trip("response_host_probe.json");
+    assert!(response.validate().is_ok());
+    let Response::Host { frame } = response else {
+        panic!("應是 Host");
+    };
+    assert_eq!(frame.action, HostAction::Pass);
+    assert!(
+        frame.commit_first,
+        "PageDown probe 要要求 adapter 先 commit"
+    );
+    assert_eq!(frame.preedit(), "ㄨㄛ");
+    assert_eq!(frame.handled(), Some(false));
+
+    let bad = HostFrame {
+        action: HostAction::Consume,
+        ..*frame
+    };
+    assert!(bad.validate().is_err(), "commit_first 只能搭配 action=pass");
 }
 
 #[test]

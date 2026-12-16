@@ -698,7 +698,12 @@ impl Engine {
                         .and_then(|chord| keymap.get(&chord).copied()),
                     _ => None,
                 };
-                self.apply_to_session(to, Some(request), true, |session| match action {
+                // Host／Toggle 由 HostSession 自己維護 presented（blocked 欄位
+                // 是空畫面）；重播後不得用核心快照回寫，否則 Probe／Select 會
+                // 在密碼欄位露出引擎端保留的組字。舊 Request op 仍要同步，
+                // 讓後續 Host 事件看到正確畫面。
+                let sync_presented = !matches!(&request, Request::Host { .. } | Request::Toggle);
+                self.apply_to_session(to, Some(request), sync_presented, |session| match action {
                     Some(action) => apply_keymap(session.core_mut(), action, Apply::replay()),
                     None => match logged {
                         Request::Host { event } => replay_host(session, event),
@@ -3404,6 +3409,61 @@ mod tests {
             Some(&committed("我")),
             "Host Enter 的 replay 要保留送出的文字"
         );
+    }
+
+    /// 重播 host 的 blocked focus 後，Probe／Select 仍必須 fail-closed。
+    #[test]
+    fn replay_into_host_blocked_focus_stays_fail_closed() {
+        let engine = engine_for_replay();
+        let mut source = engine.accept().into_engine();
+        hello(&mut source);
+        source.handle(Request::Host {
+            event: HostEvent::Key(host::HostKey::char('j')),
+        });
+        let blocked = source.handle(Request::Host {
+            event: HostEvent::Focus(host::FocusObs {
+                field: host::FieldClass::Blocked,
+                secure: false,
+                focused: true,
+            }),
+        });
+        let Response::Host { frame } = &blocked else {
+            panic!("Focus 應回 Host，得到 {blocked:?}");
+        };
+        assert_eq!(frame.preedit(), "", "live blocked 畫面必須是空的");
+        let revision = frame.revision;
+        let from = source.session_ids()[0];
+
+        let mut target = engine.accept().into_engine();
+        hello(&mut target);
+        let to = target.session_ids()[0];
+        target.replay_into(from, to);
+        let replayed = &target.local.sessions[&to];
+        assert_eq!(
+            replayed.presented().preedit,
+            "",
+            "replay 不得把核心組字放回 blocked 的 presented"
+        );
+
+        let probe = target.handle(Request::Host {
+            event: HostEvent::Probe(host::HostKey::char('j')),
+        });
+        let Response::Host { frame } = &probe else {
+            panic!("Probe 應回 Host，得到 {probe:?}");
+        };
+        assert_eq!(frame.action, host::HostAction::Pass);
+        assert_eq!(frame.handled(), Some(false));
+        assert_eq!(frame.preedit(), "", "blocked 欄位的 Probe 不得露出組字");
+
+        let select = target.handle(Request::Host {
+            event: HostEvent::Select { revision, id: 0 },
+        });
+        let Response::Host { frame } = &select else {
+            panic!("Select 應回 Host，得到 {select:?}");
+        };
+        assert_eq!(frame.action, host::HostAction::Pass);
+        assert_eq!(frame.handled(), Some(false));
+        assert_eq!(frame.preedit(), "", "blocked 欄位的 Select 不得露出組字");
     }
 
     /// `with_learning` 本身要開啟抑制，並在離開時還原。

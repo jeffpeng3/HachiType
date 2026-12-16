@@ -135,7 +135,10 @@ session 的 HostSession 切換中英並回 `State`。未定義的 `op` 由 `unkn
 ```
 
 `HostFrame.state` 是既有的 `State` 或 `Committed`；`revision` 是畫面版本，
-候選點選要帶回同一個值；`probe` 不改狀態也不推進 revision。
+候選點選要帶回同一個值；`probe` 不改狀態也不推進 revision。`probe` 的回應可能
+帶 `"commit_first": true`（省略時為 `false`）：這表示 `action` 是 `pass`，但
+adapter 必須先送一次同一個 `Key`（例如組字中的 `PageDown`）讓引擎 commit 目前
+組字，再把原按鍵交還宿主；真正的 `Key` 事件本身已 commit 完，不會再帶這個欄位。
 
 以下是 0c adapter 的擴充 op，自協定版本 3 起提供，沿用至今；每個都是獨立
 variant，不改變既有請求的 JSON 形狀。版本 7 刪除 `restore`：重連時外殼把組字

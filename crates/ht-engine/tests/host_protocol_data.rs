@@ -103,6 +103,41 @@ fn raw_key_frame_and_probe_keep_state_and_revision() {
 }
 
 #[test]
+fn probe_exposes_commit_first_for_page_down_while_composing() {
+    if !require_data() {
+        return;
+    }
+    let mut engine = engine();
+    for ch in "ji".chars() {
+        key(&mut engine, ch);
+    }
+    let before = host(&mut engine, HostEvent::Probe(HostKey::char('a')));
+    assert_eq!(before.preedit(), "ㄨㄛ");
+    let revision = before.revision;
+
+    let probe = host(
+        &mut engine,
+        HostEvent::Probe(HostKey::named(NamedKey::PageDown)),
+    );
+    assert_eq!(probe.action, HostAction::Pass);
+    assert!(
+        probe.commit_first,
+        "PageDown probe 要告訴 adapter 先 commit"
+    );
+    assert_eq!(probe.revision, revision, "Probe 不推進 revision");
+    assert_eq!(probe.preedit(), "ㄨㄛ", "Probe 本身不改狀態");
+
+    let page = host(
+        &mut engine,
+        HostEvent::Key(HostKey::named(NamedKey::PageDown)),
+    );
+    assert_eq!(page.action, HostAction::Pass);
+    assert_eq!(page.committed(), Some("ㄨㄛ"));
+    assert!(!page.commit_first, "Key 事件已 commit 完，不要重複要求");
+    assert_eq!(page.preedit(), "");
+}
+
+#[test]
 fn select_idle_and_toggle_through_the_host_op() {
     if !require_data() {
         return;

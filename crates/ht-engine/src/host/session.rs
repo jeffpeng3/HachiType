@@ -169,6 +169,7 @@ impl HostSession {
                     state: self.state_response(Some(probe.consumed)),
                     revision: self.revision,
                     english: self.english,
+                    commit_first: probe.commit_first,
                 }
             }
             HostEvent::Focus(obs) => self.focus(obs),
@@ -417,7 +418,13 @@ impl HostSession {
     }
 
     /// 宿主改寫了組字：重新呈現目前狀態。
+    ///
+    /// 被擋下的欄位／安全模式一律 fail-closed：不得把核心保留的組字放回
+    /// `presented`，與 [`Self::blocked_frame`] 相同。
     pub fn composition_changed(&mut self) -> Frame {
+        if self.blocked() {
+            return self.blocked_frame(Route::None);
+        }
         self.presented = self.core.snapshot();
         self.event_frame(
             Route::None,
@@ -499,6 +506,7 @@ impl HostSession {
             state,
             revision: self.revision,
             english: self.english,
+            commit_first: false,
         }
     }
 
@@ -653,6 +661,47 @@ mod tests {
         assert!(!probe.consumed, "PageDown 交還宿主");
         assert!(probe.commit_first, "但組字要先送出");
         assert_eq!(host.presented().preedit, "ㄨㄛ", "probe 不改狀態");
+        let revision = host.revision();
+        let frame = host.handle(HostEvent::Probe(HostKey::named(NamedKey::PageDown)));
+        assert_eq!(frame.action, HostAction::Pass);
+        assert!(
+            frame.commit_first,
+            "Frame 要帶 adapter 可執行的 commit_first"
+        );
+        assert_eq!(frame.revision, revision, "Probe 不推進 revision");
+        assert_eq!(host.presented().preedit, "ㄨㄛ", "Probe 不改呈現");
+        let wire = frame.into_host_frame();
+        assert!(wire.commit_first, "HostFrame 要保留 commit_first");
+        wire.validate()
+            .expect("commit_first probe frame 要能 validate");
+
+        // 真正的 Key 事件本身已經 commit 再 pass，不需第二次 commit_first。
+        let frame = press(&mut host, HostKey::named(NamedKey::PageDown));
+        assert_eq!(frame.action, HostAction::Pass);
+        assert_eq!(frame.committed(), Some("ㄨㄛ"));
+        assert!(!frame.commit_first, "Key 事件不重複要求 commit_first");
+        assert!(host.presented().preedit.is_empty());
+    }
+
+    #[test]
+    fn composition_changed_is_fail_closed_in_a_blocked_field() {
+        let mut host = session();
+        press(&mut host, HostKey::char('j'));
+        assert_eq!(host.presented().preedit, "ㄨ");
+        host.handle(HostEvent::Focus(FocusObs {
+            field: FieldClass::Blocked,
+            secure: false,
+            focused: true,
+        }));
+        let frame = host.handle(HostEvent::CompositionChanged);
+        assert_eq!(frame.action, HostAction::Pass);
+        assert_eq!(frame.handled(), Some(false));
+        assert_eq!(
+            frame.preedit(),
+            "",
+            "blocked 時 composition_changed 不得露出組字"
+        );
+        assert_eq!(host.presented().preedit, "");
     }
 
     #[test]

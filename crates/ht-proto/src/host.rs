@@ -663,6 +663,14 @@ pub struct HostFrame {
     /// 這一刻的中英模式。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub english: bool,
+    /// Probe 專用：`action = pass` 且 adapter 必須先送一次同一個 `Key`
+    /// （例如組字中的 PageDown）把目前組字 commit 掉，再交還宿主。
+    ///
+    /// 只有 [`HostEvent::Probe`] 的回應可能為 `true`；真正的 Key 事件本身
+    /// 已經完成「先 commit 再 pass」，這個欄位維持 `false`，避免 adapter
+    /// 重複送出。舊 host frame 沒有這個欄位時預設 `false`。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commit_first: bool,
 }
 
 impl HostFrame {
@@ -764,6 +772,9 @@ impl HostFrame {
     /// [`crate::Response::validate`]。`committed` 與 `state` 的送出文字必須
     /// 一致（`committed` 為空時不檢查）。
     pub fn validate(&self) -> Result<(), String> {
+        if self.commit_first && self.action != HostAction::Pass {
+            return Err("commit_first 只適用於 action=pass 的 probe 回應".into());
+        }
         match &self.state {
             crate::Response::State { committed, .. } => {
                 if !self.committed.is_empty() && committed != &self.committed {

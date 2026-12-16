@@ -27,6 +27,8 @@ pub struct Frame {
     pub revision: u32,
     /// 這一刻的中英模式（由 host 持有）。
     pub english: bool,
+    /// Probe 交還宿主前是否要再送一次同一個 Key 以 commit 組字。
+    pub commit_first: bool,
 }
 
 impl Frame {
@@ -124,6 +126,7 @@ impl Frame {
             state: self.state.clone(),
             revision: self.revision,
             english: self.english,
+            commit_first: self.commit_first,
         }
     }
 
