@@ -23,8 +23,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use ht_proto::host::{FieldClass, FocusObs, HostEvent, HostKey};
 use ht_settings::keybinds::Keybinds;
-use serde_json::json;
 use windows::Win32::Foundation::{CloseHandle, E_INVALIDARG, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Ole::CONNECT_E_ADVISELIMIT;
 use windows::Win32::System::Threading::{
@@ -61,8 +61,7 @@ use crate::keys;
 use crate::langbar;
 use crate::log::{self, zdebug, zlog, zlog_always};
 use crate::privacy;
-use crate::route::{english_route, EnglishRoute};
-use crate::session::{IdleOutcome, IdleTicket, Session, Snapshot};
+use crate::session::{HostOutcome, IdleOutcome, IdleTicket, Session, Snapshot};
 use crate::ui::{self, UiCandidate, UiMessage};
 
 /// 按鍵路徑 debug log 用：vk 轉可讀字元（可列印 ASCII 才轉，其餘顯示 `-`）。
@@ -257,21 +256,6 @@ fn settle_step<T: PartialEq, C>(current: Option<&T>, owner: Option<&T>) -> Focus
     }
 }
 
-/// 英文模式這一鍵怎麼處理（`english_key_policy`）。
-#[derive(Debug, PartialEq)]
-enum EnglishKey {
-    /// 不介入，交還宿主。
-    Pass,
-    /// 直接交給應用程式的字面文字（IMM32 相容層用）。
-    Literal(String),
-}
-
-impl EnglishKey {
-    fn eats(&self) -> bool {
-        matches!(self, EnglishKey::Literal(_))
-    }
-}
-
 /// `callback` 是候選窗的訊息視窗（Activate 建立、Deactivate 拆除）；它決定焦點 `Undecided`
 /// 能不能等非同步確認，也接收 `WM_SELECT_CANDIDATE`。建立失敗時照 0c 立即送出。
 #[implement(
@@ -322,8 +306,17 @@ struct State {
     presented: Snapshot,
     attr_atoms: [u32; KINDS.len()],
     eaten: HashSet<u32>,
-    right_shift: keys::ShiftTap,
-    left_shift: keys::ShiftTap,
+    /// `OnTestKeyDown` 已經為了 commit_first 送出過 Key 的鍵：`OnKeyDown`
+    /// 不能再送一次，否則引擎會收到兩個同鍵事件。
+    pre_sent: HashSet<u32>,
+    /// 最近一次送給引擎的焦點／欄位觀察，與當時的連線世代。
+    ///
+    /// 只在欄位類別變了（或被擋下）時送 `HostEvent::Focus`；重連後引擎是新的
+    /// host frontend，世代一變就要重送一次。
+    focus_obs: Option<FocusObs>,
+    focus_generation: u32,
+    /// 引擎最近一次回覆的畫面版本；候選點選要帶回同一個値。
+    engine_revision: u32,
     secure: bool,
     ui_less: bool,
     activate_flags: u32,
@@ -336,7 +329,8 @@ struct State {
     /// 候選窗訊息用戶端，持有 UI-less 宿主的候選清單元件。
     ui: ui::UiClient,
     revision: u32,
-    selection: Option<(ITfContext, Vec<i64>)>,
+    /// 候選窗目前的 context、可點選的候選 id，以及引擎的畫面版本。
+    selection: Option<(ITfContext, Vec<i64>, u32)>,
     langbar: Option<(ITfLangBarItemMgr, ITfLangBarItemButton)>,
     shown: Option<Shown>,
     anchor: Option<RECT>,
@@ -407,11 +401,9 @@ impl State {
         if cleared.left_from {
             self.left_from = None;
         }
-        if cleared.right_shift {
-            self.right_shift = keys::ShiftTap::default();
-        }
-        if cleared.left_shift {
-            self.left_shift = keys::ShiftTap::default();
+        if cleared.right_shift || cleared.left_shift {
+            // Shift 單按狀態已由引擎持有；下一次焦點觀察會把欄位重送。
+            self.focus_obs = None;
         }
         if cleared.focused_doc {
             self.focused_doc = None;
@@ -461,80 +453,20 @@ impl State {
         }
     }
 
-    /// 保留風格需要的 Shift＋Space 語意；預判和送鍵共用。
-    fn styled_key(&mut self, vk: u32, lparam: isize, vocab: bool, english: bool) -> Option<String> {
-        let key = keys::to_key(vk, lparam, vocab, english)?;
-        let shift = keys::shift_down();
-        let shift_space = key == " " && shift && self.session.style_shift_space();
-        let styled = keys::style_key(key, shift, shift_space);
-        // Caps Lock 只改最後字面的大小寫，不改變路由：送給引擎的字母一律用
-        // 基礎小寫，caps 由 Key 旗標帶過去。數字、標點與具名鍵不受影響。
-        if keys::caps_lock_on() && styled.len() == 1 && styled.as_bytes()[0].is_ascii_alphabetic() {
-            Some(styled.to_ascii_lowercase())
-        } else {
-            Some(styled)
-        }
-    }
-
-    fn vocab_keys(&self) -> bool {
-        self.session.vocab_keys()
-    }
-
-    /// 組字中的 Shift＋可列印鍵：走字面，不讓前面的注音被重新規劃。
+    /// 切換「輸出簡體字」的快捷鍵是否可用。
     ///
-    /// 空白不在此列；中文的 Shift+Space 仍保留原本的全形切換語意。
-    fn shift_literal_key(&self, vk: u32, lparam: isize) -> Option<String> {
-        if !self.composing()
-            || self.session.english()
-            || !keys::shift_down()
-            || keys::modifier_down()
-            || keys::is_space_key(vk)
-        {
-            return None;
-        }
-        // 標點與符號交回引擎：反引號前導要看到這一鍵（`` ` `` + `Shift+[` → `｛`）。
-        keys::shift_literal(&keys::literal(vk, lparam, false)?)
-    }
-
-    /// 日文變換鍵（轉換／無轉換、F6–F10）；只有引擎回報能力才送。
-    ///
-    /// 不再看外殼的日文輸入模式：日文片段由 core 依混打推斷，外殼只問
-    /// capability。
-    fn convert_key(&mut self, vk: u32) -> Option<&'static str> {
-        let key = keys::japanese_named(vk)?;
-        (self.session.available() && self.session.convert_keys()).then_some(key)
-    }
-
-    fn ctrl_punct_key(&mut self, vk: u32, lparam: isize) -> Option<&'static str> {
-        if self.session.english() {
-            return None;
-        }
-        let key = keys::ctrl_punct(vk, lparam)?;
-        (self.session.available() && self.session.ctrl_punctuation(key)).then_some(key)
-    }
-
+    /// 這個鍵要 zhconv 能力，引擎沒有對應的 host 事件，留在 adapter。
     fn simplified_hotkey(&mut self, vk: u32) -> bool {
         keys::simplified_hotkey(vk) && self.session.available() && self.session.simplified_hotkey()
     }
+}
 
-    fn tap(&mut self, side: keys::Side) -> &mut keys::ShiftTap {
-        match side {
-            keys::Side::Left => &mut self.left_shift,
-            keys::Side::Right => &mut self.right_shift,
-        }
-    }
-
-    fn shift_toggles(&mut self, side: keys::Side, modified: bool, now: u64) -> bool {
-        let mouse = keys::mouse_state();
-        let config = self.session.shift_config();
-        if !self.tap(side).solo(modified, mouse) {
-            return false;
-        }
-        let enabled = match side {
-            keys::Side::Left => config.left,
-            keys::Side::Right => config.right,
-        };
-        enabled && self.tap(side).tap(modified, mouse, now, config.tap_ms)
+/// 欄位政策 → 協定的欄位類別。
+fn field_class(field: privacy::Field) -> FieldClass {
+    match field {
+        privacy::Field::Blocked => FieldClass::Blocked,
+        privacy::Field::Private => FieldClass::Private,
+        privacy::Field::Open => FieldClass::Normal,
     }
 }
 
@@ -560,8 +492,10 @@ impl TextService {
                 presented: Snapshot::default(),
                 attr_atoms: [0; KINDS.len()],
                 eaten: HashSet::new(),
-                right_shift: keys::ShiftTap::default(),
-                left_shift: keys::ShiftTap::default(),
+                pre_sent: HashSet::new(),
+                focus_obs: None,
+                focus_generation: 0,
+                engine_revision: 0,
                 secure: false,
                 ui_less: false,
                 activate_flags: 0,
@@ -753,12 +687,89 @@ impl TextService_Impl {
         eaten
     }
 
-    /// 輸入指示器按鈕的左鍵：切換中英。
-    pub(crate) fn toggle_mode(&self) {
-        let snapshot = self.state.borrow_mut().session.toggle();
-        if snapshot.ok {
+    /// 送一個 host 事件，不套用畫面（Probe、KeyUp、切換模式）。
+    ///
+    /// 中英模式以引擎回覆為準：鏡像變了才刷新輸入指示器。
+    fn send_host(&self, event: HostEvent) -> HostOutcome {
+        let before = self.state.borrow().session.english();
+        let outcome = match self.state.try_borrow_mut() {
+            Ok(mut st) => st.session.host(event),
+            Err(_) => return HostOutcome::unavailable(),
+        };
+        if let Some(frame) = outcome.frame.as_ref() {
+            self.state.borrow_mut().engine_revision = frame.revision;
+            zlog!(
+                "host 事件 route={} action={:?} ok={}",
+                frame.route.as_str(),
+                frame.action,
+                outcome.snapshot.ok
+            );
+        } else {
+            zlog_always!("host 事件沒有回應：交還宿主（fail-open）");
+        }
+        if before != self.state.borrow().session.english() {
             self.sync_langbar();
         }
+        outcome
+    }
+
+    /// 送一個 host 事件並把回覆的畫面套用到文件。
+    fn apply_host(&self, ctx: Option<&ITfContext>, event: HostEvent) -> HostOutcome {
+        let outcome = self.send_host(event);
+        if outcome.available() {
+            log_engine_reply("host", &outcome.snapshot);
+            self.present(ctx, &outcome.snapshot);
+            self.schedule_ja_live_idle(&outcome.snapshot);
+        }
+        outcome
+    }
+
+    /// 把目前的欄位觀察送給引擎；類別沒變就不重送。
+    ///
+    /// `HostEvent::Focus` 只帶欄位類別、安全模式與焦點，不含任何按鍵內容；
+    /// 被擋下的欄位也只是「這個欄位不能用」，印字內容不外洩。
+    fn sync_focus(&self, ctx: Option<&ITfContext>, obs: FocusObs) {
+        let generation = self.state.borrow().session.connection_generation();
+        {
+            let st = self.state.borrow();
+            if st.focus_obs == Some(obs) && st.focus_generation == generation {
+                return;
+            }
+        }
+        let before = self.state.borrow().session.english();
+        let outcome = match self.state.try_borrow_mut() {
+            Ok(mut st) => {
+                st.focus_obs = Some(obs);
+                st.focus_generation = generation;
+                st.session.host(HostEvent::Focus(obs))
+            }
+            Err(_) => return,
+        };
+        if let Some(frame) = outcome.frame.as_ref() {
+            self.state.borrow_mut().engine_revision = frame.revision;
+        }
+        if before != self.state.borrow().session.english() {
+            self.sync_langbar();
+        }
+        // 欄位恢復成可用時引擎會把保留的組字重新呈現；空畫面不覆蓋本地組字
+        // （重連後引擎是新的 host frontend，畫面本來就是空的）。
+        if outcome.snapshot.composing() {
+            log_engine_reply("focus", &outcome.snapshot);
+            self.present(ctx, &outcome.snapshot);
+        }
+    }
+
+    /// 設定「這一刻不在組字」的焦點觀察：讓下一次按鍵把焦點重新送給引擎。
+    fn refocus_next_key(&self) {
+        self.state.borrow_mut().focus_obs = None;
+    }
+
+    /// 輸入指示器按鈕的左鍵：切換中英。
+    ///
+    /// 中英模式由引擎的 host frontend 持有，這裡只送 [`HostEvent::Toggle`]；
+    /// 回覆的 `english` 才是權威値（`send_host` 會在變了時刷新指示器）。
+    pub(crate) fn toggle_mode(&self) {
+        let _ = self.send_host(HostEvent::Toggle);
     }
 
     /// 選單的「輸出簡體字」：請引擎即時切換，組字不動。
@@ -833,48 +844,6 @@ impl TextService_Impl {
         };
         if !secure && privacy::hotkey_allowed(ctx.as_ref(), client, ui_less) {
             self.toggle_mode();
-        }
-    }
-
-    /// 第一個按鍵前確定這個程式的中英模式（只問已在執行的引擎）。
-    fn learn_mode(&self, vk: u32) {
-        // 英文模式已是外殼確定的狀態：不再問引擎，避免每個按鍵都產生 IPC。
-        if self.state.borrow().session.english() {
-            return;
-        }
-        if keys::is_modifier(vk) {
-            zlog!("learn_mode vk={}({}) 略過：修飾鍵", vk, vk_label(vk));
-            return;
-        }
-        let (available, mode_known_before) = {
-            let mut st = self.state.borrow_mut();
-            (st.session.available(), st.session.mode_known())
-        };
-        zlog!(
-            "learn_mode 前 vk={}({}) available={} mode_known={}",
-            vk,
-            vk_label(vk),
-            available,
-            mode_known_before
-        );
-        let changed = available && {
-            let mut st = self.state.borrow_mut();
-            st.session.learn_mode(true)
-        };
-        let after = {
-            let st = self.state.borrow();
-            (st.session.mode_known(), st.session.english())
-        };
-        zlog!(
-            "learn_mode 後 vk={}({}) mode_known={} changed={} english={}",
-            vk,
-            vk_label(vk),
-            after.0,
-            changed,
-            after.1
-        );
-        if changed {
-            self.sync_langbar();
         }
     }
 
@@ -977,8 +946,15 @@ impl TextService_Impl {
         let (target, revision) = {
             let mut st = self.state.borrow_mut();
             st.revision = st.revision.wrapping_add(1).max(1);
+            let engine_revision = st.engine_revision;
             st.selection = if show {
-                ctx.map(|c| (c.clone(), snapshot.candidates.iter().map(|c| c.0).collect()))
+                ctx.map(|c| {
+                    (
+                        c.clone(),
+                        snapshot.candidates.iter().map(|c| c.0).collect(),
+                        engine_revision,
+                    )
+                })
             } else {
                 None
             };
@@ -1292,8 +1268,8 @@ impl TextService_Impl {
             let st = self.state.borrow();
             st.selection
                 .as_ref()
-                .filter(|(_, ids)| revision == st.revision && ids.contains(&id))
-                .map(|(ctx, _)| (ctx.clone(), st.client_id))
+                .filter(|(_, ids, _)| revision == st.revision && ids.contains(&id))
+                .map(|(ctx, _, _)| (ctx.clone(), st.client_id))
         };
         if let Some((ctx, client)) = target {
             candidate::request(self, &ctx, client, revision, id);
@@ -1302,15 +1278,15 @@ impl TextService_Impl {
 
     /// 候選窗的 edit session 回呼：在點選當下再核對一次焦點、隱私與畫面版本，才送核心。
     pub(crate) fn select_in_edit(&self, ec: u32, revision: u32, id: i64) {
-        let (ctx, ui_less) = {
+        let (ctx, ui_less, engine_revision) = {
             let st = self.state.borrow();
-            let Some((ctx, ids)) = st.selection.as_ref() else {
+            let Some((ctx, ids, engine_revision)) = st.selection.as_ref() else {
                 return;
             };
             if st.secure || revision != st.revision || !ids.contains(&id) {
                 return;
             }
-            (ctx.clone(), st.ui_less)
+            (ctx.clone(), st.ui_less, *engine_revision)
         };
         if self.focused_context().as_ref() != Some(&ctx)
             || !candidate::foreground_belongs_to(std::process::id())
@@ -1318,93 +1294,15 @@ impl TextService_Impl {
         {
             return;
         }
-        let snapshot = self
-            .state
-            .borrow_mut()
-            .session
-            .handle(json!({"type": "select", "index": id}));
-        log_engine_reply(format_args!("select#{id}"), &snapshot);
-        self.present_in_edit(Some(&ctx), &snapshot, Some(ec));
-    }
-
-    /// 硬要求一：直接把按鍵送給核心，絕對不補 Down。
-    ///
-    /// 0c `service.rs:942-965` 的 `handle_key()` 只做 `session.key(key)` 再 `present`。
-    /// 舊 `ht-tsf/src/composition.rs` 的 `needs_selection_prefix()` 會在「單一 1-9 且
-    /// candidates > 0」時插入 `KeyCode::Down`，讓注音前綴的數字變成選字鍵；核心 su
-    /// 修復後 `su` + `3` 應是聲調鍵，補 Down 會讓它又被 suggestion 取代。
-    fn handle_key(&self, ctx: Option<&ITfContext>, key: &str) -> bool {
-        let (english, composing) = {
-            let st = self.state.borrow();
-            (st.session.english(), st.composing())
-        };
-        // 英文模式且沒有組字才是純 raw；組字中的具名鍵（Enter、Backspace、
-        // 方向鍵）仍走原本的 Key 路徑，列印字元由 handle_literal 走 Literal。
-        if english && !composing {
-            zlog!("handle_key 略過：英文模式沒有組字，不送引擎 key={}", key);
-            return false;
+        // 選字走引擎：帶回畫面上看到的版本與候選 id，由 host frontend 決定。
+        let outcome = self.send_host(HostEvent::Select {
+            revision: engine_revision,
+            id,
+        });
+        log_engine_reply(format_args!("select#{id}"), &outcome.snapshot);
+        if outcome.available() {
+            self.present_in_edit(Some(&ctx), &outcome.snapshot, Some(ec));
         }
-        zlog!("handle_key 送引擎 key={}", key);
-        let caps = keys::caps_lock_on();
-        let shift = keys::shift_down();
-        let snapshot = self
-            .state
-            .borrow_mut()
-            .session
-            .key_with_flags(key, caps, shift);
-        log_engine_reply(key, &snapshot);
-        zlog!(
-            "handle_key 引擎回 key={} ok={} handled={} composing={} commit_len={} preedit={}",
-            key,
-            snapshot.ok,
-            snapshot.handled,
-            snapshot.composing(),
-            snapshot.commit.chars().count(),
-            snapshot.text()
-        );
-        zdebug!(
-            "snapshot ok={} handled={} composing={} commit_len={}",
-            snapshot.ok,
-            snapshot.handled,
-            snapshot.composing(),
-            snapshot.commit.chars().count()
-        );
-        let eaten = self.present(ctx, &snapshot);
-        self.schedule_ja_live_idle(&snapshot);
-        eaten
-    }
-
-    /// 把命中 bindings 的修飾鍵組合送給引擎；引擎回 handled=false 時放行。
-    fn handle_chord(&self, ctx: Option<&ITfContext>, key: &ht_proto::Key) -> bool {
-        zlog!("handle_chord 送引擎 key={:?}", key);
-        let snapshot = self.state.borrow_mut().session.key_chord(key);
-        log_engine_reply(format_args!("{key:?}"), &snapshot);
-        zlog!(
-            "handle_chord 引擎回 ok={} handled={} composing={} preedit={}",
-            snapshot.ok,
-            snapshot.handled,
-            snapshot.composing(),
-            snapshot.text()
-        );
-        // 記下 snapshot 的形狀，實機才能分辨「chord 沒送到」與「送到但沒有
-        // 選單狀態」。menu 有值時候選窗由 menu 顯示，不再依賴 navigating。
-        zlog!(
-            "handle_chord snapshot menu={} navigating={} candidates={} highlight={}",
-            snapshot.menu.is_some(),
-            snapshot.navigating,
-            snapshot.candidates.len(),
-            snapshot.highlight
-        );
-        if snapshot.menu.is_none()
-            && !snapshot.navigating
-            && snapshot.composing()
-            && !snapshot.candidates.is_empty()
-        {
-            zlog!("handle_chord：引擎回了候選但 menu=none 且 navigating=false；候選窗不會顯示");
-        }
-        let eaten = self.present(ctx, &snapshot);
-        self.schedule_ja_live_idle(&snapshot);
-        eaten
     }
 
     /// 建立熱鍵執行緒與轉送視窗（已存在就不做事）；失敗只留 key sink 路徑。
@@ -1624,56 +1522,15 @@ impl TextService_Impl {
             return false;
         }
         let key = hotkey.to_key();
-        let eaten = self.handle_chord(Some(&ctx), &key);
+        // 熱鍵與一般按鍵走同一個 host 入口：命中就吃掉，沒命中交還宿主。
+        let outcome = self.apply_host(Some(&ctx), HostEvent::Key(keys::host_key_for(&key)));
+        let eaten = outcome.consumed();
         zlog!(
             "hotkey 完成 {} eaten={eaten} source={}",
             hotkey.chord,
             source.label()
         );
         false
-    }
-
-    /// 把字面文字送進引擎的 `literal` op，不重新規劃前面的注音。
-    fn handle_literal(&self, ctx: Option<&ITfContext>, text: &str) -> bool {
-        let (english, composing) = {
-            let st = self.state.borrow();
-            (st.session.english(), st.composing())
-        };
-        if english && !composing {
-            zlog!(
-                "handle_literal 略過：英文模式沒有組字，不送引擎 literal={:?}",
-                text
-            );
-            return false;
-        }
-        zlog!("handle_literal 送引擎 literal={:?}", text);
-        let snapshot = self.state.borrow_mut().session.literal(text);
-        log_engine_reply("literal", &snapshot);
-        zlog!(
-            "handle_literal 引擎回 ok={} handled={} composing={} preedit={}",
-            snapshot.ok,
-            snapshot.handled,
-            snapshot.composing(),
-            snapshot.text()
-        );
-        let eaten = self.present(ctx, &snapshot);
-        self.schedule_ja_live_idle(&snapshot);
-        if !eaten && english {
-            // 英文 printable 只有 Literal 一條路徑：引擎沒回應或回 handled=false
-            // 也吃掉這一鍵，不能掉到 handle_key 變成注音鍵，也不能讓宿主再打一次。
-            let reason = if snapshot.ok {
-                "引擎回 handled=false"
-            } else {
-                "引擎沒有回應"
-            };
-            zlog_always!(
-                "handle_literal 失敗：literal={:?} reason={} -> 吃掉這一鍵，不回落 handle_key",
-                text,
-                reason
-            );
-            return true;
-        }
-        eaten
     }
 
     /// 按鍵處理完後重排ライブ変換的停頓計時器。
@@ -1837,46 +1694,99 @@ impl TextService_Impl {
     /// 結束目前組字：commit（失焦、停用）或 cancel（應用程式自行終止組字）。
     ///
     /// 回傳送出的文字；沒有組字或正在請相容層完成時回 `None`。
-    fn finish(&self, ctx: Option<&ITfContext>, kind: &str) -> Option<String> {
-        // 組字收尾後不再補送ライブ変換。
-        self.cancel_ja_live_idle();
-        let (composing, completing) = {
-            let st = self.state.borrow();
-            (st.composing(), st.completing.is_some())
+    /// 這一鍵的 chord 是否已經由系統的全域快捷鍵處理（`RegisterHotKey` → `WM_HOTKEY`）。
+    ///
+    /// 系統攔下的組合不會再送到 host；key sink 若也吃，快捷鍵會執行兩次。
+    /// 這裡只查「已註冊」狀態，是否吃鍵仍由引擎決定。
+    fn registered_globally(&self, key: &HostKey) -> bool {
+        let Some(chord) = key.chord() else {
+            return false;
         };
-        if !composing {
-            return None;
+        let registered = crate::hotkey::shared_status()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_registered(&chord);
+        if registered {
+            zlog!("全域快捷鍵已註冊 chord={}：key sink 放行", chord);
         }
-        if completing {
-            // 正在請相容層完成組字（#66）：焦點變化不能在這時送出或改文件，組字由 complete_via_cuas 收尾。
-            zdebug!("相容層完成組字中，略過 {}", kind);
-            return None;
-        }
-        let snapshot = self
-            .state
-            .borrow_mut()
-            .session
-            .handle(json!({"type": kind}));
-        log_engine_reply(kind, &snapshot);
-        let committed = (!snapshot.commit.is_empty()).then(|| snapshot.commit.clone());
-        self.present(ctx, &snapshot);
-        committed
+        registered
     }
 
-    /// IMM32 程式裡把組字經系統相容層送出（#66）：引擎 commit（學習在這裡）→ 組字區換成送出文字、
-    /// 不結束 → 進入 Completing 守衛 → `Cuas::complete`（可能同步回呼外殼，呼叫期間不得持有 state 借用）
-    /// → 離開守衛 → 還在組字（相容層沒終止）就自己照快照結束。引擎沒回應退回一般送出。
-    fn complete_via_cuas(&self, ctx: Option<&ITfContext>, hwnd: HWND) -> Completed {
-        let snapshot = self
-            .state
-            .borrow_mut()
-            .session
-            .handle(json!({"type": "commit"}));
-        log_engine_reply("commit", &snapshot);
+    /// IMM32 例外：沒有插入點的相容層程式在英文模式由外殼直接打進文件。
+    ///
+    /// 判定（InputScope／插入點探測）留在 adapter；這條路不經引擎，也不把
+    /// 按鍵內容送進引擎。中文模式或組字中一律不走。
+    fn imm32_passthrough(
+        &self,
+        ctx: Option<&ITfContext>,
+        vk: u32,
+        lparam: isize,
+    ) -> Option<String> {
+        let (english, composing) = {
+            let st = self.state.borrow();
+            (st.session.english(), st.composing())
+        };
+        if !english || composing {
+            return None;
+        }
+        if keys::modifier_down() || keys::is_modifier(vk) {
+            return None;
+        }
+        let flags = self.state.borrow().activate_flags;
+        if !ctx.is_some_and(|context| privacy::english_passthrough(context, flags)) {
+            return None;
+        }
+        let text = keys::literal(vk, lparam, keys::caps_lock_on());
+        if text.is_none() {
+            log::once("英文模式：IMM32 程式的焦點沒有插入點，按鍵直接交給程式");
+        }
+        text
+    }
+
+    /// 交還宿主之前先送出組字（#106）。
+    ///
+    /// 引擎的 `Key` 事件本身就是「commit 再 pass」，回覆帶著要寫進文件的
+    /// `committed`。IMM32 程式另外要經系統相容層把文字交給程式，並在符合條件
+    /// 時把這一鍵重排回去（#66）。
+    ///
+    /// 回傳 true＝IMM32 程式裡已經把這一鍵攔下、重排給程式。
+    fn commit_before_host(
+        &self,
+        ctx: Option<&ITfContext>,
+        vk: u32,
+        lparam: isize,
+        may_repost: bool,
+    ) -> bool {
+        let outcome = self.send_host(HostEvent::Key(keys::host_key(vk, lparam)));
+        if !outcome.available() {
+            return false;
+        }
+        let flags = self.state.borrow().activate_flags;
+        if ctx.is_some_and(|context| privacy::imm32_context(context, flags)) {
+            zdebug!("IMM32 程式：經相容層送出組字");
+            return self.complete_and_repost(ctx, vk, lparam, &outcome.snapshot, may_repost);
+        }
+        log_engine_reply("commit", &outcome.snapshot);
+        self.present(ctx, &outcome.snapshot);
+        self.schedule_ja_live_idle(&outcome.snapshot);
+        false
+    }
+
+    /// 把引擎剛送出的文字經系統相容層交給程式（#66）。
+    ///
+    /// 組字區換成送出文字但不結束 → 進入 `Completing` 守衛 → `Cuas::complete`
+    /// （可能同步回呼外殼，呼叫期間不得持有 state 借用）→ 離開守衛 → 還在組字
+    /// （相容層沒終止）就自己照快照結束。
+    fn complete_text_via_cuas(
+        &self,
+        ctx: Option<&ITfContext>,
+        hwnd: HWND,
+        snapshot: &Snapshot,
+    ) -> Completed {
         if !snapshot.ok || snapshot.commit.is_empty() {
-            // 引擎沒回應，或沒有東西可送：引擎已經收過 commit，不再重送一次，只照快照收尾組字區。
+            // 沒有東西可送：照快照收尾組字區，不再重送。
             if self.state.borrow().composing() {
-                self.present(ctx, &snapshot);
+                self.present(ctx, snapshot);
             }
             return Completed::BySelf;
         }
@@ -1886,6 +1796,7 @@ impl TextService_Impl {
             style: String::new(),
         }];
         shown.commit.clear();
+        shown.cursor_rune = snapshot.commit.chars().count();
         shown.cursor_utf16 = snapshot.commit.encode_utf16().count();
         shown.candidates.clear();
         shown.candidate_notes.clear();
@@ -1909,33 +1820,29 @@ impl TextService_Impl {
         );
         if !terminated {
             if self.state.borrow().composing() {
-                self.present(ctx, &snapshot);
+                self.present(ctx, snapshot);
             }
             return Completed::BySelf;
         }
         Completed::ByCuas
     }
 
-    /// 組字一律經相容層送出；條件都成立才把這一鍵重排給程式，回傳有沒有攔下（#66）。
-    fn complete_and_repost(&self, ctx: Option<&ITfContext>, vk: u32, lparam: isize) -> bool {
-        let (ctrl, alt, win) = keys::ctrl_alt_win();
-        let allowed = keys::reposts_after_commit(vk, ctrl, alt, win);
-        self.complete_and_repost_if(ctx, vk, lparam, allowed)
-    }
-
-    fn complete_and_repost_if(
+    fn complete_and_repost(
         &self,
         ctx: Option<&ITfContext>,
         vk: u32,
         lparam: isize,
-        allowed: bool,
+        snapshot: &Snapshot,
+        may_repost: bool,
     ) -> bool {
         let cuas = self.state.borrow().cuas.clone();
+        let (ctrl, alt, win) = keys::ctrl_alt_win();
+        let allowed = may_repost && keys::reposts_after_commit(vk, ctrl, alt, win);
         let eligible = allowed && !cuas.ime_hotkey(vk);
         let view = Self::view_window(ctx);
         let target = cuas.focus();
         let queue_had_no_char = eligible && !target.0.is_null() && !cuas.has_char(target);
-        let completed = self.complete_via_cuas(ctx, view);
+        let completed = self.complete_text_via_cuas(ctx, view, snapshot);
         let by_cuas = completed == Completed::ByCuas;
         let focus_same = (eligible && queue_had_no_char && target == view && by_cuas)
             .then(|| cuas.focus() == target);
@@ -1963,6 +1870,54 @@ impl TextService_Impl {
         repost
     }
 
+    fn finish(&self, ctx: Option<&ITfContext>, kind: &str) -> Option<String> {
+        // 組字收尾後不再補送ライブ変換。
+        self.cancel_ja_live_idle();
+        let (composing, completing) = {
+            let st = self.state.borrow();
+            (st.composing(), st.completing.is_some())
+        };
+        if !composing {
+            return None;
+        }
+        if completing {
+            // 正在請相容層完成組字（#66）：焦點變化不能在這時送出或改文件，組字由
+            // `complete_text_via_cuas` 收尾。
+            zdebug!("相容層完成組字中，略過 {}", kind);
+            return None;
+        }
+        let outcome = if kind == "cancel" {
+            // 宿主終止組字：丟掉組字，不送出。
+            self.apply_host(ctx, HostEvent::CompositionTerminated)
+        } else {
+            // 失焦／換欄位：`Focus{focused:false}` 讓引擎送出組字（學習留在引擎），
+            // 回覆的 `committed` 就是送進文件的文字。
+            let (field, secure) = {
+                let st = self.state.borrow();
+                (
+                    st.focus_obs.map(|obs| obs.field).unwrap_or_default(),
+                    st.secure,
+                )
+            };
+            let outcome = self.apply_host(
+                ctx,
+                HostEvent::Focus(FocusObs {
+                    field,
+                    secure,
+                    focused: false,
+                }),
+            );
+            // 下一次按鍵要把焦點重新送給引擎（同一個欄位也要重送，因為引擎
+            // 已經收到 focused=false）。
+            self.refocus_next_key();
+            outcome
+        };
+        let committed =
+            (!outcome.snapshot.commit.is_empty()).then(|| outcome.snapshot.commit.clone());
+        log_engine_reply(kind, &outcome.snapshot);
+        committed
+    }
+
     fn test_simplified_hotkey(&self, vk: u32) -> bool {
         if self.state.borrow().session.english() {
             return false;
@@ -1974,12 +1929,6 @@ impl TextService_Impl {
 
     fn key_simplified_hotkey(&self, vk: u32, tested: Option<bool>) -> bool {
         tested.unwrap_or_else(|| self.state.borrow_mut().simplified_hotkey(vk))
-    }
-
-    fn reset_shift(&self) {
-        let mut st = self.state.borrow_mut();
-        st.right_shift = keys::ShiftTap::default();
-        st.left_shift = keys::ShiftTap::default();
     }
 
     /// 每次按鍵重新確認欄位；阻擋路徑不記錄鍵碼、不連線／重播引擎。
@@ -2016,12 +1965,27 @@ impl TextService_Impl {
             field != privacy::Field::Blocked
         );
         if field != privacy::Field::Blocked {
-            self.state
-                .borrow_mut()
-                .session
-                .set_private(field == privacy::Field::Private);
+            // 欄位類別送給引擎（只帶類別，不帶按鍵內容）；類別沒變就不重送。
+            self.sync_focus(
+                ctx,
+                FocusObs {
+                    field: field_class(field),
+                    secure,
+                    focused: true,
+                },
+            );
             return true;
         }
+        // 被擋下（密碼欄／安全模式）：只送「這個欄位被擋下」這個觀察，
+        // 這一鍵的任何內容都不進引擎（隱私 fail-closed）。
+        self.sync_focus(
+            ctx,
+            FocusObs {
+                field: FieldClass::Blocked,
+                secure,
+                focused: true,
+            },
+        );
         let composition = self.state.borrow().composition.clone();
         if let Some(comp) = composition {
             let original = unsafe { comp.GetRange().and_then(|r| r.GetContext()).ok() };
@@ -2038,303 +2002,6 @@ impl TextService_Impl {
             .borrow_mut()
             .clear_focus_scope(FocusClear::AllowedBlock);
         false
-    }
-
-    /// 英文模式這一鍵只做 IMM32 raw passthrough。
-    ///
-    /// 已註冊的 chord 在呼叫端先處理，會送一個 `Request::Key`；其餘文字輸入
-    /// 不送 engine、不建組字、沒有補全或候選窗，也不處理全形空白。一般
-    /// printable、Tab、方向鍵與 Backspace 都回 `None`，由 [`Self::wants_key`]
-    /// 直接交還宿主；Caps Lock 交給系統與應用程式。組字中的英文回 `None`，
-    /// 由 `OnKeyDown` 改走 engine 的 Literal。
-    fn english_key_policy(
-        &self,
-        ctx: Option<&ITfContext>,
-        vk: u32,
-        lparam: isize,
-    ) -> Option<EnglishKey> {
-        let result = (|| -> Option<EnglishKey> {
-            if keys::is_modifier(vk) && !keys::modifier_down() {
-                zlog!(
-                    "english_key_policy vk={}({}) 提前回 None：修飾鍵",
-                    vk,
-                    vk_label(vk)
-                );
-                return None;
-            }
-            if !self.state.borrow().session.english() {
-                return None;
-            }
-            // 組字中的英文由 OnKeyDown 走 engine Literal，不交給宿主，也不走
-            // IMM32 的直接字面路徑。
-            if self.state.borrow().composing() {
-                return None;
-            }
-            // Ctrl／Alt／Win 組合鍵直接放行給宿主。
-            if keys::modifier_down() {
-                return Some(EnglishKey::Pass);
-            }
-            // IMM32 例外：沒有插入點的相容層程式無法組字，字面直接交給程式
-            // （IMM32 例外，保留原路徑，需實機確認）。
-            let flags = self.state.borrow().activate_flags;
-            if ctx.is_some_and(|c| privacy::english_passthrough(c, flags)) {
-                if let Some(text) = keys::literal(vk, lparam, keys::caps_lock_on()) {
-                    return Some(EnglishKey::Literal(text));
-                }
-                log::once("英文模式：IMM32 程式的焦點沒有插入點，按鍵直接交給程式");
-                return Some(EnglishKey::Pass);
-            }
-            None
-        })();
-        zlog!(
-            "english_key_policy vk={}({}) result={:?} eats={}",
-            vk,
-            vk_label(vk),
-            result,
-            result.as_ref().is_some_and(|r| r.eats())
-        );
-        result
-    }
-
-    /// 組字中交給宿主的按鍵先送出組字（#106）。
-    ///
-    /// 回傳 true＝IMM32 程式裡已經把這一鍵攔下、重排給程式（#66）。`may_repost` 只有
-    /// OnTestKeyDown 傳 true：OnKeyDown 只送出、不重排，否則原本的鍵會執行兩次。
-    fn commit_before_host_key(
-        &self,
-        ctx: Option<&ITfContext>,
-        vk: u32,
-        lparam: isize,
-        may_repost: bool,
-    ) -> bool {
-        let page = keys::is_page_key(vk);
-        if !self.state.borrow().composing() {
-            return false;
-        }
-        if self.state.borrow().session.english() && !page {
-            return false;
-        }
-        if !page && self.state.borrow_mut().convert_key(vk).is_some() {
-            return false;
-        }
-        if keys::modifier_down() && self.state.borrow_mut().ctrl_punct_key(vk, lparam).is_some() {
-            return false;
-        }
-        // PageUp／PageDown 不看協定 key：它們不再是換頁鍵，先送出組字。
-        let protocol = if page {
-            None
-        } else {
-            keys::to_key(vk, lparam, false, true)
-        };
-        if page || keys::commits_before_host(vk, keys::modifier_down(), protocol.as_deref()) {
-            let flags = self.state.borrow().activate_flags;
-            if ctx.is_some_and(|c| privacy::imm32_context(c, flags)) {
-                zdebug!("IMM32 程式：經相容層送出組字");
-                if !may_repost {
-                    self.complete_via_cuas(ctx, Self::view_window(ctx));
-                    return false;
-                }
-                return self.complete_and_repost(ctx, vk, lparam);
-            }
-            let _ = self.finish(ctx, "commit");
-        }
-        false
-    }
-
-    fn observe_shift(&self, vk: u32, lparam: isize) {
-        let repeat = lparam & (1 << 30) != 0;
-        let modified = keys::modifier_down();
-        let now = keys::now_ms();
-        let (right, left) = (keys::right_shift(vk, lparam), keys::left_shift(vk, lparam));
-        let mouse = keys::mouse_state();
-        let mut st = self.state.borrow_mut();
-        st.right_shift.observe(right, repeat, modified, now, mouse);
-        st.left_shift.observe(left, repeat, modified, now, mouse);
-    }
-
-    fn shift_released(&self, side: keys::Side) -> bool {
-        let toggle = {
-            let mut st = self.state.borrow_mut();
-            let toggle = st.shift_toggles(side, keys::modifier_down(), keys::now_ms());
-            *st.tap(side) = keys::ShiftTap::default();
-            toggle
-        };
-        if toggle {
-            let snapshot = self.state.borrow_mut().session.toggle();
-            if snapshot.ok {
-                self.sync_langbar();
-            }
-        }
-        toggle
-    }
-
-    /// 這一鍵是否命中目前綁定；先做最多 5 秒一次的 bindings 更新。
-    ///
-    /// 只回傳 chord，不在這裡送按鍵；送給引擎是 `OnKeyDown` 的事。
-    ///
-    /// `RegisterHotKey` 成功的組合由系統攔下並送 `WM_HOTKEY`，這裡必須放行
-    /// （回 `None`）避免送兩次。註冊失敗（例如微軟注音先佔用
-    /// `Ctrl+Alt+,`，0x80070581）時，系統永遠不會送 `WM_HOTKEY`，改用
-    /// settings 的本地 chord 表在 key sink 命中。
-    fn bound_chord(&self, vk: u32, lparam: isize) -> Option<String> {
-        // 修飾鍵本身沒有 chord。先擋掉再問 bindings：Shift／Ctrl 的按下與放開
-        // 不能送 health；health 只在 Activate／OnSetFocus 刷新。
-        if keys::is_modifier(vk) {
-            return None;
-        }
-        let chord = keys::chord(vk, lparam)?;
-        let global = crate::hotkey::shared_status()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_registered(&chord);
-        if global {
-            zlog!(
-                "bound_chord vk={}({}) chord={} 路由=global（sink 不重送）",
-                vk,
-                vk_label(vk),
-                chord
-            );
-            return None;
-        }
-        let action = {
-            let st = self.state.borrow();
-            crate::hotkey::sink_action(&st.keybinds, &chord, false)
-        };
-        if let Some(action) = action {
-            zlog!(
-                "bound_chord vk={}({}) chord={} 路由=sink action={}",
-                vk,
-                vk_label(vk),
-                chord,
-                action
-            );
-            return Some(chord);
-        }
-        // 舊路徑：引擎 health 回報的 bindings。本地表讀不到或設定版本還沒
-        // 同步時仍可命中；已註冊 global 的組合已在上方放行。按鍵路徑只讀
-        // 快取，刷新留給 Activate／OnSetFocus。
-        let binding = self
-            .state
-            .borrow()
-            .session
-            .binding_for(&chord)
-            .map(str::to_string);
-        zlog!(
-            "bound_chord vk={}({}) chord={} 路由=sink-engine binding={:?}",
-            vk,
-            vk_label(vk),
-            chord,
-            binding
-        );
-        binding.map(|_| chord)
-    }
-
-    fn wants_key(&self, vk: u32, lparam: isize) -> bool {
-        let available_seen: Cell<Option<bool>> = Cell::new(None);
-        let wants = (|| -> bool {
-            // 全域 chord 不是文字輸入：先判斷已註冊的快捷鍵，英文模式也一樣。
-            if self.bound_chord(vk, lparam).is_some() {
-                return true;
-            }
-            // PageUp／PageDown 不屬於文字輸入：連候選窗／選單開著也交還宿主。
-            if keys::is_page_key(vk) {
-                return false;
-            }
-            // 英文模式沒有組字時是純 raw：一般按鍵一律交還宿主。chord 已在
-            // 上面先判斷；這裡不能呼叫 available／idle_key 等會產生 IPC 的方法。
-            // 有組字時 printable 要走 Literal，不能在這裡一起擋掉。
-            {
-                let st = self.state.borrow();
-                if english_route(st.session.english(), st.composing(), false, st.navigating())
-                    == EnglishRoute::Host
-                {
-                    return false;
-                }
-            }
-            if keys::modifier_down() && self.state.borrow_mut().ctrl_punct_key(vk, lparam).is_some()
-            {
-                return true;
-            }
-            if keys::modifier_down() || keys::is_modifier(vk) {
-                return false;
-            }
-            let mut st = self.state.borrow_mut();
-            let available = st.session.available();
-            available_seen.set(Some(available));
-            let english = st.session.english();
-            zlog!(
-                "wants_key vk={}({}) available={} english={} composing={}",
-                vk,
-                vk_label(vk),
-                available,
-                english,
-                st.composing()
-            );
-            if !available {
-                return false;
-            }
-            // 英文模式沒有組字時一般按鍵一律交還宿主（chord 已在上方處理）；
-            // 組字中的 printable 進引擎走 Literal，具名鍵仍走下面的 Key 路徑。
-            if english {
-                // 空白與 keypad 字元都算 printable：`literal` 會把 Space 轉成
-                // `" "`，keypad 的 ToUnicode 結果也在同一段 ASCII。不能再額外
-                // 排除 keypad，否則 OnTestKeyDown 放行、OnKeyDown 卻送 Literal。
-                let printable = keys::literal(vk, lparam, false).is_some();
-                match english_route(english, st.composing(), printable, st.navigating()) {
-                    EnglishRoute::Literal => return true,
-                    EnglishRoute::Host => return false,
-                    EnglishRoute::Key => {}
-                }
-            }
-            if st.composing() && st.convert_key(vk).is_some() {
-                return true;
-            }
-            let style_key = st.styled_key(vk, lparam, false, english);
-            zlog!(
-                "wants_key vk={}({}) style_key={:?}",
-                vk,
-                vk_label(vk),
-                style_key
-            );
-            if style_key.as_deref() == Some("ShiftSpace") {
-                return true;
-            }
-            // 選單開著時由選單吃鍵：Tab／Shift+Tab 換分頁、方向鍵移動、
-            // 數字選字、Enter 插入、Esc 關閉。
-            if st.menu_open() {
-                return keys::composing_wants(style_key.as_deref());
-            }
-            if st.composing() {
-                let vocab = st.vocab_keys();
-                return keys::composing_wants(st.styled_key(vk, lparam, vocab, english).as_deref());
-            }
-            if keys::is_keypad(vk) {
-                return false;
-            }
-            if keys::named(vk).is_some() {
-                return false;
-            }
-            // 沒在組字：Caps Lock 時 printable 是大寫字面，路由要用
-            // `styled_key` 正規化後的小寫鍵，才對得上 engine 的 idle_keys。
-            style_key
-                .as_deref()
-                .map(|key| st.session.idle_key(key))
-                .unwrap_or(false)
-        })();
-        let (english, composing) = {
-            let st = self.state.borrow();
-            (st.session.english(), st.composing())
-        };
-        zlog!(
-            "wants_key 最終 vk={}({}) available={:?} english={} composing={} -> wants={}",
-            vk,
-            vk_label(vk),
-            available_seen.get(),
-            english,
-            composing,
-            wants
-        );
-        wants
     }
 
     fn composition_document(&self) -> Option<ITfDocumentMgr> {
@@ -2422,13 +2089,15 @@ impl TextService_Impl {
             )
         };
         if open && !completing {
-            let snapshot = self.state.borrow_mut().session.clear_candidates();
-            log_engine_reply("cancel", &snapshot);
+            // 引擎的 CompositionTerminated 就是宿主終止組字（核心的
+            // keepCandidates 一併清掉），與使用者按 Esc 同一條路。
+            let outcome = self.send_host(HostEvent::CompositionTerminated);
+            log_engine_reply("composition_terminated", &outcome.snapshot);
             zlog_always!(
                 "失焦({reason})：清除引擎候選狀態 ok={} menu={} navigating={}",
-                snapshot.ok,
-                snapshot.menu.is_some(),
-                snapshot.navigating
+                outcome.snapshot.ok,
+                outcome.snapshot.menu.is_some(),
+                outcome.snapshot.navigating
             );
         }
         self.forget_candidates();
@@ -2467,13 +2136,11 @@ impl TextService_Impl {
         self.forget_candidates();
         let changed = {
             let mut st = self.state.borrow_mut();
-            st.right_shift = keys::ShiftTap::default();
-            st.left_shift = keys::ShiftTap::default();
+            // 引擎換 session 後是新的 host frontend：焦點觀察要重送。
+            st.focus_obs = None;
             st.session.reset();
             st.selection = None;
-            let mode = st.session.learn_mode(false);
-            let simplified = focused && st.session.refresh_simplified_after(SIMPLIFIED_FRESH);
-            mode || simplified
+            focused && st.session.refresh_simplified_after(SIMPLIFIED_FRESH)
         };
         if changed {
             self.sync_langbar();
@@ -2653,7 +2320,8 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 st.openclose_value = openclose_value;
                 st.callback = callback;
                 st.ui.set_elements(elements);
-                // 引擎已在執行就先問起始模式，不為此啟動引擎。
+                // 引擎已在執行就先問起始模式（開機英文由引擎的 host
+                // frontend 持有）；不為此啟動引擎。
                 st.session.learn_mode(false);
                 drop(st);
                 // 全域快捷鍵：專用執行緒負責 RegisterHotKey 與訊息迴圈；轉送視窗
@@ -2832,7 +2500,6 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 );
                 return Ok(false.into());
             }
-            self.observe_shift(vk, lparam.0);
             if self.test_simplified_hotkey(vk) {
                 zlog!(
                     "OnTestKeyDown vk={}({}) 結束：簡體熱鍵 -> 吃",
@@ -2841,47 +2508,48 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 );
                 return Ok(true.into());
             }
-            // Shift＋字母／數字在組字中一律走 literal：先於快捷鍵與
-            // commit_before_host_key，不能先提交，也不該為了查 bindings 送 IPC。
-            if self
-                .state
-                .borrow()
-                .shift_literal_key(vk, lparam.0)
-                .is_some()
-            {
-                zlog!(
-                    "OnTestKeyDown vk={}({}) 結束：Shift 字面 -> 吃",
-                    vk,
-                    vk_label(vk)
-                );
-                return Ok(true.into());
-            }
-            // 全域 chord 不是文字輸入：英文模式也要先判斷，命中就送 engine
-            // 由 keymap 執行 command。其他按鍵才走英文 raw passthrough。
-            if self.bound_chord(vk, lparam.0).is_some() {
+            // IMM32 英文直通（adapter 例外）：沒有插入點的相容層程式由外殼
+            // 直接打進文件，不問引擎。
+            if self.imm32_passthrough(pic.as_ref(), vk, lparam.0).is_some() {
                 self.state.borrow_mut().key_tested.record(vk, true);
                 zlog!(
-                    "OnTestKeyDown vk={}({}) 結束：綁定快捷鍵 -> 吃",
+                    "OnTestKeyDown vk={}({}) 結束：IMM32 英文直通 -> 吃",
                     vk,
                     vk_label(vk)
                 );
                 return Ok(true.into());
             }
-            if self.commit_before_host_key(pic.as_ref(), vk, lparam.0, true) {
+            // 純修飾鍵（Ctrl／Alt／Win／Caps Lock）不是文字，引擎也沒有可做的
+            // 決定：不送 IPC，直接交還宿主。Shift 例外，按下要讓引擎記時間。
+            if keys::is_pure_modifier(vk) {
+                self.state.borrow_mut().key_tested.record(vk, false);
+                return Ok(false.into());
+            }
+            let key = keys::host_key(vk, lparam.0);
+            // 系統的全域快捷鍵已經攔下這個組合（WM_HOTKEY），sink 不能再吃一次。
+            if self.registered_globally(&key) {
+                self.state.borrow_mut().key_tested.record(vk, false);
                 zlog!(
-                    "OnTestKeyDown vk={}({}) 結束：攔下重排 -> 吃",
+                    "OnTestKeyDown vk={}({}) 結束：全域快捷鍵 -> 不吃",
                     vk,
                     vk_label(vk)
                 );
-                zdebug!("OnTestKeyDown vk={} -> 攔下重排", vk);
-                return Ok(true.into());
+                return Ok(false.into());
             }
-            self.learn_mode(vk);
-            let wants = match self.english_key_policy(pic.as_ref(), vk, lparam.0) {
-                // 這幾條路徑都會由輸入法自己處理或直接寫入文件。
-                Some(EnglishKey::Literal(_)) => true,
-                Some(EnglishKey::Pass) | None => self.wants_key(vk, lparam.0),
-            };
+            // 只問引擎：這一鍵會不會被吃掉。Probe 不改引擎狀態。
+            let probe = self.send_host(HostEvent::Probe(key));
+            let wants = probe.consumed();
+            if probe.available() && !wants && probe.commit_first() {
+                // 交還宿主之前先送出組字（#106）：引擎的 Key 事件自己會
+                // commit 再 pass；IMM32 程式另外經相容層把文字交給程式。
+                zlog!(
+                    "OnTestKeyDown vk={}({}) commit_first -> 先送出組字",
+                    vk,
+                    vk_label(vk)
+                );
+                self.commit_before_host(pic.as_ref(), vk, lparam.0, true);
+                self.state.borrow_mut().pre_sent.insert(vk);
+            }
             self.state.borrow_mut().key_tested.record(vk, wants);
             zlog!(
                 "OnTestKeyDown 結束 vk={}({}) wants={} -> {}",
@@ -2911,10 +2579,12 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !self.allowed(pic.as_ref(), "OnTestKeyUp", wparam.0 as u32) {
                 return Ok(false.into());
             }
+            // Shift 的放開要送進引擎（單按切換中英由引擎判斷）；其他鍵沿用
+            // 「keydown 吃掉、keyup 也吃掉」的 vk 配對，不送 IPC。
             let vk = wparam.0 as u32;
-            if let Some(side) = keys::shift_side(vk, lparam.0) {
-                self.shift_released(side);
-                return Ok(false.into());
+            if keys::shift_side(vk, lparam.0).is_some() {
+                let outcome = self.send_host(HostEvent::KeyUp(keys::host_key(vk, lparam.0)));
+                return Ok(outcome.consumed().into());
             }
             Ok(self.state.borrow().eaten.contains(&vk).into())
         })
@@ -2968,7 +2638,6 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 );
                 return Ok(false.into());
             }
-            self.observe_shift(vk, lparam.0);
             if self.key_simplified_hotkey(vk, tested) {
                 let on = !self.state.borrow().session.simplified().unwrap_or(false);
                 let switched = self.set_output_simplified(on);
@@ -2983,164 +2652,58 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 self.state.borrow_mut().eaten.insert(vk);
                 return Ok(true.into());
             }
-            // 英文模式且還有組字：可列印字元送 engine 的 literal（跟中文的 @
-            // 一樣接在既有組字後面），不走 Key、也不 type_literal 到宿主。
-            // 具名鍵（Enter、Backspace、方向鍵）仍走下面的原本 Key 路徑。
-            let (english, composing, navigating) = {
-                let st = self.state.borrow();
-                (st.session.english(), st.composing(), st.navigating())
-            };
-            if english && composing {
-                let text = if keys::modifier_down() || keys::is_modifier(vk) {
-                    None
-                } else {
-                    // 空白（含 Shift+Space）與 keypad 字元都走 Literal；`literal`
-                    // 會把 Space 轉成 `" "`。`printable` 只看可見 ASCII，會漏掉空白。
-                    keys::literal(vk, lparam.0, false)
-                };
-                if let Some(text) = text {
-                    // 候選窗／選單開著時改走 Key：數字選字、字母選項要進 engine。
-                    let route = english_route(english, composing, true, navigating);
-                    if route == EnglishRoute::Literal {
-                        // handle_literal 失敗時自己吃掉這一鍵；英文 printable
-                        // 只有 Literal 一條路徑，不能回落到 handle_key。
-                        let eaten = self.handle_literal(pic.as_ref(), &text);
-                        if eaten {
-                            self.state.borrow_mut().eaten.insert(vk);
-                        }
-                        zlog!(
-                            "OnKeyDown vk={}({}) 結束：英文組字 Literal={:?} eaten={}",
-                            vk,
-                            vk_label(vk),
-                            text,
-                            eaten
-                        );
-                        return Ok(eaten.into());
-                    }
-                    zlog!(
-                        "OnKeyDown vk={}({}) 英文 printable={:?} navigating={} -> Key",
-                        vk,
-                        vk_label(vk),
-                        text,
-                        navigating
-                    );
-                }
-            }
-            // Shift＋字母／數字先走 literal：先於快捷鍵與 commit_before_host_key，
-            // 不能先提交組字，否則組字區會消失、A 變成應用程式直接打進文件。
-            // `if let` 會把 borrow 的臨時值延長到整個區塊；`handle_literal`
-            // 內要 `borrow_mut`，直接寫在條件裡會 panic（Shift＋`[` 曾因此
-            // 炸掉整個 OnKeyDown）。先取值再判斷。
-            let shift_literal = self.state.borrow().shift_literal_key(vk, lparam.0);
-            if let Some(text) = shift_literal {
+            // IMM32 英文直通：文字由外殼直接打進文件，不進引擎。
+            if let Some(text) = self.imm32_passthrough(pic.as_ref(), vk, lparam.0) {
                 zlog!(
-                    "OnKeyDown vk={}({}) 結束：Shift 字面={:?}",
+                    "OnKeyDown vk={}({}) 結束：IMM32 英文直通 {:?}",
                     vk,
                     vk_label(vk),
                     text
                 );
-                return Ok(self.handle_literal(pic.as_ref(), &text).into());
+                return Ok(self.type_text(pic.as_ref(), vk, text).into());
             }
-            if let Some(chord) = self.bound_chord(vk, lparam.0) {
-                if let Some(key) = keys::chord_key(vk, lparam.0) {
-                    let eaten = self.handle_chord(pic.as_ref(), &key);
-                    if eaten {
-                        self.state.borrow_mut().eaten.insert(vk);
-                    }
-                    zlog!(
-                        "OnKeyDown vk={}({}) 結束：綁定 chord={} eaten={}",
-                        vk,
-                        vk_label(vk),
-                        chord,
-                        eaten
-                    );
-                    return Ok(eaten.into());
-                }
+            if keys::is_pure_modifier(vk) {
+                return Ok(false.into());
             }
-            self.commit_before_host_key(pic.as_ref(), vk, lparam.0, false);
-            self.learn_mode(vk);
-            let literal_fallback = key_tested == Some(true) && {
-                let st = self.state.borrow();
-                !st.composing() && !st.session.english()
-            };
-            let wants = match self.english_key_policy(pic.as_ref(), vk, lparam.0) {
-                Some(EnglishKey::Literal(text)) => {
-                    zlog!(
-                        "OnKeyDown vk={}({}) 結束：英文 Literal={:?}",
-                        vk,
-                        vk_label(vk),
-                        text
-                    );
-                    return Ok(self.type_text(pic.as_ref(), vk, text).into());
-                }
-                Some(EnglishKey::Pass) | None => self.wants_key(vk, lparam.0),
-            };
-            let composing = self.state.borrow().composing();
-            zlog!(
-                "OnKeyDown vk={}({}) wants={} composing={} literal_fallback={}",
-                vk,
-                vk_label(vk),
-                wants,
-                composing,
-                literal_fallback
-            );
-            if !wants {
-                if literal_fallback {
-                    zlog!(
-                        "OnKeyDown vk={}({}) 結束：literal fallback 送出",
-                        vk,
-                        vk_label(vk)
-                    );
+            if self.state.borrow_mut().pre_sent.remove(&vk) {
+                // TestKeyDown 已經為了 commit_first 送出同一個 Key：這一鍵
+                // 交還宿主，不再送第二次。
+                return Ok(false.into());
+            }
+            // TestKeyDown 的 Probe 說引擎不吃這一鍵，也沒有先送出組字：按鍵
+            // 直接交還宿主。英文沒組字時整段輸入都走這條，不會每鍵兩次 IPC。
+            // Shift 例外：引擎要在按下時記時間，單按切換中英靠它。
+            if key_tested == Some(false) && keys::shift_side(vk, lparam.0).is_none() {
+                return Ok(false.into());
+            }
+            let key = keys::host_key(vk, lparam.0);
+            if self.registered_globally(&key) {
+                return Ok(false.into());
+            }
+            // 引擎是唯一的決策者：按鍵按下、字面、快捷鍵、先送出組字全部由
+            // host frontend 回覆的 action 決定。
+            let outcome = self.apply_host(pic.as_ref(), HostEvent::Key(key));
+            if !outcome.available() {
+                // 引擎沒回應：fail-open。TestKeyDown 已經說要吃時把字面直接
+                // 打進文件，按鍵才不會消失。
+                if tested == Some(true) {
                     return Ok(self.type_literal(pic.as_ref(), vk, lparam.0).into());
                 }
-                zlog!(
-                    "OnKeyDown vk={}({}) 結束 wants=false -> 不吃",
-                    vk,
-                    vk_label(vk)
-                );
                 return Ok(false.into());
             }
-            let (vocab, english) = {
-                let st = self.state.borrow();
-                (st.vocab_keys(), st.session.english())
-            };
-            let ctrl = if keys::modifier_down() {
-                self.state.borrow_mut().ctrl_punct_key(vk, lparam.0)
-            } else {
-                None
-            };
-            let convert = self.state.borrow_mut().convert_key(vk);
-            let Some(key) = convert
-                .map(str::to_string)
-                .or_else(|| ctrl.map(str::to_string))
-                .or_else(|| {
-                    self.state
-                        .borrow_mut()
-                        .styled_key(vk, lparam.0, vocab, english)
-                })
-            else {
-                zlog!(
-                    "OnKeyDown vk={}({}) 結束：key=None -> 不吃",
-                    vk,
-                    vk_label(vk)
-                );
-                return Ok(false.into());
-            };
-            zlog!("OnKeyDown vk={}({}) 送引擎 key={}", vk, vk_label(vk), key);
-            let mut eaten = self.handle_key(pic.as_ref(), &key);
-            if !eaten && literal_fallback && !self.state.borrow().composing() {
-                eaten = self.type_literal(pic.as_ref(), vk, lparam.0);
-            }
+            let eaten = outcome.consumed();
             if eaten {
                 self.state.borrow_mut().eaten.insert(vk);
+            } else if tested == Some(true) && {
+                let st = self.state.borrow();
+                !st.composing() && !st.session.english()
+            } {
+                // 引擎回了 Pass 但 TestKeyDown 說吃：字面照舊送進文件。
+                if self.type_literal(pic.as_ref(), vk, lparam.0) {
+                    self.state.borrow_mut().eaten.insert(vk);
+                }
             }
-            zlog!(
-                "OnKeyDown 結束 vk={}({}) key={} eaten={}",
-                vk,
-                vk_label(vk),
-                key,
-                eaten
-            );
+            zlog!("OnKeyDown 結束 vk={}({}) eaten={}", vk, vk_label(vk), eaten);
             Ok(eaten.into())
         })
     }
@@ -3160,13 +2723,17 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             if !self.allowed(pic.as_ref(), "OnKeyUp", wparam.0 as u32) {
                 return Ok(false.into());
             }
-            if let Some(side) = keys::shift_side(wparam.0 as u32, lparam.0) {
-                self.shift_released(side);
-                return Ok(false.into());
+            let vk = wparam.0 as u32;
+            if keys::shift_side(vk, lparam.0).is_some() {
+                // 單按 Shift 切換中英由引擎決定；回覆的 action 一律 Pass
+                // （宿主仍會收到這次 keyup）。
+                let outcome = self.send_host(HostEvent::KeyUp(keys::host_key(vk, lparam.0)));
+                return Ok(outcome.consumed().into());
             }
             // keyup 會消費掉 keydown 記下的「吃掉」：同一個 vk 之後由宿主
             // 正常收到 keydown 時，keyup 不能沿用上一次的記錄。
-            let eaten = self.state.borrow_mut().eaten.remove(&(wparam.0 as u32));
+            let eaten = self.state.borrow_mut().eaten.remove(&vk);
+            self.state.borrow_mut().pre_sent.remove(&vk);
             Ok(eaten.into())
         })
     }
@@ -3223,12 +2790,10 @@ impl ITfCompositionSink_Impl for TextService_Impl {
                 zdebug!("組字由相容層完成，不送取消");
                 return Ok(());
             }
-            let snapshot = self
-                .state
-                .borrow_mut()
-                .session
-                .handle(json!({"type": "cancel"}));
-            log_engine_reply("cancel", &snapshot);
+            // 宿主終止組字：丟掉引擎的組字，不送出（引擎的
+            // `CompositionTerminated` 與按 Escape 同一條路）。
+            let outcome = self.apply_host(None, HostEvent::CompositionTerminated);
+            log_engine_reply("composition_terminated", &outcome.snapshot);
             Ok(())
         })
     }
@@ -3479,7 +3044,7 @@ mod english_key_policy_tests {
         let service = ComObject::new(TextService::new());
         let mut st = service.state.borrow_mut();
         st.session = super::support::session();
-        assert!(st.session.toggle().english, "外殼自己切英文");
+        assert!(st.session.toggle().english(), "外殼自己切英文");
         drop(st);
         service
     }
@@ -3488,9 +3053,12 @@ mod english_key_policy_tests {
         service.state.borrow().session.sent.len()
     }
 
-    /// 英文模式的 printable、Tab、方向鍵、Backspace、Enter 都不得產生任何請求。
+    /// 英文模式的 printable、Tab、方向鍵、Backspace、Enter 都交還宿主。
+    ///
+    /// cutover 後 adapter 一定要問引擎（Probe），所以請求數不再是 0；驗的是
+    /// 「只問、不吃、不送 Key」。
     #[test]
-    fn english_mode_keys_send_zero_requests() {
+    fn english_mode_keys_send_no_key_events() {
         plain_keyboard();
         let service = english_service();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
@@ -3510,7 +3078,19 @@ mod english_key_policy_tests {
             assert!(!tested, "{label} 要交還宿主");
             let eaten = unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap().as_bool();
             assert!(!eaten, "{label} 不得被吃掉");
-            assert_eq!(request_count(&service), 0, "{label} 不得送引擎");
+            if label != "Shift" {
+                // Shift 的按下要讓引擎記時間；其他鍵不得產生 Key 事件。
+                assert!(
+                    service
+                        .state
+                        .borrow()
+                        .session
+                        .sent
+                        .iter()
+                        .all(|op| op != "key"),
+                    "{label} 不得送 Key"
+                );
+            }
         }
         assert!(!service.state.borrow().composing(), "英文模式不建組字");
     }
@@ -3545,8 +3125,8 @@ mod english_key_policy_tests {
         assert!(unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap().as_bool());
         assert_eq!(
             service.state.borrow().session.sent.clone(),
-            vec!["literal".to_string()],
-            "組字中的英文要送 Literal，不是 Key"
+            vec!["probe".to_string(), "key".to_string()],
+            "組字中的英文只送一個 Key 事件"
         );
         let st = service.state.borrow();
         assert!(st.composing(), "切英文不得終止組字");
@@ -3570,7 +3150,11 @@ mod english_key_policy_tests {
             !unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap().as_bool(),
             "OnKeyDown 也要放行"
         );
-        assert_eq!(request_count(&service), 0, "不得送引擎");
+        assert_eq!(
+            service.state.borrow().session.sent.clone(),
+            vec!["probe".to_string()],
+            "只問引擎、不送 Key"
+        );
         hold_shift(false);
     }
 
@@ -3597,44 +3181,68 @@ mod english_key_policy_tests {
         let sent = service.state.borrow().session.sent.clone();
         assert_eq!(
             sent,
-            vec!["key".to_string()],
+            vec!["probe".to_string(), "key".to_string()],
             "英文模式只允許 chord 這一個 Key"
         );
-        assert_eq!(request_count(&service), before + 1);
+        assert_eq!(request_count(&service), before + 2);
         hold_ctrl_alt(false);
     }
 
-    /// Ctrl／Alt／Win 組合鍵直接放行，不送引擎。
+    /// Ctrl／Alt／Win 修飾鍵直接放行：TestKeyDown 不吃、OnKeyDown 不送 Key。
+    ///
+    /// 舊版由外殼的 `english_key_policy` 判斷；cutover 後改問引擎，這一條
+    /// 驗的是 adapter 不會把修飾鍵當成文字送出去。
     #[test]
     fn english_mode_modifiers_pass_through() {
         plain_keyboard();
         let service = english_service();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
-        let decision = service.english_key_policy(Some(&ctx), 0x41, 0x1e);
+        let sink: ITfKeyEventSink = service.to_interface();
+        let (w, l) = (WPARAM(VK_CONTROL.0 as usize), LPARAM(0x1d));
         assert!(
-            matches!(decision, None | Some(EnglishKey::Pass)),
-            "沒有修飾鍵時政策不介入：{decision:?}"
+            !unsafe { sink.OnTestKeyDown(&ctx, w, l) }.unwrap().as_bool(),
+            "修飾鍵要交還宿主"
         );
-        assert_eq!(request_count(&service), 0, "政策是純查詢");
+        assert!(
+            !unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap().as_bool(),
+            "修飾鍵不得被吃掉"
+        );
+        assert_eq!(request_count(&service), 0, "修飾鍵不送 IPC");
     }
 
-    /// F6–F10／Convert 只看 capability，不再需要 legacy 日文輸入模式。
+    /// 組字中的変換鍵（F6–F10／Convert）以 Key 送進引擎。
+    ///
+    /// 哪些変換鍵生效由引擎依 capability 決定（`ht-engine::host::route` 的
+    /// `convert_keys_only_apply_while_composing`）；adapter 只負責送達。
     #[test]
-    fn convert_keys_follow_capability_not_language_mode() {
+    fn composing_convert_key_reaches_the_engine() {
         plain_keyboard();
+        let (_doc, ctx) = super::support::host(super::support::Sync::Run);
         let service = ComObject::new(TextService::new());
-        let mut st = service.state.borrow_mut();
-        st.session = super::support::session();
-        st.session.set_japanese_for_test(true);
-        assert!(!st.session.english(), "不是英文模式");
-        assert_eq!(st.convert_key(0x75), Some("F6"), "VK_F6 要送 core");
-        assert_eq!(
-            st.convert_key(0x1c),
-            Some("Convert"),
-            "VK_CONVERT 要送 core"
+        {
+            let mut st = service.state.borrow_mut();
+            st.session = super::support::session();
+            assert_eq!(st.session.key("s").text(), "ㄋ");
+            st.set_composing_for_test(true);
+        }
+        let sink: ITfKeyEventSink = service.to_interface();
+        let (w, l) = (WPARAM(0x75), LPARAM(0x40));
+        assert!(
+            unsafe { sink.OnTestKeyDown(&ctx, w, l) }.unwrap().as_bool(),
+            "組字中的変換鍵要進引擎"
         );
-        st.session.set_japanese_for_test(false);
-        assert_eq!(st.convert_key(0x75), None, "沒有 capability 就不送");
+        assert!(unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap().as_bool());
+        assert_eq!(
+            service
+                .state
+                .borrow()
+                .session
+                .sent
+                .last()
+                .map(String::as_str),
+            Some("key"),
+            "変換鍵以 Key 送引擎"
+        );
     }
 }
 
@@ -3707,7 +3315,7 @@ mod english_route_tests {
                 let mut st = service.state.borrow_mut();
                 st.session = session;
                 if english {
-                    assert!(st.session.toggle().english, "切到英文模式");
+                    assert!(st.session.toggle().english(), "切到英文模式");
                 }
             }
             let sink: ITfKeyEventSink = service.to_interface();
@@ -3799,13 +3407,13 @@ mod english_route_tests {
         }
     }
 
-    /// 1. 無組字、中文、`a` → engine Key "a"。
+    /// 1. 無組字、中文、`a` → 先問引擎（Probe），再由 Key 開始組字。
     #[test]
     fn chinese_idle_a_sends_key() {
         plain_keyboard();
         let mut rig = Rig::new(false);
         assert!(rig.press_char('a'));
-        assert_eq!(rig.sent(), vec!["key".to_string()]);
+        assert_eq!(rig.sent(), vec!["probe".to_string(), "key".to_string()]);
         assert_eq!(rig.preedit(), "a");
     }
 
@@ -3816,7 +3424,7 @@ mod english_route_tests {
         let mut rig = Rig::new(true);
         assert!(!rig.press_char('a'), "英文沒有組字要交還宿主");
         assert_eq!(rig.host, "a");
-        assert!(rig.sent().is_empty(), "不得送引擎");
+        assert_eq!(rig.sent(), vec!["probe".to_string()], "只問引擎、不送 Key");
         assert!(!rig.composing(), "不建組字");
     }
 
@@ -3832,7 +3440,11 @@ mod english_route_tests {
         );
         hold_shift(false);
         assert_eq!(rig.host, "@");
-        assert!(rig.sent().is_empty(), "不得送引擎");
+        assert!(
+            rig.sent().iter().all(|op| op == "probe"),
+            "英文模式只問引擎、不送 Key：{:?}",
+            rig.sent()
+        );
     }
 
     /// 4. 組字 `hellp`、中文、`@` → 引擎接成字面，preedit `hellp@`。
@@ -3851,9 +3463,12 @@ mod english_route_tests {
         assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
     }
 
-    /// 5. 組字 `hellp`、英文、`a` → Literal "a"，preedit `hellpa`。
+    /// 5. 組字 `hellp`、英文、`a` → 一個 Key 事件，引擎把字面接在組字後。
+    ///
+    /// Literal 還是 Key 由引擎的 `host::route` 決定；adapter 只送一個 Key，
+    /// 並照回覆的畫面更新組字區。
     #[test]
-    fn english_composing_a_sends_literal() {
+    fn english_composing_a_sends_one_key() {
         plain_keyboard();
         let mut rig = Rig::new(false);
         rig.type_chars("hellp");
@@ -3861,8 +3476,12 @@ mod english_route_tests {
         assert!(rig.english(), "Shift 切到英文");
         let before = rig.sent().len();
         assert!(rig.press_char('a'));
-        assert_eq!(rig.sent().last().map(String::as_str), Some("literal"));
-        assert_eq!(rig.sent().len(), before + 1, "只送一個 Literal");
+        assert_eq!(
+            rig.sent()[before..],
+            ["probe".to_string(), "key".to_string()],
+            "只送一個 Key：{:?}",
+            &rig.sent()[before..]
+        );
         assert_eq!(rig.preedit(), "hellpa");
         assert!(rig.composing(), "切英文不得終止組字");
     }
@@ -3877,7 +3496,7 @@ mod english_route_tests {
         hold_shift(true);
         assert!(rig.press_char('A'));
         hold_shift(false);
-        assert_eq!(rig.sent().last().map(String::as_str), Some("literal"));
+        assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
         assert_eq!(rig.preedit(), "hellpA");
     }
 
@@ -3890,7 +3509,7 @@ mod english_route_tests {
         assert_eq!(rig.preedit(), "ㄨㄛ");
         rig.tap_right_shift();
         assert!(rig.press_char('a'));
-        assert_eq!(rig.sent().last().map(String::as_str), Some("literal"));
+        assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
         assert_eq!(rig.preedit(), "ㄨㄛa");
     }
 
@@ -3904,8 +3523,11 @@ mod english_route_tests {
         assert!(rig.english());
         let before = rig.sent().len();
         assert!(rig.press_vk(0x20, 0x39, Some(' ')), "空白要進引擎");
-        assert_eq!(rig.sent().last().map(String::as_str), Some("literal"));
-        assert_eq!(rig.sent().len(), before + 1, "只送一個 Literal");
+        assert_eq!(
+            rig.sent()[before..],
+            ["probe".to_string(), "key".to_string()],
+            "只送一個 Key"
+        );
         assert_eq!(rig.preedit(), "hellp ", "preedit 要追加空白");
     }
 
@@ -3919,7 +3541,7 @@ mod english_route_tests {
         hold_shift(true);
         assert!(rig.press_vk(0x20, 0x39, Some(' ')), "Shift+Space 要進引擎");
         hold_shift(false);
-        assert_eq!(rig.sent().last().map(String::as_str), Some("literal"));
+        assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
         assert_eq!(rig.preedit(), "hellp ", "Shift+Space 也是字面空白");
     }
 
@@ -3930,10 +3552,10 @@ mod english_route_tests {
         let mut rig = Rig::new(true);
         assert!(!rig.press_vk(0x20, 0x39, Some(' ')), "沒有組字要交還宿主");
         assert_eq!(rig.host, " ");
-        assert!(rig.sent().is_empty(), "不得送引擎");
+        assert_eq!(rig.sent(), vec!["probe".to_string()], "只問引擎、不送 Key");
     }
 
-    /// Literal 回 handled=false：只送一筆 literal，不再送 Key，且吃掉這一鍵。
+    /// 引擎拒絕字面：只送一筆 Key、不再重送，且吃掉這一鍵。
     #[test]
     fn english_composing_literal_failure_has_no_second_key() {
         plain_keyboard();
@@ -3941,12 +3563,23 @@ mod english_route_tests {
         rig.type_chars("hellp");
         rig.tap_right_shift();
         let before = rig.sent().len();
-        assert!(rig.press_char('a'), "Literal 失敗也要吃掉這一鍵");
-        assert_eq!(rig.sent().len(), before + 1, "不能再送第二筆 Key");
-        assert_eq!(rig.sent().last().map(String::as_str), Some("literal"));
+        assert!(rig.press_char('a'), "字面被拒也要吃掉這一鍵");
+        assert_eq!(
+            rig.sent()[before..]
+                .iter()
+                .filter(|op| *op == "key")
+                .count(),
+            1,
+            "不能再送第二筆 Key：{:?}",
+            &rig.sent()[before..]
+        );
+        assert_eq!(rig.preedit(), "hellp", "被拒的字面不進組字");
     }
 
-    /// 選單開著按 `1`：走 Key 讓 engine 選第一項，不是字面 `1`。
+    /// 選單／候選窗開著按 `1`：吃掉這一鍵並送進引擎一次。
+    ///
+    /// 是選字還是字面由引擎決定（`ht-engine::host::route` 的
+    /// `menu_open_keeps_number_selection_in_the_engine`）；adapter 只送一個 Key。
     #[test]
     fn english_menu_open_digit_selects_via_key() {
         plain_keyboard();
@@ -3956,11 +3589,18 @@ mod english_route_tests {
         rig.set_navigation(true, true);
         let before = rig.sent().len();
         assert!(rig.press_char('1'), "選單選字要進引擎");
-        assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
-        assert_eq!(rig.sent().len(), before + 1, "只送一個 Key");
+        assert_eq!(
+            rig.sent()[before..]
+                .iter()
+                .filter(|op| *op == "key")
+                .count(),
+            1,
+            "只送一個 Key：{:?}",
+            &rig.sent()[before..]
+        );
     }
 
-    /// 候選窗開著（navigating）按 `1`：同樣走 Key 選字。
+    /// 候選窗開著（navigating）按 `1`：同樣吃掉並送進引擎一次。
     #[test]
     fn english_candidate_window_digit_selects_via_key() {
         plain_keyboard();
@@ -3970,8 +3610,15 @@ mod english_route_tests {
         rig.set_navigation(false, true);
         let before = rig.sent().len();
         assert!(rig.press_char('1'), "候選窗選字要進引擎");
-        assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
-        assert_eq!(rig.sent().len(), before + 1, "只送一個 Key");
+        assert_eq!(
+            rig.sent()[before..]
+                .iter()
+                .filter(|op| *op == "key")
+                .count(),
+            1,
+            "只送一個 Key：{:?}",
+            &rig.sent()[before..]
+        );
     }
 
     /// 8. 組字中 Shift → english=true，preedit／游標不動，0 請求。
@@ -3990,7 +3637,12 @@ mod english_route_tests {
         };
         rig.tap_right_shift();
         assert!(rig.english(), "Shift 只切 english");
-        assert_eq!(rig.sent().len(), before, "Shift 不得送引擎");
+        assert_eq!(
+            rig.sent()[before..],
+            ["probe".to_string(), "keyup".to_string()],
+            "Shift 只送一個 KeyUp：{:?}",
+            &rig.sent()[before..]
+        );
         assert_eq!(rig.preedit(), "hellp", "preedit 不動");
         let st = rig.service.state.borrow();
         assert_eq!(st.session.english_state.text(), text, "組字內容不動");
@@ -4035,7 +3687,12 @@ mod english_route_tests {
         let before = rig.sent().len();
         rig.tap_right_shift();
         assert!(!rig.english(), "再按一次 Shift 切回中文");
-        assert_eq!(rig.sent().len(), before, "切換不得送引擎");
+        assert_eq!(
+            rig.sent()[before..],
+            ["probe".to_string(), "keyup".to_string()],
+            "切換只送一個 KeyUp：{:?}",
+            &rig.sent()[before..]
+        );
         assert_eq!(rig.preedit(), "hellp", "preedit 不動");
         assert!(rig.composing(), "組字仍在");
     }
@@ -4051,7 +3708,11 @@ mod english_route_tests {
             assert!(!rig.press_char(ch), "{ch:?} 要交還宿主");
         }
         assert_eq!(rig.host, "hello");
-        assert!(rig.sent().is_empty(), "5 鍵都不得送引擎");
+        assert!(
+            rig.sent().iter().all(|op| op == "probe" || op == "keyup"),
+            "英文模式不送 Key：{:?}",
+            rig.sent()
+        );
         assert!(!rig.composing(), "英文不建組字");
     }
 
@@ -4087,7 +3748,10 @@ mod english_route_tests {
         hold_caps(false);
         plain_keyboard();
         assert_eq!(rig.preedit(), "你好");
-        assert_eq!(rig.sent(), vec!["key".to_string(); 6]);
+        let expected: Vec<String> = (0..6)
+            .flat_map(|_| ["probe".to_string(), "key".to_string()])
+            .collect();
+        assert_eq!(rig.sent(), expected);
     }
 
     #[test]
@@ -4101,7 +3765,10 @@ mod english_route_tests {
         assert_eq!(rig.preedit(), "台灣");
     }
 
-    /// 組字中按 PgDn：不送 Key 給引擎、先送出組字，按鍵交還宿主。
+    /// 組字中按 PgDn：按鍵交還宿主，但先送出組字。
+    ///
+    /// 引擎的 Probe 回 Pass＋commit_first，adapter 補送同一個 Key 讓引擎
+    /// commit（`commit_before_host`），所以這一鍵在引擎收到一次 Key。
     #[test]
     fn page_down_commits_then_passes_to_host() {
         plain_keyboard();
@@ -4112,59 +3779,40 @@ mod english_route_tests {
         let before = rig.sent().len();
         let tested = rig.press_vk(0x22, scan, None);
         assert!(!tested, "PageDown 不得被輸入法吃掉");
+        let sent = rig.sent();
         assert_eq!(
-            rig.sent().last().map(String::as_str),
-            Some("commit"),
-            "先送出組字：{:?}",
-            rig.sent()
+            sent[before..].iter().filter(|op| *op == "key").count(),
+            1,
+            "只補送一次 Key 讓引擎 commit：{:?}",
+            &sent[before..]
         );
-        assert!(!rig.sent()[before..].contains(&"key".to_string()));
         assert!(!rig.composing(), "送出後結束組字");
     }
 
     /// Caps 只改字母字面；Caps＋Shift 是小寫，數字與標點不受影響。
+    ///
+    /// 舊版另外比對外殼自己算的 `styled_key`（已刪）；字母大小寫的權威値
+    /// 是 [`keys::printable`]，引擎只看到這一組字面。
     #[test]
     fn caps_lock_changes_only_letter_literal_case() {
         plain_keyboard();
         hold_caps(true);
-        let service = ComObject::new(TextService::new());
-        {
-            let mut st = service.state.borrow_mut();
-            st.session = support::session();
-            let a_scan = unsafe { MapVirtualKeyW(0x41, MAPVK_VK_TO_VSC) } as isize;
-            assert_eq!(keys::printable(0x41, a_scan, false).as_deref(), Some("A"));
-            assert_eq!(
-                st.styled_key(0x41, a_scan, false, false).as_deref(),
-                Some("a"),
-                "Caps 的字母路由要用小寫"
-            );
-            hold_shift(true);
-            assert_eq!(
-                keys::printable(0x41, a_scan, false).as_deref(),
-                Some("a"),
-                "Caps＋Shift 是小寫"
-            );
-            assert_eq!(
-                st.styled_key(0x41, a_scan, false, false).as_deref(),
-                Some("a")
-            );
-            hold_shift(false);
-            let one_scan = unsafe { MapVirtualKeyW(0x31, MAPVK_VK_TO_VSC) } as isize;
-            assert_eq!(keys::printable(0x31, one_scan, false).as_deref(), Some("1"));
-            assert_eq!(
-                st.styled_key(0x31, one_scan, false, false).as_deref(),
-                Some("1")
-            );
-            let comma_scan = unsafe { MapVirtualKeyW(0xBC, MAPVK_VK_TO_VSC) } as isize;
-            assert_eq!(
-                keys::printable(0xBC, comma_scan, false).as_deref(),
-                Some(",")
-            );
-            assert_eq!(
-                st.styled_key(0xBC, comma_scan, false, false).as_deref(),
-                Some(",")
-            );
-        }
+        let a_scan = unsafe { MapVirtualKeyW(0x41, MAPVK_VK_TO_VSC) } as isize;
+        assert_eq!(keys::printable(0x41, a_scan, false).as_deref(), Some("A"));
+        hold_shift(true);
+        assert_eq!(
+            keys::printable(0x41, a_scan, false).as_deref(),
+            Some("a"),
+            "Caps＋Shift 是小寫"
+        );
+        hold_shift(false);
+        let one_scan = unsafe { MapVirtualKeyW(0x31, MAPVK_VK_TO_VSC) } as isize;
+        assert_eq!(keys::printable(0x31, one_scan, false).as_deref(), Some("1"));
+        let comma_scan = unsafe { MapVirtualKeyW(0xBC, MAPVK_VK_TO_VSC) } as isize;
+        assert_eq!(
+            keys::printable(0xBC, comma_scan, false).as_deref(),
+            Some(",")
+        );
         hold_caps(false);
         plain_keyboard();
     }
@@ -4580,7 +4228,7 @@ mod composition_state_tests {
         plain_keyboard();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
         let service = service_with_session();
-        assert!(service.state.borrow_mut().session.toggle().english);
+        assert!(service.state.borrow_mut().session.toggle().english());
         let sink: ITfKeyEventSink = service.to_interface();
         for (menu, navigating, label) in [(false, true, "候選窗"), (true, false, "選單")] {
             {
@@ -4590,10 +4238,11 @@ mod composition_state_tests {
             }
             let before = service.state.borrow().session.sent.len();
             assert!(press(&sink, &ctx, VK_A, A_SCAN), "{label} 開著時要吃鍵");
+            let tail = service.state.borrow().session.sent[before..].to_vec();
             assert_eq!(
-                service.state.borrow().session.sent[before],
-                "key",
-                "{label} 開著時英文 printable 要走 Key"
+                tail.iter().filter(|op| *op == "key").count(),
+                1,
+                "{label} 開著時英文 printable 要送一個 Key：{tail:?}"
             );
         }
     }

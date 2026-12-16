@@ -53,6 +53,10 @@ Windows 的 `--socket` 只取最後一段，掛到 `\\.\pipe\`；`--supervise` �
 的 `{"op":"toggle"}`（委派到 HostSession 切換中英，回 `State`）。握手只接受
 版本 8。
 
+`ht-tsf` 自版本 8 起只用 `host` op：按鍵探測／按下／放開、焦點、候選點選、
+停頓與中英切換都是 `HostEvent`，回應的 `HostFrame` 是唯一決策來源；adapter
+不再自己判斷哪個鍵要送、要不要先送出組字，也不再自己保存中英模式。
+
 版本 7 是不相容變更：刪除 `restore` op。使用者決定不做 crash 後的組字恢復：
 引擎重連時外殼把目前的組字 commit 給應用程式再清空（與失焦同一語意），
 之後的按鍵從新 session 開始。舊外殼送的 `restore` 訊框由 `unknown` 接住並回

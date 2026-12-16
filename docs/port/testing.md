@@ -261,10 +261,24 @@ preedit／游標／候選文字／commit，都不看 `cost`。
 
 ## host frontend trace（Linux 先紅）
 
-`crates/ht-engine/src/host/` 是 engine 自己的 host frontend：TSF 之後只做
-adapter，按鍵路由、gating、中英模式與呈現資料都在 engine 內。它的 trace
-測試放在 repo 的 `testdata/host/traces/*.json`，每個檔案是一串 host 事件加
-每一步的預期（決策、preedit、候選、highlight、commit）。
+`crates/ht-engine/src/host/` 是 engine 自己的 host frontend：TSF 只做
+adapter，按鍵路由、gating、中英模式與呈現資料都在 engine 內（cutover 已
+完成，`crates/ht-tsf/src/route.rs`、`chord.rs` 與 `service.rs` 的本地決策
+已刪）。它的 trace 測試放在 repo 的 `testdata/host/traces/*.json`，每個檔案
+是一串 host 事件加每一步的預期（決策、preedit、候選、highlight、commit）。
+
+adapter 這一側的測試分兩層：`ht-tsf` 的 `session.rs` 測試在 Linux 跑（假
+引擎 `toy_response` 認得 `host` op）；COM 回呼的測試（`service.rs` 的
+`english_route_tests`、`imm32_order_tests`、`focus_host_tests`、
+`privacy_host_tests`）只在 Windows 編，Linux 只做 `--target
+x86_64-pc-windows-msvc` 的型別檢查。這些測試用 `t8a_support.rs` 的
+`Scripted` 假引擎，它同樣實作 `host` op 的最小路由；真正的決策仍以
+`ht-engine` 的 route／session 測試為準，adapter 測試只驗「送哪個事件、什麼
+順序、套用到文件的结果」。
+
+只改 `ht-tsf` 時，Linux 這一半可以照常 `scripts/test-plan.sh --run`；Windows
+那一半只能靠 CI 的 `windows-msvc`／`test-windows` job，回報要寫明哪些只是
+型別檢查。
 
 使用者實機回報 bug 時，先加一個 trace 讓它在 Linux 變紅，再改引擎：
 
