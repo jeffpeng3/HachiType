@@ -349,6 +349,106 @@ fn corpus_no_expect_still_runs_and_reports_document() {
 }
 
 #[test]
+fn corpus_accepts_zh_word_committed_from_preedit() {
+    let Some(data) = require_data() else {
+        return;
+    };
+    // 「你好」是詞庫詞：候選窗只列最後一個音節（首選 好），但 Enter 送出的
+    // 是整段 preedit「你好」。引擎送得出來就要算成功，不能判失敗。
+    let text = "你好";
+    let mut backend = in_process(&data);
+    let (report, fixtures) = generate(&mut backend, &data, text, &options(true));
+    assert_eq!(report.segments, 1, "{}", report.render());
+    assert_eq!(report.failed, 0, "{}", report.render());
+    assert_eq!(report.ok, 1, "{}", report.render());
+    let chunk = &report.entries[0].chunks[0];
+    assert_eq!(chunk.kind, "zh");
+    assert_eq!(chunk.target, "你好");
+    assert_eq!(chunk.method, "zhuyin");
+    // 不是從候選清單選的：first_choice／selected_index 都是 None。
+    assert_eq!(chunk.first_choice, None, "{}", report.render());
+    assert_eq!(chunk.selected_index, None);
+    assert!(
+        chunk.candidate_count.is_some_and(|count| count > 0),
+        "{chunk:?}"
+    );
+    assert_eq!(chunk.keys.last().map(String::as_str), Some("Enter"));
+    assert!(report.non_first_choice().is_empty(), "{}", report.render());
+
+    assert_eq!(fixtures.len(), 1);
+    let (_, fixture) = &fixtures[0];
+    assert_eq!(fixture.expect_document.as_deref(), Some("你好"));
+    assert!(
+        fixture.steps.iter().all(|step| step.select.is_none()),
+        "{:?}",
+        fixture.steps
+    );
+    let case = run_fixture(&mut *backend, fixture, Path::new("."));
+    assert!(case.ok(), "{}", case.render(true));
+    assert_eq!(case.document, "你好");
+}
+
+#[test]
+fn corpus_handles_ascii_plus_and_unicode_fallback_chars() {
+    let Some(data) = require_data() else {
+        return;
+    };
+    // 字面 '+' 不能因為是修飾鍵分隔符就失敗；前導表沒有的全形／其他字元
+    // （＋、😀、——）要能走到 Unicode 前導，不能被探測鍵的錯誤卡住。
+    let text = "a+b\n＋\n😀\n——";
+    let mut backend = in_process(&data);
+    let (report, fixtures) = generate(&mut backend, &data, text, &options(true));
+    assert_eq!(report.segments, 4, "{}", report.render());
+    assert_eq!(report.failed, 0, "{}", report.render());
+    assert_eq!(report.ok, 4, "{}", report.render());
+    assert_eq!(fixtures.len(), 4);
+    let docs: Vec<&str> = fixtures
+        .iter()
+        .filter_map(|(_, fixture)| fixture.expect_document.as_deref())
+        .collect();
+    for want in ["a+b", "＋", "😀", "——"] {
+        assert!(
+            docs.contains(&want),
+            "缺 {want:?}：{docs:?}\n{}",
+            report.render()
+        );
+    }
+    // ASCII 的 '+' 是字面按鍵（token 就是 "+"）。
+    let plus = report.entries[0]
+        .chunks
+        .iter()
+        .find(|chunk| chunk.target == "a+b")
+        .expect("a+b chunk");
+    assert_eq!(plus.kind, "ascii");
+    assert!(plus.keys.iter().any(|key| key == "+"), "{:?}", plus.keys);
+    // 「😀」「—」不是前導表裡的字元（或前導不產生），要走 unicode 前導。
+    let emoji = report.entries[2]
+        .chunks
+        .iter()
+        .find(|chunk| chunk.target == "😀")
+        .expect("😀 chunk");
+    assert_eq!(emoji.method, "unicode", "{}", report.render());
+    assert!(emoji.keys.iter().any(|key| key == "u"), "{:?}", emoji.keys);
+    let dashes = &report.entries[3];
+    assert_eq!(dashes.chunks.len(), 2, "{}", report.render());
+    for chunk in &dashes.chunks {
+        assert_eq!(chunk.target, "—");
+        assert_eq!(chunk.method, "unicode", "{}", report.render());
+    }
+
+    for (_, fixture) in &fixtures {
+        fixture.validate(None).expect("fixture 格式");
+        let case = run_fixture(&mut *backend, fixture, Path::new("."));
+        assert!(
+            case.ok(),
+            "fixture {}:\n{}",
+            fixture.name,
+            case.render(true)
+        );
+    }
+}
+
+#[test]
 fn corpus_plan_kinds_cover_expected_languages() {
     // 真的資料根：確認 planner 把中英日標點分到正確的種類（不開引擎）。
     let Some(data) = require_data() else {

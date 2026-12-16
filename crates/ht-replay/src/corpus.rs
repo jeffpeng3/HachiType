@@ -1152,42 +1152,58 @@ impl<'a> SegmentWriter<'a> {
                 failures.push(format!("讀音 {reading}：{}", apply_err.unwrap_or_default()));
                 continue;
             };
-            let Some(index) = obs.candidates.iter().position(|c| c == target) else {
-                let detail = format!(
-                    "讀音 {reading} 打完候選窗沒有「{target}」（候選 {}、preedit {:?}）",
-                    summarize(&obs.candidates),
-                    obs.preedit
-                );
-                self.reset_composition()?;
-                failures.push(detail);
-                continue;
+            let index = match obs.candidates.iter().position(|c| c == target) {
+                Some(index) => Some(index),
+                // 詞面不在候選窗，但組字顯示（preedit）已經就是目標，例如
+                // 「你好」：候選窗只列最後一個音節，Enter 送出的是整段 preedit。
+                None if obs.preedit == target => None,
+                None => {
+                    let detail = format!(
+                        "讀音 {reading} 打完候選窗沒有「{target}」、preedit 也不是目標（候選 {}、preedit {:?}）",
+                        summarize(&obs.candidates),
+                        obs.preedit
+                    );
+                    self.reset_composition()?;
+                    failures.push(detail);
+                    continue;
+                }
             };
             let candidate_count = obs.candidates.len();
             let candidates = obs.candidates.clone();
-            let (first_choice, selected_index) = if index == 0 {
-                self.commit_enter(target, &mut record, Some("首選：Enter 送出".to_string()))?;
-                (Some(true), None)
-            } else {
-                let (selection, _) = self.select_candidate(
-                    index,
-                    target,
-                    &mut record,
-                    Some(format!("非首選：選第 {index} 項")),
-                )?;
-                (Some(false), Some(selection.index))
-            };
             let mut keys: Vec<String> = tokens.clone();
-            if index == 0 {
-                keys.push("Enter".to_string());
-            } else {
-                keys.push(format!("select:{index}"));
-                if !record
-                    .last()
-                    .is_some_and(|step| step.key.as_deref() == Some("Enter"))
-                {
+            let (first_choice, selected_index) = match index {
+                Some(0) => {
+                    self.commit_enter(target, &mut record, Some("首選：Enter 送出".to_string()))?;
                     keys.push("Enter".to_string());
+                    (Some(true), None)
                 }
-            }
+                Some(index) => {
+                    let (selection, _) = self.select_candidate(
+                        index,
+                        target,
+                        &mut record,
+                        Some(format!("非首選：選第 {index} 項")),
+                    )?;
+                    keys.push(format!("select:{index}"));
+                    if !record
+                        .last()
+                        .is_some_and(|step| step.key.as_deref() == Some("Enter"))
+                    {
+                        keys.push("Enter".to_string());
+                    }
+                    (Some(false), Some(selection.index))
+                }
+                None => {
+                    // preedit 即目標：Enter 直接送出整段組字（不經候選項）。
+                    self.commit_enter(
+                        target,
+                        &mut record,
+                        Some("preedit 即目標：Enter 送出".to_string()),
+                    )?;
+                    keys.push("Enter".to_string());
+                    (None, None)
+                }
+            };
             self.steps.append(&mut record);
             return Ok(ChunkReport {
                 kind: ChunkKind::Zh.name().to_string(),
@@ -1292,14 +1308,14 @@ impl<'a> SegmentWriter<'a> {
                         (Some(false), Some(selection.index))
                     }
                     None => {
-                        // preedit 直接就是目標（かな顯示）：Enter 送出。
+                        // preedit 直接就是目標（かな顯示）：Enter 送出，不經候選項。
                         self.commit_enter(
                             target,
                             &mut record,
                             Some("preedit 即目標：Enter 送出".to_string()),
                         )?;
                         used_keys.push("Enter".to_string());
-                        (Some(true), None)
+                        (None, None)
                     }
                 };
                 self.steps.append(&mut record);
@@ -1546,11 +1562,23 @@ impl<'a> SegmentWriter<'a> {
     fn discover_punct_plan(&mut self, ch: char) -> Result<Option<PunctPlan>, String> {
         for key in guess_prefix_keys(ch) {
             let key_text = key.to_string();
-            // 單一前導：`` ` `` ＋ key。
-            let _ = self.probe(&Action::Key(
-                crate::token::KeyToken::parse("`").expect("backtick token"),
-            ))?;
-            let obs = self.apply_token(&key_text)?;
+            // 單一前導：`` ` `` ＋ key。探測鍵個別失敗（例如某些鍵引擎不收）
+            // 只跳過該鍵，不能讓整個探測失敗——否則 Unicode 後備永遠到不了。
+            let backtick = match crate::token::KeyToken::parse("`") {
+                Ok(token) => token,
+                Err(_) => continue,
+            };
+            if self.probe(&Action::Key(backtick)).is_err() {
+                let _ = self.reset_composition();
+                continue;
+            }
+            let obs = match self.apply_token(&key_text) {
+                Ok(obs) => obs,
+                Err(_) => {
+                    let _ = self.reset_composition();
+                    continue;
+                }
+            };
             if obs.preedit == ch.to_string() {
                 self.reset_composition()?;
                 return Ok(Some(PunctPlan {

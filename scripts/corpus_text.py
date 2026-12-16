@@ -249,7 +249,7 @@ def fetch_url(url):
     except OSError as err:
         raise CorpusTextError("抓取 %s 失敗：%s" % (url, err))
     warnings = []
-    text = decode_html(data, content_type, warnings)
+    text = extract_text(decode_html(data, content_type, warnings))
     for warning in warnings:
         print("corpus_text：%s" % warning, file=sys.stderr)
     return text

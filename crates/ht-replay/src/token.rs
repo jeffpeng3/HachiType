@@ -99,6 +99,17 @@ impl KeyToken {
         if token.is_empty() {
             return Err("空的按鍵 token".to_string());
         }
+        // 加號本身也是修飾鍵分隔符：單獨一個 `+` 就是按加號（`Ctrl++` 這種
+        // 寫法仍不支援，拆出空部件照樣報錯）。
+        if token == "+" {
+            return Ok(Self {
+                named: None,
+                text: Some('+'),
+                modifiers: Modifiers::NONE,
+                caps: false,
+                keypad: false,
+            });
+        }
         let mut parts: Vec<&str> = token.split('+').collect();
         // `Ctrl++` 之類寫法不支援；拆出空部件就是錯字。
         if parts.iter().any(|part| part.is_empty()) {
@@ -304,6 +315,11 @@ mod tests {
         assert_eq!(token.to_host_key(), HostKey::char('h'));
         let token = KeyToken::parse("3").expect("3");
         assert_eq!(token.to_host_key(), HostKey::char('3'));
+        // `+` 是修飾鍵分隔符，但單獨一個 `+` 是字面加號。
+        let token = KeyToken::parse("+").expect("+");
+        assert_eq!(token.to_host_key(), HostKey::char('+'));
+        assert_eq!(KeyToken::token_for_char('+'), "+");
+        assert!(KeyToken::parse("Ctrl++").is_err(), "Ctrl++ 仍不支援");
     }
 
     #[test]

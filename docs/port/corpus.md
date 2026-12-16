@@ -136,6 +136,11 @@ a..b）`）。換行本身不進任何 fixture 的文件（每段一份 fixture�
 - 一個詞面可能有多個讀音（多音字／詞）：**不猜**，依檔案順序逐一送進引擎，
   選第一個「候選窗真的出現目標字面」的讀音；全部失敗就把每個讀音的原因列成
   該段失敗原因。找不到詞／字讀音也是明確失敗（`lexicon` 缺檔則整支工具報錯）。
+- 多字詞（例：`你好` ㄋㄧˇ ㄏㄠˇ）的候選窗常常只列最後一個音節（首選 `好`），
+  整段詞面是在 preedit 裡、`Enter` 送出 preedit：這種「`preedit == target`」跟
+  `ja` 一樣算成功，送 `Enter` 後驗證文件；`first_choice`／`selected_index` 都記
+  `null`（不是從候選清單選的），`candidate_count`／`candidates` 照實記下，不加
+  `select` step。只有候選窗與 preedit 都沒有目標才失敗。
 
 ### 日文：mozc 字典（`mozc-*/dictionary*.txt`）
 
@@ -177,8 +182,14 @@ a..b）`）。換行本身不進任何 fixture 的文件（每段一份 fixture�
   `` `[`` 的第一項是 `［`、第二項 `「`）」的方案；試出來的方案在整次產生
   流程快取，所以與引擎當下鍵位一定一致。前導變體若目標不是第一項，就是一
   筆非首選紀錄並在 fixture 加 `select` step（例：`「` 是 index 1，首選 `［`）。
+- 探測時某個鍵若被引擎拒絕（或 token 解析失敗）只**跳過該鍵**繼續試下一個，
+  不會讓整個探測失敗——否則前導表沒有的字永遠到不了 Unicode 後備。
+- 字面加號 `+` 是合法的單一按鍵 token（`KeyToken::parse("+")` 視為 `HostKey::char('+')`；
+  `Ctrl++` 這類串法仍不支援）。所以 ASCII 段的 `a+b`、前導探測鍵裡的 `+` 都
+  正常。
 - 前導表沒有的標點或 `other` 字元：改用反引號 Unicode 前導
-  （`` `u<hex>Space``，例：`` `u306eSpace`` → `の`），報告註明。
+  （`` `u<hex>Space``，例：`` `u306eSpace`` → `の`、`😀`→`` `u1f600Space``），
+  報告註明。`＋`（全形加號）、`😀`、`——` 都會落到這條路。
 
 ## 候選清單與非首選紀錄
 
@@ -248,13 +259,20 @@ cargo nextest run -p ht-replay --test corpus_e2e
 uv run python scripts/test_corpus_text.py
 ```
 
-`crates/ht-replay/tests/corpus_e2e.rs` 驗：中／英／標點的 fixture 產生 → 每
-份 `Fixture::validate` ＋穩定格式 round-trip → `run_fixture`（in-process）
+`crates/ht-replay/tests/corpus_e2e.rs` 驗：中／英／標點的 fixture 產生 →
+每份 `Fixture::validate` ＋穩定格式 round-trip → `run_fixture`（in-process）
 通過且 `expected_document` 等於 segment；`紫`（首選 `子`）產生
-`first_choice=false`、`selected_index=4`、`select` step 且重播通過；`今日は、`
+`first_choice=false`、`selected_index=4`、`select` step 且重播通過；`「」`
+前導變體 index 1 的 `select` step；`你好` 以 preedit 送出成功（`first_choice`
+`null`、無 `select` step、重播文件是 `你好`）；`a+b`／`＋`／`😀`／`——`
+全部成功（`+` 字面按鍵、`😀` 與 `—` 走 `unicode` 前導）且重播通過；`今日は、`
 用 mozc 讀音 `きょう`；`の` 讀音鍵被混打當注音 → Unicode 後備、`--ja-fallback
 fail` 時該段失敗且不寫檔；`𠀀`（lexicon 沒有）失敗且不寫假通過；
 `--no-expect` 仍跑引擎、文件等於原 segment。
+
+`scripts/test_corpus_text.py` 另外用本機 `http.server`（`127.0.0.1`、port 0，
+不連外網）測 `--url` 成功路徑：`fetch_url()` 與 CLI `url` 都回傳抽好的可見
+文字，不是原始 HTML。
 
 ## 限制／已知取捨
 

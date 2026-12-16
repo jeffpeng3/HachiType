@@ -4,11 +4,13 @@
 跑法：uv run python scripts/test_corpus_text.py
 """
 
+import http.server
 import importlib.util
 import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -80,6 +82,63 @@ class DecodeTest(unittest.TestCase):
         warnings = []
         corpus_text.decode_html(broken, None, warnings)
         self.assertTrue(any("容錯" in w or "解不開" in w for w in warnings), warnings)
+
+
+class _SampleHandler(http.server.BaseHTTPRequestHandler):
+    body = SAMPLE_HTML.encode("utf-8")
+
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 的介面
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(self.body)))
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *_args):
+        pass
+
+
+class FetchUrlTest(unittest.TestCase):
+    """`--url` 成功路徑用本機 http.server（不連外網）。"""
+
+    def test_fetch_url_extracts_visible_text(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SampleHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d/page.html" % server.server_address[1]
+            text = corpus_text.fetch_url(url)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        # 抽出來的是可見文字，不是原始 HTML。
+        self.assertNotIn("<", text)
+        self.assertNotIn("DOCTYPE", text)
+        self.assertIn("今天的天氣", text)
+        self.assertIn("早安，世界！& 你好 朋友。", text)
+        self.assertNotIn("不該出現", text)
+        self.assertTrue(text.endswith("\n"))
+
+    def test_cli_url_mode_writes_extracted_text(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SampleHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = "http://127.0.0.1:%d/page.html" % server.server_address[1]
+            run = subprocess.run(
+                [sys.executable, str(HERE / "corpus_text.py"), "url", url],
+                capture_output=True,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr.decode("utf-8", "replace"))
+        text = run.stdout.decode("utf-8")
+        self.assertNotIn("<", text)
+        self.assertIn("今天的天氣", text)
+        self.assertNotIn("不該出現", text)
 
 
 class FetchErrorTest(unittest.TestCase):
