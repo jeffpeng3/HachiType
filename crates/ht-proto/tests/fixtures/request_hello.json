@@ -1,5 +1,5 @@
 {
   "op": "hello",
-  "protocol": 7,
+  "protocol": 8,
   "client": "ht-tsf/0.1.0"
 }

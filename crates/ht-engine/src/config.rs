@@ -172,6 +172,14 @@ pub struct EffectiveSettings {
     pub emoji_shortcut: String,
     /// Shift＋符號打半形。
     pub shift_symbol_halfwidth: bool,
+    /// Shift＋空白是否由 host frontend 先送引擎（風格規則不是 `disabled`）。
+    pub shift_space: bool,
+    /// 引擎是否認得 #123 的新鍵名（Shift＋方向鍵／刪除鍵）。
+    ///
+    /// 這是引擎能力投影，不是 health 字串；host frontend 直接讀這個值。
+    pub vocab_keys: bool,
+    /// 引擎認得的 Ctrl＋標點字元清單（`host` 路由查表用）。
+    pub ctrl_punctuation_keys: String,
     /// 快捷鍵綁定；`bindings` 是正規化後的字串表，供協定回報。
     pub keybinds: Keybinds,
     /// action → 正規化 chord；由 `keybinds` 推導。
@@ -195,6 +203,7 @@ pub fn effective(settings: &Settings, overrides: &Overrides, goos: &str) -> Effe
     .to_string();
     let neural = ja_neural_mode != settings::JA_NEURAL_OFF;
     let punct_mark = settings.punctuation.then_some('，');
+    let rules = settings.profile_rules(goos);
     EffectiveSettings {
         mode,
         ja_only: settings.japanese(),
@@ -218,9 +227,12 @@ pub fn effective(settings: &Settings, overrides: &Overrides, goos: &str) -> Effe
         selection_keys: settings.selection_keys.clone(),
         emoji_shortcut: settings.emoji_shortcut.clone(),
         shift_symbol_halfwidth: settings.shift_symbol_halfwidth,
+        shift_space: matches!(rules.shift_space.as_str(), "fullwidth" | "space" | "single"),
+        vocab_keys: true,
+        ctrl_punctuation_keys: ",.';?!:()".to_string(),
         keybinds: settings.keybinds.clone(),
         bindings: settings.keybinds.bindings().unwrap_or_default(),
-        rules: settings.profile_rules(goos),
+        rules,
     }
 }
 

@@ -4,6 +4,7 @@
 //! 欄位區分。回應一律是完整快照，wrapper 不需要自己保存組字狀態。
 
 pub mod frame;
+pub mod host;
 pub mod message;
 
 use std::collections::BTreeMap;
@@ -11,6 +12,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use frame::{DEFAULT_MAX_FRAME, HEADER_LEN, MAX_FRAME_LIMIT};
+pub use host::{
+    FieldClass, FocusObs, HostAction, HostEvent, HostFrame, HostKey, KeySource, Modifiers,
+    NamedKey, ShiftSide,
+};
 pub use ht_core::candidate;
 pub use ht_core::candidate::CandidateSource;
 pub use ht_core::candidate_layout;
@@ -44,12 +49,19 @@ pub use message::{read_message, read_payload, write_message, FrameReader};
 /// 版本 7 是不相容變更：刪除 `restore` op。使用者決定不做 crash 後的組字
 /// 恢復：引擎重連時外殼把目前的組字 commit 給應用程式再清空（與失焦同一
 /// 語意），之後的按鍵從新 session 開始。舊外殼送的 `restore` 訊框由
-/// [`Request::Unknown`] 接住並回 `UnknownOp`。握手只接受版本 7。
+/// [`Request::Unknown`] 接住並回 `UnknownOp`。
+///
+/// 版本 8 新增 host frontend 協定：`host` op 帶原始 [`HostEvent`]（按鍵、
+/// keyup、probe、焦點、候選點選、停頓、切換、組字終止／改寫），回應是
+/// [`Response::Host`]（[`HostFrame`]：action／committed／revision／english
+/// 與既有的 `Response::State`）。host wire 型別搬到這個共用下層，避免
+/// `ht-proto` ↔ `ht-engine` 循環依賴。同時恢復舊 wrapper 的 `toggle` op
+/// （委派到 HostSession 切換中英）。握手只接受版本 8。
 ///
 /// 0c adapter 的擴充 op（見 [`Request`]）自版本 3 起提供：新 op
 /// 都是獨立 variant，既有 hello／key／toggle／snapshot／commit 的 JSON 形狀
 /// 完全不變；不認識新 op 的舊引擎由 [`Request::Unknown`] 收下並回 `UnknownOp`。
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// `literal` op 一次最多附加的位元組數；超過由引擎回 `ok=false`。
 pub const MAX_LITERAL_BYTES: usize = 256;
@@ -323,6 +335,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_zero_u64")]
         session: u64,
     },
+    /// host frontend 事件：原始按鍵與非按鍵事件，由引擎的 `HostSession`
+    /// 決定路由與畫面，回應是 [`Response::Host`]。
+    Host {
+        /// 要處理的事件（wire 形狀見 [`HostEvent`]）。
+        event: HostEvent,
+    },
+    /// 舊 wrapper 的中英切換 op；委派到 HostSession 切換模式並回目前狀態。
+    Toggle,
     /// 取得目前組字狀態。
     Snapshot,
     /// 送出目前的組字結果。
@@ -520,6 +540,11 @@ pub enum Response {
         /// 新引擎一定送目前值；`Some(false)` 與「沒送」在線上有區別。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output_simplified: Option<bool>,
+    },
+    /// host frontend 的結果：adapter 要做的事與要畫的畫面。
+    Host {
+        /// 決策與畫面（[`HostFrame`]）。
+        frame: Box<HostFrame>,
     },
     /// 一次提交的結果。
     Committed {
@@ -812,6 +837,7 @@ impl Response {
                 }
                 Ok(())
             }
+            Self::Host { frame } => frame.validate(),
             Self::Committed { post_state, .. } => {
                 if let Some(state) = post_state {
                     if !matches!(**state, Self::State { .. }) {
@@ -843,6 +869,7 @@ impl Response {
             Self::State {
                 output_simplified, ..
             } => *output_simplified = Some(on),
+            Self::Host { frame } => frame.state.set_output_simplified(on),
             Self::Committed {
                 post_state: Some(post_state),
                 ..
@@ -866,14 +893,18 @@ mod tests {
             client: "test".into(),
         };
         let text = serde_json::to_string(&hello).unwrap();
-        assert_eq!(text, r#"{"op":"hello","protocol":7,"client":"test"}"#);
+        assert_eq!(text, r#"{"op":"hello","protocol":8,"client":"test"}"#);
         assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), hello);
     }
 
     #[test]
-    fn toggle_op_is_unknown() {
+    fn toggle_op_round_trips_as_legacy_compat() {
         let request: Request = serde_json::from_str(r#"{"op":"toggle"}"#).unwrap();
-        assert_eq!(request, Request::Unknown);
+        assert_eq!(request, Request::Toggle);
+        assert_eq!(
+            serde_json::to_string(&Request::Toggle).unwrap(),
+            r#"{"op":"toggle"}"#
+        );
     }
 
     #[test]
@@ -894,6 +925,10 @@ mod tests {
             Request::Commit,
             Request::Idle { session: 0 },
             Request::OutputSimplified { on: false },
+            Request::Host {
+                event: HostEvent::Idle,
+            },
+            Request::Toggle,
         ] {
             assert!(request.requires_hello(), "{request:?} 應要求握手");
         }
@@ -925,10 +960,10 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_is_seven() {
+    fn protocol_version_is_eight() {
         assert_eq!(
-            PROTOCOL_VERSION, 7,
-            "版本 7 刪除 restore op：斷線時外殼把組字 commit 給應用程式；握手只接受 7"
+            PROTOCOL_VERSION, 8,
+            "版本 8 新增 host op／HostFrame，並恢復舊 wrapper 的 toggle op；握手只接受 8"
         );
     }
 
@@ -1472,7 +1507,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&hello).unwrap(),
-            r#"{"op":"hello","protocol":7,"client":"old"}"#
+            r#"{"op":"hello","protocol":8,"client":"old"}"#
         );
     }
 
@@ -1593,7 +1628,7 @@ mod tests {
         let text = serde_json::to_string(&ready).unwrap();
         assert_eq!(
             text,
-            r#"{"op":"ready","protocol":7,"engine":"ht-engine 0.1.0","session":7}"#
+            r#"{"op":"ready","protocol":8,"engine":"ht-engine 0.1.0","session":7}"#
         );
         assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), ready);
     }

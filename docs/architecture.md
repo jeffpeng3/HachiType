@@ -57,7 +57,7 @@ workspace 目前 22 個成員：`ht-core`、`ht-testdata`、`ht-data`、`ht-infe
 | `ht-ja` | Jinen、SentencePiece tokenizer、模型 manifest | 解碼排序、個人化、session |
 | `ht-zh` | 中文注音選字模型的 forward 與量化權重載入 | 解碼排序、個人化、session、轉檔 |
 | `ht-modelgen` | ONNX → fp32 safetensors → GGUF 的建置期轉檔與 `candle-zh-check` 用的工具函式 | 推論；`ht-engine` 的依賴樹不包含它 |
-| `ht-proto` | v7 訊框、請求／回應列舉、版本握手、錯誤碼、候選明細 | 組字狀態 |
+| `ht-proto` | v8 訊框、請求／回應列舉、版本握手、錯誤碼、候選明細 | 組字狀態 |
 | `ht-platform` | `InputHost`、`HostEvent`、`Clock`、`Scheduler` 的語意契約 | 任何視窗或 OS handle |
 | `ht-engine` | 每條連線的請求迴圈、握手、資料與模型載入、把按鍵交給 `Session`、個人學習檔載入與 flush | 轉換邏輯 |
 | `ht-eval` | 題庫 loader、top-1／top-10／邊界／延遲指標、`Report`、gate | 引擎與資料載入 |

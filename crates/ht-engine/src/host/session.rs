@@ -7,6 +7,8 @@
 //! 這裡不做任何平台動作：不開組字、不畫候選窗、不碰 TSF。adapter 的工作是
 //! 「把原始按鍵送進來、把 Frame 畫出來、把 `committed` 寫進文件」。
 
+use std::ops::{Deref, DerefMut};
+
 use ht_core::session::Session;
 use ht_core::{KeyCode, Snapshot};
 use ht_proto::Response;
@@ -154,16 +156,20 @@ impl HostSession {
             HostEvent::KeyUp(key) => self.handle_key_up(&key),
             HostEvent::Probe(key) => {
                 let probe = self.probe(&key);
-                self.event_frame(
-                    Route::None,
-                    if probe.consumed {
+                // Probe 只問答案，不改畫面也不推進 revision；否則畫面開著的
+                // 候選點選（帶回同一個 revision）會被一次探測作廢。
+                Frame {
+                    route: Route::None,
+                    action: if probe.consumed {
                         HostAction::Consume
                     } else {
                         HostAction::Pass
                     },
-                    None,
-                    self.state_response(Some(probe.consumed)),
-                )
+                    committed: None,
+                    state: self.state_response(Some(probe.consumed)),
+                    revision: self.revision,
+                    english: self.english,
+                }
             }
             HostEvent::Focus(obs) => self.focus(obs),
             HostEvent::Select { revision, id } => self.select(revision, id),
@@ -193,14 +199,18 @@ impl HostSession {
                 } else {
                     None
                 };
-                self.event_frame(
-                    route,
-                    HostAction::Pass,
-                    committed,
-                    self.state_response(Some(false)),
-                )
+                let state = match &committed {
+                    Some(text) => {
+                        Response::state_with_committed(self.presented.clone(), Some(false), text)
+                    }
+                    None => self.state_response(Some(false)),
+                };
+                self.event_frame(route, HostAction::Pass, committed, state)
             }
             Route::Literal { text } => {
+                // 與管線 `Request::Literal` 一致：字面不是羅馬字事件，日文
+                // lane grace 不能跨過它。
+                self.core.clear_ja_lane_grace();
                 self.presented = self.core.literal(&text);
                 // 字面已經接進組字；英文 printable 只有這一條路徑，引擎就算
                 // 沒處理也不能交還宿主（否則同一鍵會被打進文件兩次）。
@@ -258,6 +268,9 @@ impl HostSession {
 
     /// 放開（`OnKeyUp`）：只有單按 Shift 切換中英。
     ///
+    /// 單按 Shift 的放開**不交給輸入法吃掉**（`HostAction::Pass`／
+    /// `handled = false`）：與既有 TSF `OnKeyUp` 對 Shift 一律回
+    /// `Ok(false)` 一致。切換中英是 edge 的副作用，宿主仍會收到這次 keyup。
     /// 「keydown 吃掉、keyup 也吃掉」的 vk 記錄留在 adapter：那是宿主訊息
     /// 配對，不是決策。
     pub fn handle_key_up(&mut self, key: &HostKey) -> Frame {
@@ -289,9 +302,9 @@ impl HostSession {
         self.english = !self.english;
         self.event_frame(
             Route::None,
-            HostAction::Consume,
+            HostAction::Pass,
             None,
-            self.state_response(Some(true)),
+            self.state_response(Some(false)),
         )
     }
 
@@ -307,16 +320,20 @@ impl HostSession {
             let committed = Some(self.core.commit()).filter(|text| !text.is_empty());
             self.presented = self.core.snapshot();
             self.reset_shift();
-            return self.event_frame(
-                Route::None,
-                HostAction::Pass,
-                committed,
-                self.state_response(Some(false)),
-            );
+            let state = match &committed {
+                Some(text) => {
+                    Response::state_with_committed(self.presented.clone(), Some(false), text)
+                }
+                None => self.state_response(Some(false)),
+            };
+            return self.event_frame(Route::None, HostAction::Pass, committed, state);
         }
         if self.blocked() {
             return self.blocked_frame(Route::None);
         }
+        // 欄位恢復成可用時重新呈現引擎端保留的組字（blocked 時 presented 被
+        // 清成空畫面，不清核心組字）。
+        self.presented = self.core.snapshot();
         self.event_frame(
             Route::None,
             HostAction::Pass,
@@ -503,6 +520,34 @@ impl HostSession {
     }
 }
 
+impl HostSession {
+    /// 把 `presented` 對齊到核心目前快照；舊 `Request` op 直接動核心後呼叫。
+    ///
+    /// 畫面真的變了才推進 revision：舊 op 的呼叫端不帶 revision，但之後若
+    /// 有人用同一個 session 送 `Select`，舊 revision 就不能再命中。
+    pub fn sync_presented(&mut self) {
+        let snapshot = self.core.snapshot();
+        if snapshot != self.presented {
+            self.presented = snapshot;
+            self.revision = self.revision.wrapping_add(1).max(1);
+        }
+    }
+}
+
+impl Deref for HostSession {
+    type Target = Session;
+
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl DerefMut for HostSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,7 +678,12 @@ mod tests {
         let shift = NamedKey::Shift(ShiftSide::Right);
         press(&mut host, HostKey::named(shift).at(0));
         let frame = host.handle(HostEvent::KeyUp(HostKey::named(shift).at(100)));
-        assert_eq!(frame.action, HostAction::Consume);
+        assert_eq!(
+            frame.action,
+            HostAction::Pass,
+            "Shift keyup 不吃，與 TSF 一致"
+        );
+        assert_eq!(frame.handled(), Some(false), "Shift keyup 不算輸入法處理");
         assert!(host.english(), "單按右 Shift 切換中英");
 
         // 長按（超過時限）不切換。
@@ -691,6 +741,148 @@ mod tests {
         let frame = host.handle(HostEvent::CompositionTerminated);
         assert_eq!(frame.committed(), None, "宿主終止不送出文字");
         assert!(host.presented().preedit.is_empty());
+    }
+
+    #[test]
+    fn probe_event_does_not_bump_revision_or_invalidate_select() {
+        let mut host = session();
+        for ch in "ji3".chars() {
+            press(&mut host, HostKey::char(ch));
+        }
+        press(&mut host, HostKey::named(NamedKey::Down));
+        let revision = host.revision();
+        let frame = host.handle(HostEvent::Probe(HostKey::char('j')));
+        assert_eq!(frame.action, HostAction::Consume);
+        assert_eq!(frame.revision, revision, "Probe 不得推進畫面版本");
+        assert_eq!(host.revision(), revision);
+        let frame = host.select(revision, 0);
+        assert_eq!(
+            frame.action,
+            HostAction::Consume,
+            "Probe 之後同一個 revision 的候選點選仍然有效"
+        );
+    }
+
+    #[test]
+    fn field_restore_shows_the_preserved_composition_again() {
+        let mut host = session();
+        press(&mut host, HostKey::char('j'));
+        assert_eq!(host.presented().preedit, "ㄨ");
+        let frame = host.handle(HostEvent::Focus(FocusObs {
+            field: FieldClass::Blocked,
+            secure: false,
+            focused: true,
+        }));
+        assert_eq!(frame.preedit(), "", "被擋下時畫面清空");
+        let frame = host.handle(HostEvent::Focus(FocusObs {
+            field: FieldClass::Normal,
+            secure: false,
+            focused: true,
+        }));
+        assert_eq!(
+            frame.preedit(),
+            "ㄨ",
+            "欄位恢復後要重新呈現引擎端保留的組字"
+        );
+    }
+
+    #[test]
+    fn private_field_does_not_write_learning() {
+        use ht_core::lattice::{InMemoryLexicon, LexEntry};
+        use ht_core::zh::keyboard::Keyboard;
+        use ht_core::zh::syllable::parse_reading;
+        use std::sync::Arc;
+
+        let mut lexicon = InMemoryLexicon::new();
+        for (surface, reading) in [("風", "ㄈㄥ"), ("景", "ㄐㄧㄥˇ"), ("風景", "ㄈㄥ ㄐㄧㄥˇ")]
+        {
+            lexicon.push(LexEntry::new(surface, reading, 0, 0));
+        }
+        let config = SessionConfig {
+            mode: Mode::Mixed,
+            learning: true,
+            zh_lexicon: Some(Arc::new(lexicon)),
+            ..SessionConfig::default()
+        };
+        let host_config = HostConfig::from_session_config(&config)
+            .with_idle_keys("`abcdefghijklmnopqrstuvwxyz1234567890,./;");
+        let mut host = HostSession::new(Session::new(config), host_config);
+        let type_reading = |host: &mut HostSession, reading: &str| {
+            let keyboard = Keyboard::standard();
+            for syllable in parse_reading(reading) {
+                let keys = keyboard.keys(&syllable).expect("音節要有按鍵");
+                for ch in keys.chars() {
+                    press(host, HostKey::char(ch));
+                }
+            }
+        };
+        let commit_current = |host: &mut HostSession| {
+            let frame = press(host, HostKey::named(NamedKey::Enter));
+            let mut text = frame.committed().map(str::to_string);
+            if text.is_none() {
+                let frame = press(host, HostKey::named(NamedKey::Enter));
+                text = frame.committed().map(str::to_string);
+            }
+            text.or_else(|| {
+                let text = host.core_mut().commit();
+                (!text.is_empty()).then_some(text)
+            })
+        };
+
+        let before = host.core().personal().clone();
+        host.handle(HostEvent::Focus(FocusObs {
+            field: FieldClass::Private,
+            secure: false,
+            focused: true,
+        }));
+        type_reading(&mut host, "ㄈㄥ");
+        type_reading(&mut host, "ㄐㄧㄥˇ");
+        press(&mut host, HostKey::named(NamedKey::Down));
+        let text = commit_current(&mut host).expect("要送出風景");
+        assert_eq!(text, "風景");
+        assert_eq!(
+            host.core().personal(),
+            &before,
+            "private 欄位不得寫入個人學習"
+        );
+
+        // 對照組：同樣的輸入在一般欄位會學習，證明上面的斷言真的看到學習路徑。
+        host.handle(HostEvent::Focus(FocusObs {
+            field: FieldClass::Normal,
+            secure: false,
+            focused: true,
+        }));
+        type_reading(&mut host, "ㄈㄥ");
+        type_reading(&mut host, "ㄐㄧㄥˇ");
+        press(&mut host, HostKey::named(NamedKey::Down));
+        let text = commit_current(&mut host).expect("要再送出風景");
+        assert_eq!(text, "風景");
+        assert_ne!(
+            host.core().personal(),
+            &before,
+            "一般欄位要能學習；private 的斷言才有意義"
+        );
+    }
+
+    #[test]
+    fn literal_route_clears_the_japanese_lane_grace() {
+        let mut host = session();
+        // 用字面「あ」組字再送出，讓核心裝上日文 lane grace（不需外部資料）。
+        host.presented = host.core_mut().literal("あ");
+        let frame = press(&mut host, HostKey::named(NamedKey::Enter));
+        assert_eq!(frame.committed(), Some("あ"));
+        assert!(host.presented().preedit.is_empty());
+        // 日文送出後畫面是空的，但 grace 還在；人工讓路線看到組字中，才能
+        // 走 Route::Literal（正常流程第一個字母按鍵會先消耗 grace）。
+        host.presented = Snapshot::from_preedit("x");
+        let before = host.core().epoch();
+        let literal = press(&mut host, HostKey::char('J').with_shift());
+        assert_eq!(literal.route.as_str(), "literal");
+        assert_eq!(
+            host.core().epoch(),
+            before + 2,
+            "Route::Literal 要先 clear_ja_lane_grace（+1）再 literal（+1），與管線 Request::Literal 相同"
+        );
     }
 
     #[test]

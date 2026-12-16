@@ -1,6 +1,6 @@
-# ht-proto 協定規格（v7，凍結）
+# ht-proto 協定規格（v8，凍結）
 
-本文件是 wrapper 與 `ht-engine` 之間的介面契約。**v7 已凍結**：新增欄位必須是
+本文件是 wrapper 與 `ht-engine` 之間的介面契約。**v8 已凍結**：新增欄位必須是
 可忽略的（`Option` 或 `default`），不得改變既有欄位語意；不相容的變更要升到
 下一個版本，並同步更新本文件與 `PROTOCOL_VERSION`。
 
@@ -42,12 +42,21 @@ Windows 的 `--socket` 只取最後一段，掛到 `\\.\pipe\`；`--supervise` �
 
 ## 3. 版本
 
-`PROTOCOL_VERSION = 7`。
+`PROTOCOL_VERSION = 8`。
+
+版本 8 新增 host frontend 協定：`{"op":"host","event":{...}}` 送原始
+`HostEvent`（按鍵／keyup／probe／焦點／候選點選／停頓／切換／組字終止／
+組字改寫），回應是 `Host`：帶 `HostFrame`（`route`、`action`、`committed`、
+`state`、`revision`、`english`），`state` 沿用既有 `State`／`Committed`
+形狀（`handled`、`candidates`、`segments` 等都在）。host wire 型別住在
+`ht-proto`（`ht_engine::host` re-export，保持 API）。版本 8 也恢復舊 wrapper
+的 `{"op":"toggle"}`（委派到 HostSession 切換中英，回 `State`）。握手只接受
+版本 8。
 
 版本 7 是不相容變更：刪除 `restore` op。使用者決定不做 crash 後的組字恢復：
 引擎重連時外殼把目前的組字 commit 給應用程式再清空（與失焦同一語意），
 之後的按鍵從新 session 開始。舊外殼送的 `restore` 訊框由 `unknown` 接住並回
-`unknown_op`，不會斷線。握手只接受版本 7。
+`unknown_op`，不會斷線。
 
 版本 6 把「逾時」與「斷線」解耦：請求與回應多了 `id`（見 §4 的
 `RequestEnvelope`／`ResponseEnvelope`）。外殼幫每個請求配一個單調遞增的
@@ -68,9 +77,9 @@ session 保留，下一鍵直接可用。沒有請求背景的協定錯誤（`ba
 
 握手規則：
 
-1. wrapper 先送 `Hello { protocol: 7, client: "<name/version>" }`
+1. wrapper 先送 `Hello { protocol: 8, client: "<name/version>" }`
 2. 引擎比對版本，不同就回 `Error { code: "version_mismatch" }` 並關閉連線
-3. 相同則回 `Ready { protocol: 7, engine: "<name/version>", session: <id> }`
+3. 相同則回 `Ready { protocol: 8, engine: "<name/version>", session: <id> }`
 
 `Ready.session` 是這條連線的 session id，第一條連線從 1 開始；舊引擎沒有這個
 欄位時，反序列化預設為 1。外殼後續送 `close` 時要帶自己的 id，不能共用別條
@@ -93,7 +102,7 @@ session 保留，下一鍵直接可用。沒有請求背景的協定錯誤（`ba
 `id` 與 `op` 並存（`RequestEnvelope`），不帶 `id` 的舊訊框預設為 0。
 
 ```json
-{ "id": 7, "op": "hello", "protocol": 7, "client": "ht-tsf/<version>" }
+{ "id": 7, "op": "hello", "protocol": 8, "client": "ht-tsf/<version>" }
 { "id": 8, "op": "key", "key": { ... } }
 { "op": "snapshot" }
 { "op": "commit" }
@@ -103,11 +112,30 @@ session 保留，下一鍵直接可用。沒有請求背景的協定錯誤（`ba
 { "op": "reset_personal" }
 { "op": "output_simplified", "on": true }
 { "op": "shutdown" }
+{ "op": "host", "event": { "kind": "key", "text": "j" } }
+{ "op": "toggle" }
 ```
 
-`key` 的形狀見 `ht_core::Key`／`KeyCode`。中英切換由外殼保存，不送引擎；
-舊的 `{"op":"toggle"}` 已移除，會由 `unknown` 接住並回 `UnknownOp`。
-未定義的 `op` 由 `unknown` 接住並回 `UnknownOp`，不會斷線。
+`key` 的形狀見 `ht_core::Key`／`KeyCode`。中英切換由新 adapter 用
+`host` 的 `toggle` 事件；舊的 `{"op":"toggle"}` 在 v8 恢復，委派到同一條
+session 的 HostSession 切換中英並回 `State`。未定義的 `op` 由 `unknown` 接住
+並回 `UnknownOp`，不會斷線。
+
+`host` 的 `event` 是 `HostEvent`（`kind` 標籤）：`key`、`key_up`、`probe`、
+`focus`、`select`、`idle`、`toggle`、`composition_terminated`、
+`composition_changed`。回應是：
+
+```json
+{ "op": "host", "frame": {
+  "route": "key", "action": "consume",
+  "committed": "我",
+  "state": { "op": "state", "preedit": "ㄨㄛˇ", "cursor": 3, "candidates": [], "handled": true },
+  "revision": 7, "english": false
+} }
+```
+
+`HostFrame.state` 是既有的 `State` 或 `Committed`；`revision` 是畫面版本，
+候選點選要帶回同一個值；`probe` 不改狀態也不推進 revision。
 
 以下是 0c adapter 的擴充 op，自協定版本 3 起提供，沿用至今；每個都是獨立
 variant，不改變既有請求的 JSON 形狀。版本 7 刪除 `restore`：重連時外殼把組字
@@ -116,6 +144,8 @@ commit 給應用程式再清空，不做組字恢復；舊訊框由 `unknown` �
 
 | `op` | 狀態 | 回應 | 程式 |
 |---|---|---|---|
+| `host` | 已實作，host frontend 事件（見上） | `Host` | `crates/ht-engine/src/lib.rs`、`crates/ht-proto/src/host.rs` |
+| `toggle` | 舊 wrapper 相容 op，切換 HostSession 中英 | `State` | `crates/ht-engine/src/lib.rs` |
 | `ping` | 已實作 | `Acknowledged` | `crates/ht-engine/src/lib.rs` |
 | `health` | 已實作，回連線數、session 數、pid 與能力旗標 | `Health` | 同上 |
 | `close` | 已實作，只允許關自己的 session | `Acknowledged`／`Error` | 同上 |
@@ -136,7 +166,7 @@ commit 給應用程式再清空，不做組字恢復；舊訊框由 `unknown` �
 丟棄並記 log。沒有請求背景的協定錯誤沒有 `id`。
 
 ```json
-{ "id": 7, "op": "ready", "protocol": 7, "engine": "ht-engine/<version>", "session": 1 }
+{ "id": 7, "op": "ready", "protocol": 8, "engine": "ht-engine/<version>", "session": 1 }
 { "id": 8, "op": "state", "preedit": "ㄨㄛˇ", "cursor": 3, "candidates": ["我", "窩"],
   "details": [
     { "reading": "ㄨㄛˇ", "source": "lexicon", "cost": 12 },
@@ -317,7 +347,7 @@ commit 之後的完整 `State`（同樣有 `committed`、`handled` 與清空後�
 | 神經模型觸發時 | 目標 p50 < 60 ms、互動硬上限 60 ms（批次 180 ms） |
 | 逾時行為 | 回退統計結果，回應不延遲 |
 
-## 7. 已知限制（v7）
+## 7. 已知限制（v8）
 
 1. `Ready` 沒有 `max_frame` 與 `features`。訊框上限只能靠雙方 command line
    一致；能力旗標只能另外送 `health` 讀 `capabilities`。
@@ -365,3 +395,4 @@ commit 之後的完整 `State`（同樣有 `committed`、`handled` 與清空後�
 | 5 | 2026-12-06 | `State` 新增 `committed`；`handled` 改為引擎必填的權威欄位（`null` 只留給舊引擎）；`Committed` 新增 `post_state`（commit 後的完整 `State`） |
 | 6 | 2026-12-08 | 不相容：請求與回應新增 `id`（`RequestEnvelope`／`ResponseEnvelope`，外殼配發、引擎原樣回帶）；外殼依 `id` 丟棄遲到回應，請求逾時不再關連線，session 保留。握手只接受版本 6 |
 | 7 | 2026-12-08 | 不相容：刪除 `restore` op 與 `MAX_RESTORE_BYTES`。使用者決定不做 crash 後的組字恢復：連線失敗時外殼把組字 commit 給應用程式再清空（與失焦同一語意），之後的按鍵從新 session 開始。舊 `restore` 訊框由 `unknown` 接住並回 `unknown_op`。握手只接受版本 7 |
+| 8 | 2026-12-16 | 新增 `host` op（`HostEvent` → `HostFrame`），host wire 型別移到 `ht-proto`；恢復舊 wrapper 的 `toggle` op（委派 HostSession）；握手只接受版本 8 |

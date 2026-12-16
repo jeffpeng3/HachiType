@@ -1,4 +1,4 @@
-# wrapper 作者規格（協定 v7）
+# wrapper 作者規格（協定 v8）
 
 這份文件給寫 Windows TSF、Fcitx5、macOS 外殼的人看。只描述 wrapper 與
 `ht-engine` 之間的介面，不需要讀 Rust 原始碼。
@@ -314,7 +314,7 @@ interprocess 的 `GenericNamespaced`：
 
 ## 3. 握手與版本
 
-`PROTOCOL_VERSION` 目前是 `7`，握手時兩邊必須完全相同。版本歷史：
+`PROTOCOL_VERSION` 目前是 `8`，握手時兩邊必須完全相同。版本歷史：
 
 | 版本 | 變更 |
 |---|---|
@@ -322,6 +322,7 @@ interprocess 的 `GenericNamespaced`：
 | v5 | `State` 一律帶 `committed` 與明確的 `handled`；`Committed` 新增 `post_state`（commit 後的完整 `State`）。 |
 | v6 | 請求與回應新增 `id`（外殼配發、單調遞增、引擎原樣回帶）；逾時只放棄等這一鍵，不必關連線。 |
 | v7 | 不相容：刪除組字重建 op；斷線時外殼把目前的組字 commit 給應用程式再清空（與失焦同一語意），之後的按鍵從新 session 開始。 |
+| v8 | 新增 `host` op（原始 HostEvent → HostFrame），host wire 型別移到 `ht-proto`；恢復舊 wrapper 的 `toggle` op。 |
 
 各版本的欄位細節見 [`docs/proto.md`](proto.md) §9 變更記錄。
 
@@ -329,15 +330,15 @@ interprocess 的 `GenericNamespaced`：
 
 ```text
 wrapper                                   engine
-   │  {"id":1,"op":"hello","protocol":7,   │
+   │  {"id":1,"op":"hello","protocol":8,   │
    │   "client":"ht-tsf/<version>"}       │
    │ ────────────────────────────────────▶ │
-   │  {"id":1,"op":"ready","protocol":7,   │
+   │  {"id":1,"op":"ready","protocol":8,   │
    │   "engine":"ht-engine <版本>","session":1} │
    │ ◀──────────────────────────────────── │
 ```
 
-- 版本必須完全相同。`PROTOCOL_VERSION` 目前是 `7`。
+- 版本必須完全相同。`PROTOCOL_VERSION` 目前是 `8`。
 - 不同版本回 `{"op":"error","code":"version_mismatch",...}` 然後關線。
 - `Ready.session` 是這條連線的 session id；第一條連線是 1，舊引擎沒有這個
   欄位時預設 1。`close` 要帶自己的 id。
@@ -969,7 +970,7 @@ Windows 是 named pipe，Linux 是 abstract namespace，macOS／其他 unix 是
 
 ## 11. 已知限制
 
-以下都是目前 v7 的真實限制，不是設定問題。
+以下都是目前 v8 的真實限制，不是設定問題。
 
 1. **沒有學習次數與來源權重**。`details` 有讀音、來源、成本、`learned` 與
    `pos`，但沒有次數、時間或來源權重。
@@ -1022,8 +1023,8 @@ Windows 是 named pipe，Linux 是 abstract namespace，macOS／其他 unix 是
 送的 `id` 信封形狀。
 
 ```text
-→ [len]"{"id":1,"op":"hello","protocol":7,"client":"ht-tsf/<version>"}"
-← [len]"{"id":1,"op":"ready","protocol":7,"engine":"ht-engine <version>","session":1}"
+→ [len]"{"id":1,"op":"hello","protocol":8,"client":"ht-tsf/<version>"}"
+← [len]"{"id":1,"op":"ready","protocol":8,"engine":"ht-engine <version>","session":1}"
 
 → [len]"{"id":2,"op":"key","key":{"code":{"kind":"char","value":"ㄇ"},"text":"ㄇ","shift":false}}"
 ← [len]"{"id":2,"op":"state","preedit":"ㄇ","cursor":1,"candidates":[],"cursor_rune":1}"

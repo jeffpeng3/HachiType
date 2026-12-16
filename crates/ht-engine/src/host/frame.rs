@@ -6,25 +6,11 @@
 //! `committed` 是這次要寫進文件的文字，`revision` 是畫面版本（候選點選要
 //! 帶回同一個值）。
 
-use ht_proto::Response;
+use ht_proto::{HostFrame, Response};
 
 use super::route::Route;
 
-/// adapter 對這一鍵要做的事。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostAction {
-    /// 不攔截，交還宿主。
-    Pass,
-    /// 吃掉這一鍵（含已經送出的文字）。
-    Consume,
-}
-
-impl HostAction {
-    /// 是否吃掉這一鍵。
-    pub fn consumed(self) -> bool {
-        self == HostAction::Consume
-    }
-}
+pub use ht_proto::HostAction;
 
 /// 一次 host 事件的結果。
 #[derive(Debug, Clone)]
@@ -127,6 +113,18 @@ impl Frame {
     /// 這次送出的文字。
     pub fn committed(&self) -> Option<&str> {
         self.committed.as_deref()
+    }
+
+    /// 轉成協定上的 [`HostFrame`]（wire 型別在 `ht-proto`）。
+    pub fn into_host_frame(&self) -> HostFrame {
+        HostFrame {
+            route: self.route.as_str().to_string(),
+            action: self.action,
+            committed: self.committed.clone().unwrap_or_default(),
+            state: self.state.clone(),
+            revision: self.revision,
+            english: self.english,
+        }
     }
 
     /// 協定狀態本體：`Committed` 取 commit 後的狀態。

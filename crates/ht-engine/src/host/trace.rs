@@ -27,6 +27,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use ht_proto::HostFrame;
+
 use super::event::HostEvent;
 use super::frame::{Frame, HostAction};
 use super::route::ShiftConfig;
@@ -241,16 +243,112 @@ pub fn run_case(host: &mut HostSession, case: &TraceCase) -> Result<(), String> 
     Ok(())
 }
 
+/// Frame 與協定 HostFrame 共用的比對視圖。
+trait FrameView {
+    fn route_name(&self) -> &str;
+    fn action(&self) -> HostAction;
+    fn preedit(&self) -> &str;
+    fn candidates(&self) -> &[String];
+    fn candidates_all_literal(&self) -> bool;
+    fn highlighted(&self) -> usize;
+    fn navigating(&self) -> bool;
+    fn composing(&self) -> bool;
+    fn committed(&self) -> Option<&str>;
+    fn english(&self) -> bool;
+    fn handled(&self) -> Option<bool>;
+}
+
+impl FrameView for Frame {
+    fn route_name(&self) -> &str {
+        self.route.as_str()
+    }
+    fn action(&self) -> HostAction {
+        self.action
+    }
+    fn preedit(&self) -> &str {
+        Frame::preedit(self)
+    }
+    fn candidates(&self) -> &[String] {
+        Frame::candidates(self)
+    }
+    fn candidates_all_literal(&self) -> bool {
+        Frame::candidates_all_literal(self)
+    }
+    fn highlighted(&self) -> usize {
+        Frame::highlighted(self)
+    }
+    fn navigating(&self) -> bool {
+        Frame::navigating(self)
+    }
+    fn composing(&self) -> bool {
+        Frame::composing(self)
+    }
+    fn committed(&self) -> Option<&str> {
+        Frame::committed(self)
+    }
+    fn english(&self) -> bool {
+        self.english
+    }
+    fn handled(&self) -> Option<bool> {
+        Frame::handled(self)
+    }
+}
+
+impl FrameView for HostFrame {
+    fn route_name(&self) -> &str {
+        &self.route
+    }
+    fn action(&self) -> HostAction {
+        self.action
+    }
+    fn preedit(&self) -> &str {
+        HostFrame::preedit(self)
+    }
+    fn candidates(&self) -> &[String] {
+        HostFrame::candidates(self)
+    }
+    fn candidates_all_literal(&self) -> bool {
+        HostFrame::candidates_all_literal(self)
+    }
+    fn highlighted(&self) -> usize {
+        HostFrame::highlighted(self)
+    }
+    fn navigating(&self) -> bool {
+        HostFrame::navigating(self)
+    }
+    fn composing(&self) -> bool {
+        HostFrame::composing(self)
+    }
+    fn committed(&self) -> Option<&str> {
+        HostFrame::committed(self)
+    }
+    fn english(&self) -> bool {
+        self.english
+    }
+    fn handled(&self) -> Option<bool> {
+        HostFrame::handled(self)
+    }
+}
+
 impl Expect {
     /// 比對一個 Frame；不符回傳原因。
     pub fn check(&self, frame: &Frame) -> Result<(), String> {
+        self.check_view(frame)
+    }
+
+    /// 比對協定上的 HostFrame（新介面）；語意與 [`Self::check`] 相同。
+    pub fn check_host(&self, frame: &HostFrame) -> Result<(), String> {
+        self.check_view(frame)
+    }
+
+    fn check_view<V: FrameView>(&self, frame: &V) -> Result<(), String> {
         if let Some(route) = &self.route {
-            if frame.route.as_str() != route {
-                return Err(format!("route 預期 {route}，實際 {}", frame.route.as_str()));
+            if frame.route_name() != route {
+                return Err(format!("route 預期 {route}，實際 {}", frame.route_name()));
             }
         }
         if let Some(action) = &self.action {
-            let actual = match frame.action {
+            let actual = match frame.action() {
                 HostAction::Pass => "pass",
                 HostAction::Consume => "consume",
             };
@@ -329,8 +427,8 @@ impl Expect {
             }
         }
         if let Some(english) = self.english {
-            if frame.english != english {
-                return Err(format!("english 預期 {english}，實際 {}", frame.english));
+            if frame.english() != english {
+                return Err(format!("english 預期 {english}，實際 {}", frame.english()));
             }
         }
         if let Some(handled) = self.handled {
