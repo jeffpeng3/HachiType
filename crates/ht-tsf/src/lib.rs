@@ -11,6 +11,10 @@
 
 pub mod session;
 
+/// 測試用的 mock 引擎後端：只記錄請求、回傳測試排定的回應（不模擬引擎決策）。
+#[cfg(test)]
+mod mock_backend;
+
 /// 連線世代、重啟期限與失敗分類；正式路徑由 `ipc::Client` 持有。
 ///
 /// `Transport` 的簽名會用到 [`conn_state::ConnState`]，但欄位不對外開放；
@@ -114,7 +118,7 @@ pub mod uielement;
 // T8a 的 host 測試模組宣告在 service.rs 末端：它們要注入 TextService 的私有 State，
 // 必須是 service 模組的子模組（見 service.rs 的 #[cfg(test)] #[path] mod 宣告）。
 
-// Windows host 測試共用一把序列化鎖：privacy 的 cache／epoch 是行程全域，focus 測試要建
-// 真正的訊息視窗，平行執行會互相干擾。
-#[cfg(all(test, windows))]
+// host 測試共用一把序列化鎖：privacy 的 cache／epoch 與 hotkey 的註冊狀態是行程全域，
+// Windows 的 focus 測試還會建真正的訊息視窗，平行執行會互相干擾。
+#[cfg(test)]
 mod host_test_lock;

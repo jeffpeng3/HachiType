@@ -241,9 +241,16 @@ fn composing_in_a() -> Option<ComposingInA> {
     // T12b：callback 從 HWND 改成真正的 CandidateWindow；測試用服務本身建立訊息視窗，
     // 讓 can_wait 為 true，與 Activate 成功時的行為一致。
     let window = crate::candidate::CandidateWindow::new(&service).ok();
+    let (session, mock) = super::support::session();
+    // 焦點變化時引擎送出組字：每一則 `Focus` 的回應都帶送出的文字。
+    super::support::script_focus(&mock, &["ㄋ", "ㄋ", "ㄋ"]);
+    // 先打一鍵讓引擎（mock）說組字是「ㄋ」。
+    mock.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .reply("key", super::support::key_state("ㄋ"));
     {
         let mut st = service.state.borrow_mut();
-        st.session = super::support::session();
+        st.session = session;
         assert_eq!(st.session.key("s").text(), "ㄋ");
         st.set_composing_for_test(true);
         st.composition = Some(composition);

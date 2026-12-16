@@ -512,3 +512,22 @@ impl ITfSource_Impl for LangBarButton_Impl {
 // 保留 HANDLE 型別的引用，讓日後接 ht-settings-ui 的命令管道時不必再改 imports。
 #[allow(dead_code)]
 type MenuPipe = HANDLE;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ABGR 的亮度判斷：黑是暗、白與淺灰是亮；只看 RGB，忽略 alpha。
+    #[test]
+    fn light_color_weighs_green_then_red_then_blue() {
+        assert!(!light_color(0x0000_0000), "黑色不是亮底");
+        assert!(light_color(0x00ff_ffff), "白色是亮底");
+        assert!(light_color(0x00c0_c0c0), "淺灰是亮底");
+        assert!(!light_color(0x0010_1010), "深灰不是亮底");
+        assert_eq!(
+            light_color(0xff00_00ff),
+            light_color(0x0000_00ff),
+            "alpha 不影響判斷"
+        );
+    }
+}

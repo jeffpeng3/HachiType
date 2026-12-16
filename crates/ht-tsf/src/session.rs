@@ -2756,11 +2756,6 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    #[cfg(not(windows))]
-    use super::keys::to_protocol as protocol_name;
-    #[cfg(windows)]
-    use crate::keys::to_protocol as protocol_name;
-
     /// 沒有 private 的字串鍵名也要轉成結構化 Key。
     ///
     /// 少了這一步，引擎收到 `{"op":"key","key":"l"}` 會反序列化失敗並關掉連線，
@@ -2977,7 +2972,8 @@ mod tests {
 
     #[test]
     fn display_requests_are_marked_as_teardown() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        st.lock().unwrap().reply("snapshot", state(""));
         assert!(s.handle(json!({"type": "display", "columns": 0})).ok);
         s.key("a");
         let requests = st.lock().unwrap().requests.clone();
@@ -3013,7 +3009,7 @@ mod tests {
 
     #[test]
     fn select_snapshot_applies_preedit_and_candidates() {
-        let (client, st) = mock_client(|request, _st| match request["op"].as_str() {
+        let (client, st) = mock_client(|request| match request["op"].as_str() {
             Some("hello") => Some(json!({"ok": true, "session": 1, "info": {}})),
             Some("select") => Some(json!(Response::State {
                 committed: String::new(),
@@ -3059,7 +3055,7 @@ mod tests {
 
     #[test]
     fn select_out_of_range_is_ok_but_not_handled() {
-        let (client, _st) = mock_client(|request, _st| match request["op"].as_str() {
+        let (client, _st) = mock_client(|request| match request["op"].as_str() {
             Some("hello") => Some(json!({"ok": true, "session": 1, "info": {}})),
             Some("select") => Some(json!(Response::State {
                 committed: String::new(),
@@ -3140,7 +3136,7 @@ mod tests {
 
     #[test]
     fn ready_bindings_drive_chord_matching_and_key_chord_carries_alt() {
-        let (client, st) = mock_client(|request, _st| match request["op"].as_str() {
+        let (client, st) = mock_client(|request| match request["op"].as_str() {
             Some("hello") => Some(
                 serde_json::to_value(Response::Ready {
                     protocol: PROTOCOL_VERSION,
@@ -3204,7 +3200,7 @@ mod tests {
     /// 英文模式的 bindings 更新不得產生 IPC；快取留給 Activate／OnSetFocus。
     #[test]
     fn english_mode_binding_lookup_never_sends_health() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         s.english = true;
         s.bindings.insert("symbol_menu".into(), "ctrl+alt+,".into());
         let before = st.lock().unwrap().requests.len();
@@ -3218,7 +3214,7 @@ mod tests {
 
     #[test]
     fn binding_lookup_is_local_and_does_not_send_requests() {
-        let (client, st) = mock_client(|_request, _st| Some(json!({"ok": true})));
+        let (client, st) = mock_client(|_request| Some(json!({"ok": true})));
         let mut s = Session::with_client(client);
         s.bindings.insert("symbol_menu".into(), "ctrl+alt+,".into());
         s.english = true;
@@ -3232,534 +3228,37 @@ mod tests {
         );
     }
 
-    struct MockState {
-        connected: bool,
-        down: bool,
-        /// 持有中的 handle 已死：`connected` 仍為 true，但 `alive` 為 false。
-        peer_dead: bool,
-        /// 實際建立連線的次數；驗證重啟期間不重複開連線。
-        connects: usize,
-        hang: bool,
-        /// 下一次請求失敗時模擬「對端還活著、只是慢」的逾時，不是關線。
-        /// 版本 6：逾時保留連線與 session，組字也不 commit。
-        timeout: bool,
-        /// 接下來幾個請求回傳無法解析的回應：關線並記傳輸失敗。逾時不觸發
-        /// 這條路，傳輸失敗的覆蓋改由這裡模擬。
-        corrupt_left: usize,
-        /// 接下來幾個請求直接不回應。
-        fail_left: usize,
-        reject_left: usize,
-        keys: Vec<String>,
-        requests: Vec<Value>,
-        info: Value,
-        english: bool,
-        candidates: Vec<String>,
-        vocab_keys: Option<String>,
-        start_english: bool,
-        session: u64,
-        /// `true` 時 hello 回真正的 ht Ready 訊框，用來驗證 session id 流轉。
-        ready_wire: bool,
-        /// 每次按鍵都提交：模擬 Go 的 RestartServer／HandoffServer 假引擎。
-        commit_keys: bool,
-        /// 交接後第一個按鍵直接提交這段文字。
-        handoff_commit: Option<String>,
-        /// 下一次 idle 回空的 State（模擬引擎換到空 session 或重繪失敗）。
-        idle_empty: bool,
-        /// 下一次 idle 成功回這個 preedit（驗證停頓轉換有套用）。
-        idle_replace: Option<String>,
-        /// 下一次請求在送出前就失敗（模擬補讀遲到 idle 時對方關線）。
-        not_sent_once: bool,
-        /// idle 已送出但回應還沒到（模擬非同步 pipe）。
-        idle_pending: bool,
-        /// 下一次 Enter 回空的 State（模擬上游組字已被清掉）。
-        enter_drops_composition: bool,
-        /// toggle 清掉的注音，切回來時放回。
-        cleared_keys: Vec<String>,
-        /// 下一個請求原樣回這則 reply（模擬引擎錯誤碼）。
-        error_replies: Vec<Value>,
-        /// State 不帶 `output_simplified`，模擬舊引擎。
-        omit_state_simplified: bool,
-        /// host frame 的畫面版本（Probe 不推進，其餘事件推進）。
-        revision: u32,
-        /// host 路徑最近一次的組字文字；切換模式時原樣保留。
-        host_preedit: Option<String>,
+    // 假引擎換成 `crate::mock_backend` 的 mock 後端：它只記錄請求、回傳測試
+    // 排定的回應，不實作任何引擎決策（路由／組字／候選／隱私政策／學習都是
+    // `ht-engine` 的 host 測試負責）。這裡驗 adapter 送了什麼、依回應套用了什麼。
+    use crate::mock_backend::{
+        committed, frame, host, host_committed, host_frame, host_with, state, state_value,
+        state_with, MockBackend, MockEngine,
+    };
+    use ht_proto::host::HostAction;
+
+    /// 依請求自己決定回應的 mock；回應仍全部由測試給（不是引擎決策）。
+    fn mock_client<F>(respond: F) -> (Client, Arc<Mutex<MockEngine>>)
+    where
+        F: FnMut(&Value) -> Option<Value> + Send + 'static,
+    {
+        let mut engine = MockEngine::new();
+        engine.responder = Some(Box::new(respond));
+        let engine = Arc::new(Mutex::new(engine));
+        let client = Client::with_transport(Box::new(MockBackend::from_handle(engine.clone())));
+        (client, engine)
     }
 
-    impl MockState {
-        fn new() -> Self {
-            Self {
-                connected: false,
-                down: false,
-                peer_dead: false,
-                connects: 0,
-                hang: false,
-                timeout: false,
-                corrupt_left: 0,
-                fail_left: 0,
-                reject_left: 0,
-                keys: Vec::new(),
-                requests: Vec::new(),
-                info: json!({}),
-                english: false,
-                candidates: Vec::new(),
-                vocab_keys: None,
-                start_english: false,
-                session: 1,
-                ready_wire: false,
-                commit_keys: false,
-                handoff_commit: None,
-                idle_empty: false,
-                idle_replace: None,
-                not_sent_once: false,
-                idle_pending: false,
-                enter_drops_composition: false,
-                cleared_keys: Vec::new(),
-                error_replies: Vec::new(),
-                omit_state_simplified: false,
-                revision: 0,
-                host_preedit: None,
-            }
-        }
+    /// 標準 mock 後端：握手／健康檢查照協定回，其餘回應由腳本決定。
+    fn mock_session() -> (Session, Arc<Mutex<MockEngine>>) {
+        MockBackend::session()
     }
 
-    /// 測試用回應回呼：把 request 轉成回傳值，必要時改寫 MockState。
-    type Respond = Box<dyn Fn(&Value, &mut MockState) -> Option<Value>>;
-
-    struct MockTransport {
-        state: Arc<Mutex<MockState>>,
-        conn: ConnState,
-        respond: Respond,
-    }
-
-    impl Transport for MockTransport {
-        fn request(&mut self, request: &Value) -> Option<Value> {
-            self.conn.set_request_not_sent(false);
-            let mut st = self.state.lock().unwrap();
-            if st.not_sent_once {
-                st.not_sent_once = false;
-                st.connected = false;
-                let peer_closed = !(st.hang || st.timeout);
-                drop(st);
-                self.conn.after_call_failure(peer_closed, true);
-                return None;
-            }
-            st.requests.push(request.clone());
-            // 無法解析的回應：串流已錯位，關線並記傳輸失敗；有組字時外殼
-            // 會把組字 commit 出去。
-            if st.corrupt_left > 0 {
-                st.corrupt_left -= 1;
-                drop(st);
-                self.conn.after_call_failure(false, false);
-                self.close();
-                return None;
-            }
-            let reply = (self.respond)(request, &mut st);
-            // hang／timeout 模擬對方還活著只是慢；其餘失敗照舊當成關線。
-            let peer_closed = !(st.hang || st.timeout);
-            drop(st);
-            match reply {
-                Some(reply) => {
-                    self.conn.on_reply();
-                    Some(reply)
-                }
-                None => {
-                    if peer_closed {
-                        self.conn.after_call_failure(true, false);
-                        self.close();
-                    } else {
-                        // 版本 6：對方還活著只是慢——逾時不關線，連線與 session
-                        // 保留，也不記傳輸失敗；組字也不 commit。
-                        self.conn.set_peer_closed_failure(false);
-                    }
-                    None
-                }
-            }
-        }
-        fn send_idle(&mut self, request: &Value) -> IdleSend {
-            let mut st = self.state.lock().unwrap();
-            if st.idle_pending {
-                st.requests.push(request.clone());
-                return IdleSend::Pending;
-            }
-            st.requests.push(request.clone());
-            let reply = (self.respond)(request, &mut st);
-            let peer_closed = !(st.hang || st.timeout);
-            drop(st);
-            match reply {
-                Some(reply) => IdleSend::Ready(reply),
-                None => {
-                    self.conn.set_peer_closed_failure(peer_closed);
-                    IdleSend::Failed
-                }
-            }
-        }
-        fn poll_idle(&mut self) -> IdlePoll {
-            let st = self.state.lock().unwrap();
-            if st.idle_pending {
-                IdlePoll::Pending
-            } else {
-                self.conn.set_peer_closed_failure(!(st.hang || st.timeout));
-                IdlePoll::Gone
-            }
-        }
-        fn connected(&self) -> bool {
-            self.state.lock().unwrap().connected
-        }
-        fn connect(&mut self) -> bool {
-            let mut st = self.state.lock().unwrap();
-            if st.connected {
-                return true;
-            }
-            st.connects += 1;
-            if st.down {
-                return false;
-            }
-            st.connected = true;
-            st.peer_dead = false;
-            drop(st);
-            self.conn.bump_generation();
-            true
-        }
-        fn close(&mut self) {
-            self.state.lock().unwrap().connected = false;
-        }
-        fn alive(&mut self) -> bool {
-            let st = self.state.lock().unwrap();
-            st.connected && !st.down && !st.peer_dead
-        }
-        fn state(&self) -> &ConnState {
-            &self.conn
-        }
-        fn state_mut(&mut self) -> &mut ConnState {
-            &mut self.conn
-        }
-    }
-
-    /// hello 與 health 共用的 info：開始時英文的引擎要同時回報 start_mode／initial_mode。
-    fn mock_info(st: &MockState) -> Value {
-        let mut info = st.info.clone();
-        if let Some(v) = &st.vocab_keys {
-            info["vocab_keys"] = Value::from(v.clone());
-        }
-        if st.start_english {
-            info["start_mode"] = Value::from("english");
-            info["initial_mode"] = Value::from("english");
-        }
-        info
-    }
-
-    /// 假引擎目前的組字狀態。
-    fn toy_composing(st: &mut MockState) -> bool {
-        match toy_state(st) {
-            Response::State {
-                preedit,
-                candidates,
-                menu,
-                ..
-            } => !preedit.is_empty() || !candidates.is_empty() || menu.is_some(),
-            _ => false,
-        }
-    }
-
-    /// 假引擎的 host frontend：只實作 adapter 測試需要的決策（Probe 不吃、
-    /// Key 進組字、PageDown 先送出組字、Toggle 只切模式、Focus 失焦送出），
-    /// 不做完整路由（那是真引擎的工作）。
-    fn host_reply(st: &mut MockState, event: HostEvent) -> Response {
-        use ht_proto::host::{HostAction, HostFrame};
-
-        fn frame(
-            st: &mut MockState,
-            action: HostAction,
-            handled: bool,
-            committed: Option<String>,
-        ) -> Response {
-            let state = match &committed {
-                Some(text) => Response::Committed {
-                    text: text.clone(),
-                    post_state: Some(Box::new(toy_state(st))),
-                },
-                None => {
-                    let mut state = toy_state(st);
-                    if let Response::State { handled: h, .. } = &mut state {
-                        *h = Some(handled);
-                    }
-                    state
-                }
-            };
-            let frame = HostFrame {
-                route: "none".into(),
-                action,
-                committed: committed.unwrap_or_default(),
-                state,
-                revision: st.revision,
-                english: st.english,
-                commit_first: false,
-            };
-            Response::Host {
-                frame: Box::new(frame),
-            }
-        }
-
-        fn composing(st: &mut MockState) -> bool {
-            toy_composing(st)
-        }
-
-        match event {
-            HostEvent::Probe(key) => {
-                // Probe 不改任何狀態，也不推進畫面版本。
-                let page = key.is_page_key();
-                let composing = composing(st);
-                let consumed = !key.is_modifier() && !page && !(st.english && !composing);
-                let mut reply = frame(
-                    st,
-                    if consumed {
-                        HostAction::Consume
-                    } else {
-                        HostAction::Pass
-                    },
-                    consumed,
-                    None,
-                );
-                if let Response::Host { frame } = &mut reply {
-                    frame.commit_first = !consumed && page && composing;
-                }
-                reply
-            }
-            HostEvent::Key(key) => {
-                let composing = composing(st);
-                if key.is_page_key() && composing {
-                    let text = match toy_state(st) {
-                        Response::State { preedit, .. } => preedit,
-                        _ => String::new(),
-                    };
-                    st.keys.clear();
-                    st.revision += 1;
-                    return frame(st, HostAction::Pass, false, Some(text));
-                }
-                if st.english && !composing {
-                    st.revision += 1;
-                    return frame(st, HostAction::Pass, false, None);
-                }
-                let name = key
-                    .styled_protocol(false, false)
-                    .or_else(|| key.literal())
-                    .unwrap_or_default();
-                st.keys.push(name);
-                st.revision += 1;
-                let mut reply = frame(st, HostAction::Consume, true, None);
-                if let Response::Host { frame } = &mut reply {
-                    st.host_preedit = match &frame.state {
-                        Response::State { preedit, .. } => Some(preedit.clone()),
-                        _ => None,
-                    };
-                }
-                reply
-            }
-            HostEvent::KeyUp(key) => {
-                if matches!(
-                    key.named,
-                    Some(ht_proto::host::NamedKey::Shift(
-                        ht_proto::host::ShiftSide::Right
-                    ))
-                ) && !key.modifiers.command()
-                {
-                    st.english = !st.english;
-                }
-                st.revision += 1;
-                frame(st, HostAction::Pass, false, None)
-            }
-            HostEvent::Focus(obs) => {
-                if obs.field == ht_proto::host::FieldClass::Blocked {
-                    st.keys.clear();
-                    st.revision += 1;
-                    return frame(st, HostAction::Pass, false, None);
-                }
-                if !obs.focused {
-                    let text = match toy_state(st) {
-                        Response::State { preedit, .. } => preedit,
-                        _ => String::new(),
-                    };
-                    st.keys.clear();
-                    st.revision += 1;
-                    return frame(
-                        st,
-                        HostAction::Pass,
-                        false,
-                        (!text.is_empty()).then_some(text),
-                    );
-                }
-                st.revision += 1;
-                frame(st, HostAction::Pass, false, None)
-            }
-            HostEvent::Select { .. } => {
-                st.keys.clear();
-                st.revision += 1;
-                frame(st, HostAction::Consume, true, None)
-            }
-            HostEvent::Idle => {
-                if st.idle_empty {
-                    st.idle_empty = false;
-                    st.keys.clear();
-                } else if let Some(text) = st.idle_replace.take() {
-                    st.keys = text.chars().map(String::from).collect();
-                }
-                st.revision += 1;
-                frame(st, HostAction::Consume, true, None)
-            }
-            HostEvent::Toggle => {
-                // 切換模式不動組字：畫面沿用 host 路徑目前的組字，只有
-                // `english` 變。
-                let state = match st.host_preedit.clone() {
-                    Some(text) => toy_state_with_preedit(&text),
-                    None => toy_state(st),
-                };
-                st.english = !st.english;
-                st.revision += 1;
-                Response::Host {
-                    frame: Box::new(HostFrame {
-                        route: "none".into(),
-                        action: HostAction::Consume,
-                        committed: String::new(),
-                        state,
-                        revision: st.revision,
-                        english: st.english,
-                        commit_first: false,
-                    }),
-                }
-            }
-            HostEvent::CompositionTerminated => {
-                st.keys.clear();
-                st.revision += 1;
-                frame(st, HostAction::Pass, false, None)
-            }
-            HostEvent::CompositionChanged => {
-                st.revision += 1;
-                frame(st, HostAction::Pass, false, None)
-            }
-        }
-    }
-
-    /// 小型假引擎：注音按鍵序列對到具體組字字串，其餘照 0c 的 reply 形狀回。
-    fn toy_response(request: &Value, st: &mut MockState) -> Option<Value> {
-        if st.peer_dead || st.hang {
-            return None;
-        }
-        if st.fail_left > 0 {
-            st.fail_left -= 1;
-            return None;
-        }
-        if let Some(error) = st.info["error"].as_str() {
-            return Some(json!({"ok": false, "error": error}));
-        }
-        if !st.error_replies.is_empty() {
-            return Some(st.error_replies.remove(0));
-        }
-        if st.reject_left > 0 {
-            st.reject_left -= 1;
-            return Some(json!({"ok": false, "error": "引擎正在切換"}));
-        }
-        match request["op"].as_str().unwrap_or("") {
-            "hello" => {
-                // 新 session 從開始模式重新起，舊的注音緩衝留在舊 session。
-                // 引擎每條連線都是新的 host frontend（中英模式由 adapter 的
-                // Toggle 補送），所以這裡不帶入舊的 english。
-                st.english = false;
-                st.keys.clear();
-                st.cleared_keys.clear();
-                if st.ready_wire {
-                    // T12d：驗證 session id 流轉時回真正的 ht Ready 訊框。
-                    let ready = Response::Ready {
-                        protocol: PROTOCOL_VERSION,
-                        engine: "toy".into(),
-                        session: st.session,
-                        bindings: Default::default(),
-                    };
-                    return serde_json::to_value(ready).ok();
-                }
-                Some(json!({"ok": true, "session": st.session, "info": mock_info(st)}))
-            }
-            "health" => Some(json!({"ok": true, "info": mock_info(st)})),
-            "mode" => {
-                st.english = request["on"].as_bool().unwrap_or(false);
-                st.keys.clear();
-                Some(json!(toy_state(st)))
-            }
-            "key" => {
-                // private 按鍵會被 to_ht_request 轉成結構化 Key；其他維持 0c 字串。
-                let key = match request["key"].as_str() {
-                    Some(name) => name.to_string(),
-                    None => {
-                        let name = serde_json::from_value::<ht_proto::Key>(request["key"].clone())
-                            .ok()
-                            .and_then(|key| protocol_name(&key))
-                            .unwrap_or_default();
-                        // `to_protocol` 把 Tab 與 ShiftTab 都寫成 "BackTab"（0c 約定）；
-                        // TIP 實際送出的是 "Tab"，假引擎要照同一個名字判斷。
-                        if name == "BackTab" {
-                            "Tab".to_string()
-                        } else {
-                            name
-                        }
-                    }
-                };
-                if st.enter_drops_composition && key == "Enter" {
-                    st.enter_drops_composition = false;
-                    st.keys.clear();
-                    return Some(json!(empty_toy_state()));
-                }
-                if st.commit_keys {
-                    st.keys.push(key.clone()); // 假引擎照 Go 的 RestartServer 記下收到的鍵
-                    return Some(json!(Response::Committed {
-                        text: key,
-                        post_state: None
-                    }));
-                }
-                if let Some(text) = st.handoff_commit.clone() {
-                    return Some(json!(Response::Committed {
-                        text,
-                        post_state: None
-                    }));
-                }
-                st.keys.push(key);
-                let reply = toy_state(st);
-                // 舊的 `key` op 也更新 host 路徑的組字快取，讓 Toggle 沿用同一份畫面。
-                st.host_preedit = match &reply {
-                    Response::State { preedit, .. } => Some(preedit.clone()),
-                    _ => None,
-                };
-                Some(json!(reply))
-            }
-            "toggle" => {
-                st.english = !st.english;
-                if request["restore"].as_bool().unwrap_or(false) {
-                    st.keys = st.cleared_keys.clone();
-                } else {
-                    st.cleared_keys = st.keys.clone();
-                    st.keys.clear();
-                }
-                Some(json!(toy_state(st)))
-            }
-            "output_simplified" => {
-                // health 的 info 是字串 map；這裡照引擎的線路形狀存。
-                st.info["output_simplified"] =
-                    Value::from(request["on"].as_bool().unwrap_or(false).to_string());
-                Some(json!(toy_state(st)))
-            }
-            "host" => {
-                let event: HostEvent =
-                    serde_json::from_value(request["event"].clone()).unwrap_or(HostEvent::Idle);
-                Some(json!(host_reply(st, event)))
-            }
-            "snapshot" => Some(json!(toy_state(st))),
-            "idle" if st.idle_empty => {
-                st.idle_empty = false;
-                Some(json!(empty_toy_state()))
-            }
-            "idle" if st.idle_replace.is_some() => {
-                let text = st.idle_replace.take().unwrap_or_default();
-                Some(json!(toy_state_with_preedit(&text)))
-            }
-            _ => Some(json!({"ok": true})),
+    /// 排好一連串 `key` 的 State 回應：每一步引擎回報的組字由測試指定。
+    fn script_preedits(engine: &Arc<Mutex<MockEngine>>, steps: &[&str]) {
+        let mut engine = engine.lock().unwrap();
+        for step in steps {
+            engine.reply_state(step);
         }
     }
 
@@ -3774,204 +3273,14 @@ mod tests {
         }}))
     }
 
-    /// 指定 preedit 的 State；模擬停頓重繪成功換上不同的轉換結果。
-    fn toy_state_with_preedit(text: &str) -> Response {
-        let cursor = text.chars().count();
-        let segments = if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![ht_proto::SegmentInfo {
-                start: 0,
-                end: cursor,
-                mode: "zhuyin".to_string(),
-                script: "han".to_string(),
-            }]
-        };
-        Response::State {
-            committed: String::new(),
-            preedit: text.to_string(),
-            cursor,
-            cursor_rune: cursor,
-            candidates: Vec::new(),
-            details: Vec::new(),
-            segments,
-            highlighted: 0,
-            suggestion: None,
-            label: None,
-            navigating: false,
-            rows: 0,
-            columns: 0,
-            handled: Some(true),
-            menu: None,
-            output_simplified: None,
-        }
-    }
-
-    /// 空組字的 State；模擬引擎換到新 session 或重繪後沒有結果。
-    fn empty_toy_state() -> Response {
-        Response::State {
-            committed: String::new(),
-            preedit: String::new(),
-            cursor: 0,
-            candidates: Vec::new(),
-            details: Vec::new(),
-            segments: Vec::new(),
-            highlighted: 0,
-            cursor_rune: 0,
-            suggestion: None,
-            label: None,
-            navigating: false,
-            rows: 0,
-            columns: 0,
-            handled: Some(true),
-            menu: None,
-            output_simplified: None,
-        }
-    }
-
-    fn toy_state(st: &mut MockState) -> Response {
-        // Enter 提交組字、KP 數字鍵盤在半形交還宿主、英文的字詞邊界鍵也交還宿主，
-        // 都不進組字區（boundary 判斷仍看最後一個實際收到的鍵）。
-        let seq: Vec<&str> = st
-            .keys
-            .iter()
-            .map(String::as_str)
-            .filter(|k| {
-                *k != "Enter"
-                    && !k.starts_with("KP")
-                    && !matches!(*k, " " | "Left" | "Delete" | ".")
-            })
-            .collect();
-        let joined = seq.concat();
-        let last = st.keys.last().map(String::as_str).unwrap_or("");
-        // 英文模式的大寫字面：直接交給應用程式（不進自動補全）。
-        let passthrough = st.english && last.len() == 1 && last.as_bytes()[0].is_ascii_uppercase();
-        let mut preedit = if passthrough {
-            String::new()
-        } else if st.english {
-            joined.clone()
-        } else if joined == "su3cl3" {
-            "你好".to_string()
-        } else if joined == "su3" {
-            "你".to_string()
-        } else if joined == "su3c" {
-            "你ㄏ".to_string()
-        } else if joined == "j" {
-            "ㄨ".to_string()
-        } else if joined == "ji" {
-            "ㄨㄛ".to_string()
-        } else if joined == "c" {
-            "ㄏ".to_string()
-        } else if joined == "s" {
-            "ㄙ".to_string()
-        } else if joined == "u" {
-            "ㄡ".to_string()
-        } else if joined == "=" {
-            String::new()
-        } else {
-            joined.clone()
-        };
-
-        let boundary = st.english && matches!(last, " " | "Left" | "Delete" | ".");
-        let selected = st.english && last == "Tab" && !st.candidates.is_empty();
-        let mut commit = String::new();
-        if last == "Enter" || boundary {
-            commit = std::mem::take(&mut preedit);
-        } else if selected {
-            commit = st.candidates[0].clone();
-            preedit.clear();
-        } else if joined == "==" {
-            // Emoji 面板開著時第二個 = 提交字面。
-            commit = "=".to_string();
-            preedit.clear();
-        }
-        if !commit.is_empty() {
-            st.keys.clear(); // 提交後清空組字緩衝
-            return Response::Committed {
-                text: commit,
-                post_state: None,
-            };
-        }
-
-        let candidates = if joined == "=" || !st.candidates.is_empty() {
-            if st.candidates.is_empty() {
-                vec!["😀".to_string()]
-            } else {
-                st.candidates.clone()
-            }
-        } else {
-            Vec::new()
-        };
-        let suggestion = if st.english && !preedit.is_empty() && preedit.chars().count() < 5 {
-            Some("lo".to_string())
-        } else {
-            None
-        };
-        let cursor = preedit.chars().count();
-        let segments = if preedit.is_empty() {
-            Vec::new()
-        } else {
-            vec![ht_proto::SegmentInfo {
-                start: 0,
-                end: cursor,
-                mode: if st.english { "english" } else { "zhuyin" }.to_string(),
-                script: "han".to_string(),
-            }]
-        };
-        // 假引擎仍依內容模擬新引擎的 handled：有組字或候選才算吃掉。
-        let handled = Some(!preedit.is_empty() || !candidates.is_empty());
-        Response::State {
-            committed: String::new(),
-            preedit,
-            cursor,
-            cursor_rune: cursor,
-            candidates,
-            details: Vec::new(),
-            segments,
-            highlighted: 0,
-            suggestion,
-            label: None,
-            navigating: false,
-            rows: 0,
-            columns: 0,
-            handled,
-            menu: None,
-            // 假引擎預設像新版：每次 State 都帶目前值；`omit_state_simplified`
-            // 模擬舊引擎，讓外殼退回 health。
-            output_simplified: (!st.omit_state_simplified).then(|| {
-                // health 的 info 是字串 map；output_simplified 請求記的是布林。
-                st.info["output_simplified"].as_bool() == Some(true)
-                    || st.info["output_simplified"].as_str() == Some("true")
-            }),
-        }
-    }
-
-    fn mock_client<F>(respond: F) -> (Client, Arc<Mutex<MockState>>)
-    where
-        F: Fn(&Value, &mut MockState) -> Option<Value> + 'static,
-    {
-        let state = Arc::new(Mutex::new(MockState::new()));
-        let shared = state.clone();
-        let transport = MockTransport {
-            state,
-            conn: ConnState::default(),
-            respond: Box::new(respond),
-        };
-        (Client::with_transport(Box::new(transport)), shared)
-    }
-
-    fn toy_session() -> (Session, Arc<Mutex<MockState>>) {
-        let (client, state) = mock_client(toy_response);
-        (Session::with_client(client), state)
-    }
-
     #[test]
     fn engine_session_id_is_remembered_and_sent_on_close() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         {
             let mut state = st.lock().unwrap();
             state.session = 7;
             state.ready_wire = true;
+            state.reply_state("ㄨ");
         }
 
         // 第一次按鍵會先 hello 開 session；Hello 回的是真正的 ht Ready 訊框。
@@ -3987,11 +3296,20 @@ mod tests {
 
     /// 中英切換是引擎的 host 事件：外殼只送一次 Toggle，模式與畫面以回覆為準。
     ///
-    /// 舊架構由外殼自己保存 english（不送 IPC）；cutover 後引擎的
-    /// `HostSession` 是唯一權威，Shift 單按與狀態列按鈕都走同一條路。
+    /// cutover 後引擎的 `HostSession` 是唯一權威，Shift 單按與狀態列按鈕都走
+    /// 同一條路；這裡用排定的 HostFrame 驗 adapter 只送一個事件、照回覆更新
+    /// 模式，而且不動組字。
     #[test]
     fn toggle_only_flips_english_and_keeps_composition() {
-        let (mut s, st) = toy_session();
+        use ht_proto::host::HostAction;
+
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply_state("ㄨ");
+            mock.reply("host", host_with(HostAction::Consume, "ㄨ", true));
+            mock.reply("host", host_with(HostAction::Consume, "ㄨ", false));
+        }
         assert!(s.key("j").ok);
         let requests = st.lock().unwrap().requests.len();
 
@@ -4016,8 +3334,13 @@ mod tests {
     /// 重開 session 不再送引擎不支援的 `mode`／`caps_lock` 還原請求。
     #[test]
     fn reopen_sends_no_mode_or_caps_lock_restore() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().start_english = true;
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"start_mode": "english", "initial_mode": "english"});
+            mock.reply_state("t");
+            mock.reply_state("e");
+        }
         assert!(s.learn_mode(false) && s.english());
         s.key("t");
         s.client.disconnect_for_test();
@@ -4031,7 +3354,7 @@ mod tests {
         assert!(
             after
                 .iter()
-                .all(|request| !matches!(request["type"].as_str(), Some("mode" | "caps_lock"))),
+                .all(|request| !matches!(request["op"].as_str(), Some("mode" | "caps_lock"))),
             "重連只重播按鍵，不送不支援的還原請求：{after:?}"
         );
     }
@@ -4043,9 +3366,15 @@ mod tests {
         assert_eq!(request, json!({"op": "literal", "text": "A"}));
     }
 
+    /// 逐鍵送出、依回覆套用組字，Enter 套用引擎回報的提交文字。
+    ///
+    /// 組字內容由測試排定的 State 給（不是假引擎算的）；這裡驗 adapter 把
+    /// 每個 `Key` 依序送出、把回覆寫進快照，並在提交後清掉重播紀錄。
     #[test]
     fn types_and_commits() {
-        let (mut s, _) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["ㄙ", "ㄙㄨ", "ㄙㄨ3", "你", "你好", "你好"]);
+        st.lock().unwrap().reply_committed("你好");
         let mut last = Snapshot::default();
         for k in ["s", "u", "3", "c", "l", "3"] {
             last = s.key(k);
@@ -4055,6 +3384,11 @@ mod tests {
         assert_eq!(last.text(), "你好");
         assert_eq!(last.cursor_utf16, 2);
         assert!(last.composing());
+        assert_eq!(
+            st.lock().unwrap().keys(),
+            vec!["s", "u", "3", "c", "l", "3"],
+            "六個鍵依序送出"
+        );
         let committed = s.key("Enter");
         assert_eq!(committed.commit, "你好");
         assert!(!committed.composing());
@@ -4063,11 +3397,17 @@ mod tests {
 
     #[test]
     fn emoji_opens_without_preedit_and_double_equals_commits_once() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info = json!({"emoji_shortcut": "equals"});
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"emoji_shortcut": "equals"});
+            // 引擎對第一個 = 開面板（沒有組字、有候選），第二個 = 提交字面。
+            mock.reply("key", state_with("", vec!["😀".into()], true));
+            mock.reply("key", committed("="));
+        }
         assert!(!s.refresh_simplified(), "換欄位先刷新唯一快取");
         st.lock().unwrap().requests.clear();
-        // idle 鍵決策已由引擎持有：外殼不查 health、也不做本地過濾。
+        // 按鍵決策由引擎持有：外殼不查 health、也不做本地過濾。
         assert!(
             st.lock()
                 .unwrap()
@@ -4088,7 +3428,14 @@ mod tests {
 
     #[test]
     fn commit_does_not_send_document_context() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3", "你", "你好", "你好"] {
+                mock.reply_state(step);
+            }
+            mock.reply_committed("你好");
+        }
         for k in ["s", "u", "3", "c", "l", "3"] {
             s.key(k);
         }
@@ -4099,7 +3446,7 @@ mod tests {
                 .unwrap()
                 .requests
                 .iter()
-                .all(|r| r["type"].as_str() != Some("context")),
+                .all(|r| r["op"].as_str() != Some("context") && r.get("context").is_none()),
             "TSF 不再送 context 請求"
         );
         s.reset();
@@ -4109,9 +3456,18 @@ mod tests {
     /// 也不送文件內容（learning 由引擎依 FieldClass 關掉）。
     #[test]
     fn private_field_composes_without_learning_or_context() {
-        use ht_proto::host::{FieldClass, FocusObs, HostKey};
+        use ht_proto::host::{FieldClass, FocusObs, HostAction, HostKey};
 
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            // 焦點觀察、六個按鍵、Enter 的決策都由測試排定。
+            mock.reply("host", host(HostAction::Pass, false));
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3", "你", "你好", "你好"] {
+                mock.reply("host", host_with(HostAction::Consume, step, false));
+            }
+            mock.reply("host", host_committed(HostAction::Consume, "你好", ""));
+        }
         let focus = s.host(HostEvent::Focus(FocusObs {
             field: FieldClass::Private,
             secure: false,
@@ -4158,10 +3514,19 @@ mod tests {
 
     #[test]
     fn start_english_is_known_before_the_first_key() {
-        use ht_proto::host::HostKey;
+        use ht_proto::host::{HostAction, HostKey};
 
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().start_english = true;
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"start_mode": "english", "initial_mode": "english"});
+            // 開 session 時外殼已知英文，會先補一次 Toggle；接著 Probe 交還宿主、
+            // 第一個 Toggle 切中文、重連後的 Toggle 切回英文。
+            mock.reply("host", host_with(HostAction::Consume, "", true));
+            mock.reply("host", host_with(HostAction::Pass, "", true));
+            mock.reply("host", host_with(HostAction::Consume, "", false));
+            mock.reply("host", host_with(HostAction::Consume, "", true));
+        }
         assert!(!s.english());
         assert!(
             s.learn_mode(false) && s.english(),
@@ -4178,15 +3543,26 @@ mod tests {
         // 重連後引擎是新的 host frontend；外殼重連時會把已知模式補送一次。
         s.client.disconnect_for_test();
         let back = s.toggle();
-        assert!(back.available() && back.english(), "重連後仍是中文模式");
+        assert!(
+            back.available() && back.english(),
+            "重連後仍是外殼切過的英文模式"
+        );
         s.reset();
     }
 
     #[test]
     fn output_simplified_reply_updates_the_single_value() {
-        let (mut menu, st) = toy_session();
-        st.lock().unwrap().info =
-            json!({"output_simplified_live": "true", "output_simplified": "false"});
+        let (mut menu, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"output_simplified_live": "true", "output_simplified": "false"});
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(true)),
+            );
+            mock.reply("key", state_value("", Vec::new(), true, Some(true)));
+            mock.reply("key", state_value("", Vec::new(), true, Some(true)));
+        }
         assert_eq!(menu.simplified(), None);
         assert!(menu.refresh_simplified());
         assert_eq!(menu.simplified(), Some(false));
@@ -4217,15 +3593,15 @@ mod tests {
 
     #[test]
     fn simplified_reply_keeps_health_value_when_old_engine_omits_it() {
-        let (mut s, st) = {
-            let (s, st) = toy_session();
-            st.lock().unwrap().info =
-                json!({"output_simplified_live": "true", "output_simplified": "true"});
-            (s, st)
-        };
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"output_simplified_live": "true", "output_simplified": "true"});
+            // 舊引擎的 State 不帶 `output_simplified` 欄位。
+            mock.reply("output_simplified", state_value("", Vec::new(), true, None));
+        }
         assert!(s.refresh_simplified());
         assert_eq!(s.simplified(), Some(true));
-        st.lock().unwrap().omit_state_simplified = true;
         // 舊引擎的 State 沒有欄位；切換請求也一樣，值必須維持 health 的結果。
         let snap = s.output_simplified(false);
         assert!(snap.ok, "{:?}", snap);
@@ -4239,9 +3615,15 @@ mod tests {
 
     #[test]
     fn simplified_menu_check_matches_the_applied_state() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info =
-            json!({"output_simplified_live": "true", "output_simplified": "false"});
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"output_simplified_live": "true", "output_simplified": "false"});
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(true)),
+            );
+        }
         assert!(s.refresh_simplified());
 
         let snap = s.output_simplified(true);
@@ -4262,9 +3644,24 @@ mod tests {
 
     #[test]
     fn simplified_hotkey_three_presses_toggle_from_the_latest_reply() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info =
-            json!({"output_simplified_live": "true", "output_simplified": "false"});
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"output_simplified_live": "true", "output_simplified": "false"});
+            // 引擎每次照外殼送出的 on 回報新值。
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(true)),
+            );
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(false)),
+            );
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(true)),
+            );
+        }
         assert!(s.refresh_simplified());
         assert_eq!(s.simplified(), Some(false));
 
@@ -4280,14 +3677,35 @@ mod tests {
             vec![true, false, true],
             "連按三次要依上一則回覆推算，不能一直用舊值送 on=true"
         );
+        let requested: Vec<Value> = st
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|request| request["op"] == "output_simplified")
+            .map(|request| request["on"].clone())
+            .collect();
+        assert_eq!(
+            requested,
+            vec![json!(true), json!(false), json!(true)],
+            "送出的 on 依序是 true／false／true"
+        );
         assert_eq!(s.simplified(), Some(true));
     }
 
     #[test]
     fn simplified_state_survives_reconnect() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info =
-            json!({"output_simplified_live": "true", "output_simplified": "false"});
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"output_simplified_live": "true", "output_simplified": "false"});
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(true)),
+            );
+            // 重連後的第一個按鍵由 mock 回報目前字形值。
+            mock.reply("key", state_value("", Vec::new(), true, Some(true)));
+        }
         assert!(s.refresh_simplified());
         assert!(s.output_simplified(true).handled);
         assert_eq!(s.simplified(), Some(true));
@@ -4300,10 +3718,17 @@ mod tests {
 
     #[test]
     fn simplified_hotkey_follows_the_setting() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         assert!(!s.simplified_hotkey(), "設定關閉時不攔");
-        st.lock().unwrap().info = json!({"simplified_hotkey": "true", "output_simplified_live": "true",
-            "output_simplified": "false"});
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({"simplified_hotkey": "true", "output_simplified_live": "true",
+                "output_simplified": "false"});
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(true)),
+            );
+        }
         assert!(s.refresh_simplified(), "換欄位時刷新唯一快取");
         assert!(s.simplified_hotkey(), "設定開著");
         assert_eq!(s.simplified(), Some(false));
@@ -4317,31 +3742,72 @@ mod tests {
     /// 對等的紀錄，否則斷線會把打到一半的注音丟掉。
     #[test]
     fn host_keys_are_replayed_after_reconnect() {
-        let (mut s, st) = toy_session();
+        use ht_proto::host::HostAction;
+
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply("host", host_with(HostAction::Consume, "ㄙ", false));
+            mock.reply("host", host_with(HostAction::Consume, "ㄙㄨ", false));
+            // 重連：先重播兩個被吃掉的 Key，才是這一鍵的 Probe。
+            mock.reply("host", host_with(HostAction::Consume, "ㄙ", false));
+            mock.reply("host", host_with(HostAction::Consume, "ㄙㄨ", false));
+            mock.reply("host", host_with(HostAction::Pass, "ㄙㄨ", false));
+        }
         for k in ['s', 'u'] {
             let outcome = s.host(HostEvent::Key(ht_proto::host::HostKey::char(k)));
             assert!(outcome.consumed(), "{k} 要由引擎吃掉");
             assert!(outcome.snapshot.composing(), "{k} 要進組字");
         }
         s.client.disconnect_for_test();
-        {
-            let mut state = st.lock().unwrap();
-            state.keys.clear();
-        }
+        st.lock().unwrap().requests.clear();
         let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('3')));
         assert!(probe.available(), "重連要成功");
-        let keys = st.lock().unwrap().keys.clone();
+        let requests = st.lock().unwrap().requests.clone();
+        let ops: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| request["op"].as_str())
+            .collect();
         assert_eq!(
-            keys,
-            vec!["s".to_string(), "u".to_string()],
-            "重連後重播同一段組字"
+            ops,
+            vec!["hello", "health", "host", "host", "host"],
+            "重連後先握手（補 health）、再重播組字、最後才送這一鍵：{requests:?}"
         );
+        let replayed: Vec<&Value> = requests
+            .iter()
+            .filter(|request| request["op"] == "host")
+            .map(|request| &request["event"])
+            .collect();
+        assert_eq!(
+            replayed
+                .iter()
+                .map(|event| event["text"].as_str().unwrap_or(""))
+                .collect::<Vec<_>>(),
+            vec!["s", "u", "3"],
+            "重連後重播同一段組字，再送 Probe：{requests:?}"
+        );
+        assert_eq!(replayed[2]["kind"], "probe", "最後一個是 Probe");
     }
 
     /// 重連後引擎是新的 host frontend；外殼重連時把已知的中英模式補送一次。
     #[test]
     fn mode_and_mixed_composition_survive_reconnect() {
-        let (mut s, st) = toy_session();
+        use ht_proto::host::HostAction;
+
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3"] {
+                mock.reply("key", state(step));
+            }
+            // 外殼切英文：引擎回報 english=true，組字留著。
+            mock.reply("host", host_with(HostAction::Consume, "ㄙㄨ3", true));
+            // 重連：先補一次 Toggle（外殼已知英文），再回這一鍵的 Probe。
+            mock.reply("host", host_with(HostAction::Consume, "ㄙㄨ3", true));
+            mock.reply("host", host_with(HostAction::Pass, "ㄙㄨ3", true));
+            // 最後一次 Toggle 切回中文。
+            mock.reply("host", host_with(HostAction::Consume, "ㄙㄨ3", false));
+        }
         for k in ["s", "u", "3"] {
             s.key(k);
         }
@@ -4373,17 +3839,17 @@ mod tests {
     /// 實機症狀：打到一半變全英文，要按兩下 Shift 才回來。
     #[test]
     fn english_word_does_not_flip_the_input_mode() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         {
-            let mut state = st.lock().unwrap();
-            state.english = false;
+            let mut mock = st.lock().unwrap();
+            // 引擎照 mixed 模式回報英文片段：快照的 `english` 欄位為 true。
+            // `Response::State` 不帶中英模式，模式只由 `HostFrame.english` 決定，
+            // 所以這裡驗的是「State 的片段不影響外殼的中英模式」。
+            mock.reply("key", state("h"));
+            mock.reply("key", state("he"));
         }
         let first = s.key("h");
         assert!(first.ok, "{first:?}");
-        // 假引擎照 mixed 模式回報 english 片段。
-        let mut state = st.lock().unwrap();
-        state.english = true;
-        drop(state);
         let typed = s.key("e");
         assert!(!typed.english, "英文片段不該把輸入模式切成英文：{typed:?}");
         assert!(!s.english(), "外殼的中英模式要維持中文");
@@ -4392,7 +3858,7 @@ mod tests {
     /// 按鍵路徑（Shift、標點、idle_key、learn_mode、簡體熱鍵）只讀快取。
     #[test]
     fn key_paths_read_health_from_the_cache_only() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         st.lock().unwrap().info = json!({
             "left_shift": "true",
             "right_shift": "true",
@@ -4405,6 +3871,9 @@ mod tests {
             "idle_keys": "abc",
             "input_style_shift_space": "fullwidth",
         });
+        st.lock()
+            .unwrap()
+            .reply("host", host_with(HostAction::Pass, "", false));
         assert!(s.client.connect());
         let _ = s.refresh_bindings(); // 焦點路徑先補滿唯一快取
         st.lock().unwrap().requests.clear();
@@ -4428,10 +3897,10 @@ mod tests {
     /// Activate（learn_mode）與 OnSetFocus（refresh_bindings）共用同一份快取。
     #[test]
     fn activate_and_focus_refresh_one_shared_health_cache() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         st.lock().unwrap().info = json!({"initial_mode": "english", "left_shift": "true"});
         assert!(s.client.connect());
-        let count = |st: &Arc<Mutex<MockState>>| {
+        let count = |st: &Arc<Mutex<MockEngine>>| {
             st.lock()
                 .unwrap()
                 .requests
@@ -4458,11 +3927,11 @@ mod tests {
     /// 重連補 health 後，能力旗標與標點查詢都讀同一份快取。
     #[test]
     fn reconnect_refreshes_the_health_cache_for_key_paths() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         {
-            let mut state = st.lock().unwrap();
-            state.ready_wire = true;
-            state.info = json!({
+            let mut mock = st.lock().unwrap();
+            mock.ready_wire = true;
+            mock.info = json!({
                 "japanese": "true",
                 "convert_keys": "true",
                 "clause_display": "true",
@@ -4471,6 +3940,11 @@ mod tests {
                 "ctrl_punctuation": "true",
                 "ctrl_punctuation_keys": ",",
             });
+            mock.reply("key", state_with("ㄨ", Vec::new(), true));
+            // 重連後先重播 j，再送 i。
+            mock.reply("key", state_with("ㄨ", Vec::new(), true));
+            mock.reply("key", state_with("ㄨㄛ", Vec::new(), true));
+            mock.reply("host", host(HostAction::Pass, false));
         }
         assert!(s.key("j").ok);
         assert!(s.japanese_cap && s.convert_keys_cap && s.clause_display_cap);
@@ -4500,12 +3974,16 @@ mod tests {
     /// 引擎忙碌（health 被拒絕）時，按鍵路徑不送 health，也不進重啟等待。
     #[test]
     fn busy_health_does_not_put_key_paths_into_restart_wait() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info = json!({
-            "simplified_hotkey": "true",
-            "output_simplified_live": "true",
-            "output_simplified": "false",
-        });
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({
+                "simplified_hotkey": "true",
+                "output_simplified_live": "true",
+                "output_simplified": "false",
+            });
+            mock.reply("host", host(HostAction::Pass, false));
+        }
         assert!(s.client.connect());
         let _ = s.refresh_bindings();
         st.lock().unwrap().requests.clear();
@@ -4534,7 +4012,7 @@ mod tests {
     /// 快取過期（換代）時按鍵仍用舊值，不送 health 等新值。
     #[test]
     fn stale_health_cache_keeps_old_values_on_key_paths() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         st.lock().unwrap().info = json!({
             "ctrl_punctuation": "true",
             "ctrl_punctuation_keys": ",",
@@ -4567,14 +4045,21 @@ mod tests {
     /// T-03 的簡體值、T-04 的可用性與 T-16 的錯誤分類不因快取而改變。
     #[test]
     fn health_cache_keeps_t03_t04_t16_contracts() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info = json!({
-            "output_simplified_live": "true",
-            "output_simplified": "false",
-            "simplified_hotkey": "true",
-            "ctrl_punctuation": "true",
-            "ctrl_punctuation_keys": ",",
-        });
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.info = json!({
+                "output_simplified_live": "true",
+                "output_simplified": "false",
+                "simplified_hotkey": "true",
+                "ctrl_punctuation": "true",
+                "ctrl_punctuation_keys": ",",
+            });
+            mock.reply(
+                "output_simplified",
+                state_value("", Vec::new(), true, Some(true)),
+            );
+        }
         assert!(s.refresh_simplified());
         assert_eq!(s.simplified(), Some(false));
         assert!(s.output_simplified(true).handled);
@@ -4610,11 +4095,17 @@ mod tests {
     /// idle 的結果照引擎回覆套用（引擎保證空組字不會清掉非空組字：
     /// `ht_engine::host::decide::apply_idle` 與它的測試）。
     fn idle_empty_reply_keeps_composition() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3"] {
+                mock.reply_state(step);
+            }
+            mock.reply_host_event("idle", host_with(HostAction::Consume, "変換", false));
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
-        st.lock().unwrap().idle_replace = Some("変換".to_string());
         let snap = s.idle();
         assert!(snap.ok, "idle 要回可套用的畫面：{snap:?}");
         assert_eq!(snap.text(), "変換", "引擎給的組字要照實套用");
@@ -4623,7 +4114,13 @@ mod tests {
     /// idle 還在飛時連續按鍵：按鍵照常送出，組字完整、不被切段或提交。
     #[test]
     fn keys_while_idle_is_pending_do_not_split_composition() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3", "ㄙㄨ3ㄏ", "ㄙㄨ3ㄏㄌ", "你好"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
@@ -4636,17 +4133,28 @@ mod tests {
             assert!(snap.commit.is_empty(), "不得提前送出：{snap:?}");
         }
         assert_eq!(s.english_state.text(), "你好", "三個鍵都要接上");
+        assert_eq!(
+            st.lock().unwrap().keys(),
+            vec!["s", "u", "3", "c", "l", "3"],
+            "idle 還在飛時六個鍵都照常送出"
+        );
         assert!(matches!(s.idle_poll(&ticket), IdleOutcome::Stale));
     }
 
     /// 非同步 idle：送出後狀態沒變才套用結果。
     #[test]
     fn async_idle_applies_when_state_is_unchanged() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3"] {
+                mock.reply_state(step);
+            }
+            mock.reply_host_event("idle", host_with(HostAction::Consume, "変換", false));
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
-        st.lock().unwrap().idle_replace = Some("変換".to_string());
         let ticket = s.idle_start().expect("連線還在，idle 要送得出去");
         let IdleOutcome::Complete(snap) = s.idle_poll(&ticket) else {
             panic!("mock 的回應已在手邊，第一次輪詢就要完成");
@@ -4658,11 +4166,17 @@ mod tests {
     /// 非同步 idle：送出後又按了鍵，遲到的結果一律丟棄。
     #[test]
     fn async_idle_reply_is_discarded_after_a_key() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3", "ㄙㄨ3ㄏ"] {
+                mock.reply_state(step);
+            }
+            mock.reply_host_event("idle", host_with(HostAction::Consume, "変換", false));
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
-        st.lock().unwrap().idle_replace = Some("変換".to_string());
         let ticket = s.idle_start().expect("idle 要送得出去");
         let after = s.key("4");
         assert!(after.ok, "{after:?}");
@@ -4681,7 +4195,8 @@ mod tests {
     /// 放棄的 idle 不能再被套用；遲到回應留給下一個按鍵補讀。
     #[test]
     fn abandoned_idle_is_stale() {
-        let (mut s, _st) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["ㄙ", "ㄙㄨ", "ㄙㄨ3"]);
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
@@ -4693,27 +4208,45 @@ mod tests {
     /// 補讀遲到 idle 時對方關線：觸發的按鍵要在重連後重送，不能遺失。
     #[test]
     fn key_is_resent_after_drain_fails_before_send() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            // 前三個鍵、重連後的三個重播、再來才是觸發的第四鍵。
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3", "ㄙ", "ㄙㄨ", "ㄙㄨ3", "ㄙㄨ3ㄏ"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
         st.lock().unwrap().not_sent_once = true;
         let snap = s.key("4");
         assert!(snap.ok, "重連後重送要成功：{snap:?}");
-        assert_eq!(snap.text(), "su34", "觸發 drain 的按鍵不能遺失");
+        assert_eq!(snap.text(), "ㄙㄨ3ㄏ", "重連後的重播與這一鍵都要送到");
+        assert_eq!(
+            st.lock().unwrap().keys(),
+            vec!["s", "u", "3", "s", "u", "3", "4"],
+            "觸發重連的按鍵不能遺失，之前的按鍵重播一次"
+        );
     }
 
     /// idle 逾時（引擎還活著只是慢）同樣不得清空組字。
     #[test]
     fn idle_timeout_keeps_composition() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "你", "你ㄧ"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
         {
-            let mut state = st.lock().unwrap();
-            state.fail_left = 1;
-            state.timeout = true;
+            let mut mock = st.lock().unwrap();
+            mock.fail_left = 1;
+            mock.timeout = true;
         }
         let snap = s.idle();
         assert!(snap.ok && snap.composing(), "idle 逾時要保留組字：{snap:?}");
@@ -4741,11 +4274,17 @@ mod tests {
     /// 停頓重繪在預算內成功時，轉換結果要真的套用到畫面。
     #[test]
     fn idle_success_applies_the_new_preedit() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3"] {
+                mock.reply_state(step);
+            }
+            mock.reply_host_event("idle", host_with(HostAction::Consume, "変換", false));
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
-        st.lock().unwrap().idle_replace = Some("変換".to_string());
         let snap = s.idle();
         assert!(snap.ok && snap.composing(), "{snap:?}");
         assert_eq!(snap.text(), "変換", "停頓後的轉換結果要生效");
@@ -4755,14 +4294,15 @@ mod tests {
     /// 組字中按 Enter，引擎逾時也要吃掉這一鍵，不能讓宿主收到換行。
     #[test]
     fn enter_with_composition_is_handled_when_engine_times_out() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["ㄙ", "ㄙㄨ", "你"]);
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
         {
-            let mut state = st.lock().unwrap();
-            state.fail_left = 1;
-            state.timeout = true;
+            let mut mock = st.lock().unwrap();
+            mock.fail_left = 1;
+            mock.timeout = true;
         }
         let snap = s.key("Enter");
         assert!(snap.ok, "Enter 失敗仍要回可套用的狀態：{snap:?}");
@@ -4774,11 +4314,18 @@ mod tests {
     /// 組字中按 Enter，上游回空組字也要當成已處理並保留畫面。
     #[test]
     fn enter_with_composition_is_handled_when_engine_drops_composition() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "你"] {
+                mock.reply_state(step);
+            }
+            // 引擎回空畫面（沒有提交）：adapter 仍要吃下 Enter 並保留組字。
+            mock.reply("key", state(""));
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
-        st.lock().unwrap().enter_drops_composition = true;
         let snap = s.key("Enter");
         assert!(
             snap.ok && snap.handled,
@@ -4790,7 +4337,12 @@ mod tests {
 
     #[test]
     fn toggle_keeps_the_composition_through_the_engine() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply_state("ㄨ");
+            mock.reply("host", host_with(HostAction::Consume, "ㄨ", true));
+        }
         assert!(s.key("j").handled);
         let before = st.lock().unwrap().requests.len();
         let outcome = s.toggle();
@@ -4816,7 +4368,18 @@ mod tests {
 
     #[test]
     fn toggle_keeps_pending_zhuyin_without_committing() {
-        let (mut s, _) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            // 組字中切英文／切回中文：畫面都是同一段注音。
+            mock.reply_state("ㄨ");
+            mock.reply("host", host_with(HostAction::Consume, "ㄨ", true));
+            mock.reply("host", host_with(HostAction::Consume, "ㄨ", false));
+            // 斷線重播後再按一鍵，之後兩次切換都留著組字。
+            mock.reply_state("ㄧ");
+            mock.reply("host", host_with(HostAction::Consume, "ㄧ", true));
+            mock.reply("host", host_with(HostAction::Consume, "ㄧ", false));
+        }
         s.key("j");
         let english = s.toggle();
         assert!(
@@ -4844,7 +4407,13 @@ mod tests {
 
     #[test]
     fn reset_discards_pending_composition_even_after_disconnect() {
-        let (mut s, _) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3", "ㄏ"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             s.key(k);
         }
@@ -4857,7 +4426,11 @@ mod tests {
 
     #[test]
     fn passes_through_when_not_handled() {
-        let (mut s, _) = toy_session();
+        let (mut s, st) = mock_session();
+        // 引擎說沒處理（handled=false）：外殼照實轉出去給宿主。
+        st.lock()
+            .unwrap()
+            .reply("key", state_with("", Vec::new(), false));
         let snap = s.key("Enter");
         assert!(snap.ok);
         assert!(!snap.handled);
@@ -4866,7 +4439,14 @@ mod tests {
 
     #[test]
     fn replays_after_reconnect() {
-        let (mut s, _) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            // 三個鍵、重連後重播三個鍵、再來是斷線後的第一鍵。
+            for step in ["ㄙ", "ㄙㄨ", "你", "ㄙ", "ㄙㄨ", "你", "你ㄏ"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             s.key(k);
         }
@@ -4876,27 +4456,19 @@ mod tests {
         assert!(snap.ok);
         assert!(snap.reconnected);
         assert_eq!(snap.text(), "你ㄏ");
+        assert_eq!(
+            st.lock().unwrap().keys(),
+            vec!["s", "u", "3", "s", "u", "3", "c"],
+            "重連後重播同一段組字，再送新的鍵"
+        );
         let _ = s.handle(json!({"type": "cancel"}));
     }
 
     #[test]
     fn clear_candidates_sends_composition_terminated_only_when_open() {
-        let (client, st) = mock_client(|request, _st| match request["op"].as_str() {
+        let (client, st) = mock_client(|request| match request["op"].as_str() {
             Some("hello") => Some(json!({"ok": true, "session": 1, "info": {}})),
-            Some("host") => {
-                let frame = ht_proto::HostFrame {
-                    route: "none".into(),
-                    action: ht_proto::HostAction::Pass,
-                    committed: String::new(),
-                    state: empty_toy_state(),
-                    revision: 1,
-                    english: false,
-                    commit_first: false,
-                };
-                Some(json!(Response::Host {
-                    frame: Box::new(frame)
-                }))
-            }
+            Some("host") => Some(host_frame(frame(HostAction::Pass))),
             _ => Some(json!({"ok": true})),
         });
         let mut s = Session::with_client(client);
@@ -4928,40 +4500,48 @@ mod tests {
 
     #[test]
     fn closing_writer_releases_the_key_and_commits_on_the_next_key() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().reject_left = 1;
-        st.lock().unwrap().handoff_commit = Some("你好".into());
+        let (mut s, st) = mock_session();
+        // 交接中的引擎拒絕第一個 `key`；下一次按鍵才回提交。
+        st.lock()
+            .unwrap()
+            .reply("key", json!({"ok": false, "error": "引擎正在切換"}));
+        st.lock().unwrap().reply("key", committed("你好"));
         let first = s.key("Enter");
         assert!(
             !first.ok && first.commit.is_empty(),
             "交接中先放行，不在呼叫端等新引擎"
         );
-        assert!(
-            st.lock().unwrap().keys.is_empty(),
-            "拒絕的請求沒執行，下一次按鍵才重播"
-        );
         let snap = s.key("Enter");
         assert!(snap.ok && snap.handled);
-        assert_eq!(snap.commit, "你好", "mock 的 Enter 提交目前組字");
-        assert_eq!(st.lock().unwrap().keys, Vec::<String>::new());
+        assert_eq!(snap.commit, "你好", "引擎回報提交時外殼照實送出");
+        assert_eq!(
+            st.lock().unwrap().keys(),
+            vec!["Enter", "Enter"],
+            "第一個 Enter 被拒絕、第二個才成功"
+        );
     }
 
     #[test]
     fn idle_letters_during_handoff_go_to_the_engine() {
-        let (mut s, st) = toy_session();
-        // Go 的 HandoffServer 從第一個請求就拒絕：先設好拒絕與引擎設定，
-        // 第一次 preflight 才會同時驗證「回落舊推算」與「記下交接期限」。
-        // idle 鍵（哪些鍵在沒組字時先送引擎）由引擎決定；adapter 只送 Probe。
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            // idle 鍵（哪些鍵在沒組字時先送引擎）由引擎決定；adapter 只送 Probe。
+            mock.reply("host", host_with(HostAction::Pass, "", false));
+            mock.reply_state("a");
+        }
         let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('a')));
         assert!(probe.available(), "引擎在線上時 Probe 要有回覆");
         assert!(!s.client.restart_pending(), "按鍵路徑不得為設定送 health");
-        st.lock().unwrap().keys.clear();
+        let before = st.lock().unwrap().requests.len();
         let snap = s.key("a");
         assert!(snap.ok && snap.handled, "OnKeyDown 等交接結束才送");
+        let requests = st.lock().unwrap().requests.clone();
+        let tail = &requests[before..];
         assert_eq!(
-            st.lock().unwrap().keys,
-            vec!["a".to_string()],
-            "新引擎收到這個鍵一次"
+            tail.iter().filter(|request| request["op"] == "key").count(),
+            1,
+            "引擎收到這個鍵一次：{tail:?}"
         );
     }
 
@@ -5003,10 +4583,17 @@ mod tests {
     /// 下一次按鍵重新握手就恢復。
     #[test]
     fn ownership_error_reopens_on_the_next_key_without_restart() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply_state("ㄨ");
+            // 重新握手後的重播與同一個按鍵。
+            mock.reply_state("ㄨ");
+            mock.reply_state("ㄨㄛ");
+        }
         assert!(s.key("j").ok);
         assert_eq!(s.id, 1, "先開好 session");
-        let hellos = |st: &Arc<Mutex<MockState>>| {
+        let hellos = |st: &Arc<Mutex<MockEngine>>| {
             st.lock()
                 .unwrap()
                 .requests
@@ -5016,9 +4603,9 @@ mod tests {
         };
         let hello_count = hellos(&st);
 
-        st.lock().unwrap().error_replies = vec![json!({
+        st.lock().unwrap().error_replies.push_back(json!({
             "ok": false, "code": "ownership", "error": "session 不存在或不屬於這個連線"
-        })];
+        }));
         let snap = s.key("k");
         assert!(snap.ok, "保留目前畫面");
         assert_eq!(s.id, 0, "ownership 要丟掉 session id");
@@ -5035,7 +4622,7 @@ mod tests {
         assert_eq!(s.id, 1);
         assert_eq!(hellos(&st), hello_count + 1, "下一鍵重新握手一次");
         assert_eq!(
-            st.lock().unwrap().keys.last().map(String::as_str),
+            st.lock().unwrap().keys().last().map(String::as_str),
             Some("k"),
             "重新握手後同一個按鍵送達"
         );
@@ -5044,12 +4631,19 @@ mod tests {
     /// not_handshaked：先重新握手，再把同一個請求送一次。
     #[test]
     fn not_handshaked_rehandshakes_and_resends_once() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply_state("ㄨ");
+            // 重新握手後的重播與重送的按鍵。
+            mock.reply_state("ㄨ");
+            mock.reply_state("ㄨㄛ");
+        }
         assert!(s.key("j").ok);
         let before = st.lock().unwrap().requests.len();
-        st.lock().unwrap().error_replies = vec![json!({
+        st.lock().unwrap().error_replies.push_back(json!({
             "ok": false, "code": "not_handshaked", "error": "尚未完成握手"
-        })];
+        }));
 
         let snap = s.key("k");
         assert!(snap.ok, "重試後成功");
@@ -5084,10 +4678,15 @@ mod tests {
     /// 重試一次仍 not_handshaked：回現有失敗路徑。
     #[test]
     fn repeated_not_handshaked_falls_back_to_the_failure_path() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        st.lock().unwrap().reply_state("ㄨ");
         assert!(s.key("j").ok);
         let error = json!({"ok": false, "code": "not_handshaked", "error": "尚未完成握手"});
-        st.lock().unwrap().error_replies = vec![error.clone(), error];
+        {
+            let mut mock = st.lock().unwrap();
+            mock.error_replies.push_back(error.clone());
+            mock.error_replies.push_back(error);
+        }
         let _ = s.key("k");
         assert_eq!(s.id, 0);
         assert!(
@@ -5103,9 +4702,10 @@ mod tests {
             json!({"ok": false, "code": "internal", "error": "引擎壞了"}),
             json!({"ok": false, "error": "沒有 code"}),
         ] {
-            let (mut s, st) = toy_session();
+            let (mut s, st) = mock_session();
+            st.lock().unwrap().reply_state("ㄨ");
             assert!(s.key("j").ok);
-            st.lock().unwrap().error_replies = vec![reply.clone()];
+            st.lock().unwrap().error_replies.push_back(reply.clone());
             let _ = s.key("k");
             assert_eq!(s.id, 0, "{reply}: 丟掉 session");
             assert!(s.client.last_failure().is_some(), "{reply}: 記下失敗");
@@ -5115,26 +4715,45 @@ mod tests {
 
     #[test]
     fn closing_writer_has_a_fixed_deadline() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         st.lock().unwrap().hang = true;
         let start = std::time::Instant::now();
-        assert!(!s.key("Enter").ok);
+        let snap = s.key("Enter");
+        assert!(!snap.ok);
         assert!(
             start.elapsed() < RESTART_WAIT,
             "3 次重試就放行，不等重啟期限"
         );
-        assert_eq!(st.lock().unwrap().keys.len(), 0, "卡住的引擎沒收到按鍵");
+        assert!(
+            s.log.is_empty(),
+            "沒有回應的按鍵不進重播紀錄，下一次按鍵重新送"
+        );
+        let ops = {
+            let engine = st.lock().unwrap();
+            engine
+                .ops()
+                .iter()
+                .map(|op| op.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ops, vec!["hello"], "只有握手失敗，按鍵沒有送出：{ops:?}");
     }
 
     #[test]
     fn keys_typed_while_the_engine_restarts_reach_the_new_engine_in_order() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            // 第一個 a、重連重播的 a、以及之後每一鍵的回應。
+            for step in ["a", "a", "g", "g4", "g4ㄙ", "g4ㄙㄨ", "g4ㄙㄨ3"] {
+                mock.reply_state(step);
+            }
+        }
         assert!(s.key("a").ok);
         {
-            let mut state = st.lock().unwrap();
-            state.connected = false;
-            state.down = true;
-            state.keys.clear();
+            let mut mock = st.lock().unwrap();
+            mock.connected = false;
+            mock.down = true;
         }
         let start = Instant::now();
         let probe = s.host(HostEvent::Probe(ht_proto::host::HostKey::char('g')));
@@ -5148,10 +4767,11 @@ mod tests {
         s.client.take_transport_failure();
         s.client.abandon_restart_for_test();
         {
-            let mut state = st.lock().unwrap();
-            state.down = false;
-            state.reject_left = 0;
+            let mut mock = st.lock().unwrap();
+            mock.down = false;
+            mock.reject_left = 0;
         }
+        let before = st.lock().unwrap().requests.len();
         s.client
             .set_restart_until_for_test(Instant::now() + Duration::from_millis(20));
         let first = s.key("g");
@@ -5161,74 +4781,99 @@ mod tests {
             assert!(s.key(k).handled, "{k}");
         }
         assert!(!s.client.restart_pending(), "接上新引擎就不再等");
-        let keys = st.lock().unwrap().keys.clone();
-        assert_eq!(keys.iter().filter(|k| *k == "g").count(), 1, "沒有重複");
+        let requests = st.lock().unwrap().requests.clone();
+        let tail = &requests[before..];
+        let keys: Vec<String> = tail
+            .iter()
+            .filter(|request| request["op"] == "key")
+            .map(|request| request["key"]["text"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(
+            keys.iter().filter(|k| *k == "g").count(),
+            1,
+            "沒有重複：{keys:?}"
+        );
         assert!(
             keys.contains(&"4".to_string()) && keys.contains(&"3".to_string()),
-            "沒有遺失"
+            "沒有遺失：{keys:?}"
         );
     }
 
     #[test]
     fn typing_through_a_handover_between_words_loses_nothing() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().commit_keys = true;
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            // 前一段每個鍵都由引擎提交，交接後的三個鍵重新開始組字。
+            for text in ["ㄙ", "ㄙㄨ", "ㄙㄨ3"] {
+                mock.reply("key", committed(text));
+            }
+            for step in ["ㄏ", "ㄏㄌ", "ㄏㄌ3"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
         {
-            let mut state = st.lock().unwrap();
-            state.connected = false;
-            state.down = true;
+            let mut mock = st.lock().unwrap();
+            mock.connected = false;
+            mock.down = true;
         }
-        {
-            let mut state = st.lock().unwrap();
-            state.down = false;
-            state.keys.clear();
-        }
+        st.lock().unwrap().down = false;
         for k in ["c", "l", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
-        let keys = st.lock().unwrap().keys.clone();
         assert_eq!(
-            keys,
-            vec!["c".to_string(), "l".to_string(), "3".to_string()]
+            st.lock().unwrap().keys(),
+            vec!["s", "u", "3", "c", "l", "3"],
+            "交接前後每一鍵只送一次"
         );
     }
 
     #[test]
     fn composition_survives_the_restart_and_is_replayed_once() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().commit_keys = true;
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply("key", committed("a"));
+            // 重連後重播一次 a，再送 b。
+            mock.reply_state("a");
+            mock.reply("key", committed("b"));
+        }
         assert!(s.key("a").handled);
         s.log.push(json!({"type": "key", "key": "a"}));
         {
-            let mut state = st.lock().unwrap();
-            state.connected = false;
-            state.down = true;
-            state.keys.clear();
+            let mut mock = st.lock().unwrap();
+            mock.connected = false;
+            mock.down = true;
         }
-        {
-            let mut state = st.lock().unwrap();
-            state.down = false;
-        }
+        st.lock().unwrap().down = false;
         let snap = s.key("b");
         assert!(snap.handled);
-        let a_count = st.lock().unwrap().keys.iter().filter(|k| *k == "a").count();
-        assert_eq!(a_count, 1, "新引擎先重播一次組字");
-        assert!(st.lock().unwrap().keys.contains(&"b".to_string()));
+        let keys = st.lock().unwrap().keys();
+        assert_eq!(
+            keys,
+            vec!["a", "a", "b"],
+            "第一個 a 是原本的按鍵、第二個是重連後的重播、再來才是 b：{keys:?}"
+        );
+        assert!(
+            keys.contains(&"b".to_string()),
+            "這一鍵也送到新引擎：{keys:?}"
+        );
     }
 
     /// 引擎沒了且正在組字：這一刻把組字 commit 給應用程式（不卡按鍵），
     /// 之後沒有組字，按鍵直接放行給宿主。
     #[test]
     fn engine_that_never_returns_does_not_block_the_key() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        st.lock().unwrap().reply_state("a");
         assert!(s.key("a").handled);
         {
-            let mut state = st.lock().unwrap();
-            state.connected = false;
-            state.down = true;
+            let mut mock = st.lock().unwrap();
+            mock.connected = false;
+            mock.down = true;
         }
         s.client
             .set_restart_until_for_test(Instant::now() + Duration::from_millis(30));
@@ -5259,21 +4904,27 @@ mod tests {
             "之後也不再等：{:?}",
             start.elapsed()
         );
-        assert_eq!(st.lock().unwrap().keys, vec!["a".to_string()]);
+        assert_eq!(st.lock().unwrap().keys(), vec!["a".to_string()]);
     }
 
     /// 引擎已死但上一次沒有留下失敗：下一個鍵要先探測 handle 再重連，
     /// 不能把還握著的舊 handle 當成可用，白付一次請求逾時。
     #[test]
     fn dead_handle_without_a_failure_is_reconnected_before_the_next_key() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply_state("ㄨ");
+            mock.reply_state("ㄨ");
+            mock.reply_state("ㄨㄛ");
+        }
         assert!(s.key("j").ok);
         assert!(s.client.last_failure().is_none(), "上一次成功不記失敗");
         {
-            let mut state = st.lock().unwrap();
-            state.peer_dead = true;
-            state.requests.clear();
-            state.connects = 0;
+            let mut mock = st.lock().unwrap();
+            mock.peer_dead = true;
+            mock.requests.clear();
+            mock.connects = 0;
         }
         let start = Instant::now();
         let snap = s.key("a");
@@ -5297,7 +4948,8 @@ mod tests {
     /// T-04 的可用性判斷在搬移前先鎖住：五個入口分支都要維持原行為。
     #[test]
     fn usable_keeps_the_t04_branches() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        st.lock().unwrap().reply_state("ㄨ");
         assert!(s.key("j").ok);
         assert!(s.client.last_failure().is_none());
         st.lock().unwrap().connects = 0;
@@ -5358,7 +5010,13 @@ mod tests {
     /// 新 session 接手後每個按鍵只能重播一次。
     #[test]
     fn handoff_rejection_keeps_the_replay_log_for_the_new_session() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3", "ㄙ", "ㄙㄨ", "ㄙㄨ3", "ㄙㄨ3ㄌ"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
@@ -5372,33 +5030,36 @@ mod tests {
         assert_eq!(s.log.len(), 3, "上層保留重播紀錄");
         assert!(s.client.restart_pending(), "記下重啟期限");
         {
-            let mut state = st.lock().unwrap();
-            state.connected = false;
-            state.keys.clear();
-            state.connects = 0;
+            let mut mock = st.lock().unwrap();
+            mock.connected = false;
+            mock.connects = 0;
         }
+        let before = st.lock().unwrap().requests.len();
         let snap = s.key("l");
         assert!(snap.ok, "新引擎接上後要能送出：{snap:?}");
-        assert_eq!(
-            st.lock().unwrap().keys,
-            vec!["s", "u", "3", "l"],
-            "重播一次且不重複"
-        );
+        let requests = st.lock().unwrap().requests.clone();
+        let keys: Vec<String> = requests[before..]
+            .iter()
+            .filter(|request| request["op"] == "key")
+            .map(|request| request["key"]["text"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert_eq!(keys, vec!["s", "u", "3", "l"], "重播一次且不重複");
     }
 
     /// 切換期間的計時器不推動重啟、不開新連線。組字中的按鍵遇到引擎已經
     /// 不在時，把組字 commit 給應用程式（與失焦同一語意）；計時器照樣不送 idle。
     #[test]
     fn idle_during_handoff_does_not_open_a_connection_and_commits_composition() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["ㄙ", "ㄙㄨ", "你"]);
         for k in ["s", "u", "3"] {
             assert!(s.key(k).ok, "{k}");
         }
         {
-            let mut state = st.lock().unwrap();
-            state.connected = false;
-            state.down = true;
-            state.connects = 0;
+            let mut mock = st.lock().unwrap();
+            mock.connected = false;
+            mock.down = true;
+            mock.connects = 0;
         }
         let failed = s.key("c");
         assert!(
@@ -5416,23 +5077,25 @@ mod tests {
     /// 再送一次，不能因為失敗狀態被永久卡住。
     #[test]
     fn idle_timer_retries_after_a_failure_while_the_handle_is_held() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        st.lock().unwrap().reply_state("ㄨ");
         assert!(s.key("j").handled);
         {
-            let mut state = st.lock().unwrap();
-            state.fail_left = 1;
-            state.timeout = false;
-            state.requests.clear();
+            let mut mock = st.lock().unwrap();
+            mock.fail_left = 1;
+            mock.timeout = false;
+            mock.requests.clear();
+            mock.reply("host", host_with(HostAction::Consume, "変換", false));
         }
         let first = s.idle();
         assert!(first.ok && first.composing(), "失敗仍保留組字：{first:?}");
         assert!(s.client.last_failure().is_some(), "記下失敗");
         assert!(s.client.connected(), "idle 失敗不關線");
 
-        st.lock().unwrap().idle_replace = Some("変換".to_string());
         let snap = s.idle();
         assert!(snap.ok, "下一個計時器要能重試：{snap:?}");
         assert!(s.client.last_failure().is_none(), "成功後清掉失敗");
+        assert_eq!(snap.text(), "変換", "第二次計時器的結果要套用");
         let idles = st
             .lock()
             .unwrap()
@@ -5446,7 +5109,8 @@ mod tests {
     /// 等新引擎時 available() 先開一次連線，按鍵沿用同一條，不再開第二條。
     #[test]
     fn restart_pending_does_not_open_a_second_connection_for_a_key() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["ㄨ", "ㄨㄛ", "ㄨ", "ㄨㄛ", "ㄨㄛㄌ"]);
         assert!(s.key("j").ok);
         s.client
             .set_restart_until_for_test(Instant::now() + Duration::from_secs(1));
@@ -5484,16 +5148,23 @@ mod tests {
     /// 按鍵逾時保留連線後，idle 計時器要能沿用同一條連線直接送出去。
     #[test]
     fn idle_timer_recovers_after_a_failed_key() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "ㄙㄨ3"] {
+                mock.reply_state(step);
+            }
+            mock.reply("host", host_with(HostAction::Consume, "ㄙㄨ3", false));
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).handled, "{k}");
         }
         {
-            let mut state = st.lock().unwrap();
-            state.fail_left = 1;
-            state.timeout = true;
-            state.requests.clear();
-            state.connects = 0;
+            let mut mock = st.lock().unwrap();
+            mock.fail_left = 1;
+            mock.timeout = true;
+            mock.requests.clear();
+            mock.connects = 0;
         }
         let failed = s.key("c");
         assert!(failed.ok && failed.composing(), "先保留畫面：{failed:?}");
@@ -5523,7 +5194,8 @@ mod tests {
 
     #[test]
     fn a_hung_engine_is_not_a_restart() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        st.lock().unwrap().reply_state("a");
         assert!(s.key("a").handled);
         st.lock().unwrap().hang = true;
         let start = Instant::now();
@@ -5543,14 +5215,20 @@ mod tests {
     /// `cancel`，畫面上的日文組字就被切斷送出。
     #[test]
     fn key_timeout_keeps_composition_for_the_host() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "你"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).handled, "{k}");
         }
         {
-            let mut state = st.lock().unwrap();
-            state.fail_left = 1;
-            state.timeout = true;
+            let mut mock = st.lock().unwrap();
+            mock.fail_left = 1;
+            mock.timeout = true;
         }
         let snap = s.key("c");
         assert!(snap.ok, "失敗仍要回可套用的畫面：{snap:?}");
@@ -5563,7 +5241,7 @@ mod tests {
     /// R1：真實 `Ready` 沒有 info，重連後要補 health，不能把能力清成 false。
     #[test]
     fn reconnect_refreshes_capabilities_from_health() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         {
             let mut state = st.lock().unwrap();
             state.ready_wire = true;
@@ -5575,6 +5253,10 @@ mod tests {
                 "output_simplified": "true",
                 "mode_memory": "shared",
             });
+            state.reply_state("ㄨ");
+            // 重連後先重播 j，再送 i。
+            state.reply_state("ㄨ");
+            state.reply_state("ㄧ");
         }
         assert!(s.key("j").ok);
         assert!(s.japanese_cap);
@@ -5602,7 +5284,14 @@ mod tests {
     /// 不再重試對齊而卡住輸入。
     #[test]
     fn align_empty_reply_keeps_preedit_then_next_key_is_sent() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            mock.reply_state("a");
+            // align 的 snapshot 回空組字（引擎換到空 session）。
+            mock.reply("snapshot", state(""));
+            mock.reply_state("k");
+        }
         assert!(s.key("a").ok);
         s.english_state = japanese_snapshot("今日はいい");
         s.log.clear();
@@ -5633,7 +5322,13 @@ mod tests {
     /// 直接送出，沒有 hello／重播。逾時只放棄等這一鍵。
     #[test]
     fn transport_timeout_keeps_connection_and_session() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        {
+            let mut mock = st.lock().unwrap();
+            for step in ["ㄙ", "ㄙㄨ", "你", "你ㄏ"] {
+                mock.reply_state(step);
+            }
+        }
         for k in ["s", "u", "3"] {
             assert!(s.key(k).handled, "{k}");
         }
@@ -5676,16 +5371,10 @@ mod tests {
             .filter_map(|request| request["op"].as_str())
             .collect();
         assert_eq!(ops, vec!["key"], "只送按鍵，沒有 hello／重播：{ops:?}");
-        let keys = st.lock().unwrap().keys.clone();
         assert_eq!(
-            keys,
-            vec![
-                "s".to_string(),
-                "u".to_string(),
-                "3".to_string(),
-                "c".to_string()
-            ],
-            "session 延續，逾時的鍵不重播：{keys:?}"
+            st.lock().unwrap().keys(),
+            vec!["c".to_string()],
+            "session 延續：逾時的鍵不重播，只送出下一鍵"
         );
     }
 
@@ -5693,7 +5382,8 @@ mod tests {
     /// 下一鍵直接可用。
     #[test]
     fn timed_out_key_passes_through_and_connection_survives() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["", "b"]);
         // 先用一次 Enter 開 session（不組字），讓逾時發生在按鍵請求上。
         assert!(s.key("Enter").ok);
         let generation = s.client.generation();
@@ -5728,7 +5418,8 @@ mod tests {
     /// 之後的按鍵從新 session 開始，不重播舊組字、也不再送 restore。
     #[test]
     fn disconnect_while_composing_commits_preedit_once() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["ㄙ", "ㄙㄨ", "你", "ㄏ"]);
         for k in ["s", "u", "3"] {
             assert!(s.key(k).handled, "{k}");
         }
@@ -5769,7 +5460,8 @@ mod tests {
     /// 並清空；重連後新 session 從頭開始，不再重建畫面。
     #[test]
     fn corrupt_reply_commits_composition_instead_of_rebuilding() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
+        script_preedits(&st, &["ㄙ", "ㄙㄨ", "你", "ㄏ"]);
         for k in ["s", "u", "3"] {
             assert!(s.key(k).handled, "{k}");
         }
@@ -5807,19 +5499,22 @@ mod tests {
 
     #[test]
     fn unrelated_rejections_do_not_wait_for_handoff() {
-        let (mut s, st) = toy_session();
-        st.lock().unwrap().info = json!({"error": "協定版本不符"});
+        let (mut s, st) = mock_session();
+        st.lock()
+            .unwrap()
+            .error_replies
+            .push_back(json!({"ok": false, "error": "協定版本不符"}));
         let start = std::time::Instant::now();
         assert!(!s.key("Enter").ok);
         assert!(start.elapsed() < Duration::from_millis(500));
-        assert_eq!(st.lock().unwrap().keys.len(), 0);
+        assert!(s.log.is_empty(), "被拒絕的按鍵不進重播紀錄");
     }
 
     /// 重連後由新的 health 決定能力；按鍵路由設定（Shift、全形空白）已由
     /// 引擎持有，外殼不再快取第二份。
     #[test]
     fn handoff_refresh_replaces_capabilities() {
-        let (mut s, st) = toy_session();
+        let (mut s, st) = mock_session();
         st.lock().unwrap().info =
             json!({"output_simplified_live": "true", "output_simplified": "false"});
         assert!(s.refresh_simplified(), "先學到目前的能力");

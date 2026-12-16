@@ -138,6 +138,12 @@ fn epoch() -> u64 {
     EPOCH.load(Ordering::Relaxed)
 }
 
+/// 測試：目前的 epoch（選取變更／失焦會 +1，用來驗 `OnEndEdit` 的失效條件）。
+#[cfg(test)]
+pub(crate) fn epoch_for_test() -> u64 {
+    epoch()
+}
+
 fn context_key(ctx: &ITfContext) -> usize {
     ctx.as_raw() as usize
 }

@@ -267,14 +267,27 @@ adapter，按鍵路由、gating、中英模式與呈現資料都在 engine 內�
 已刪）。它的 trace 測試放在 repo 的 `testdata/host/traces/*.json`，每個檔案
 是一串 host 事件加每一步的預期（決策、preedit、候選、highlight、commit）。
 
-adapter 這一側的測試分兩層：`ht-tsf` 的 `session.rs` 測試在 Linux 跑（假
-引擎 `toy_response` 認得 `host` op）；COM 回呼的測試（`service.rs` 的
-`english_route_tests`、`imm32_order_tests`、`focus_host_tests`、
-`privacy_host_tests`）只在 Windows 編，Linux 只做 `--target
-x86_64-pc-windows-msvc` 的型別檢查。這些測試用 `t8a_support.rs` 的
-`Scripted` 假引擎，它同樣實作 `host` op 的最小路由；真正的決策仍以
-`ht-engine` 的 route／session 測試為準，adapter 測試只驗「送哪個事件、什麼
-順序、套用到文件的结果」。
+adapter 這一側的測試分兩層：`ht-tsf` 的 `session.rs` 測試在 Linux 跑；COM
+回呼的測試（`service.rs` 的 `english_route_tests`、`imm32_order_tests`、
+`focus_host_tests`、`privacy_host_tests`）只在 Windows 編，Linux 只做
+`--target x86_64-pc-windows-msvc` 的型別檢查。
+
+兩層共用同一個 **mock 引擎後端** `crates/ht-tsf/src/mock_backend.rs`
+（`MockEngine` 記錄 `requests`、`MockBackend` 實作 `Transport`）。它只有兩件
+事：**依序記下送出什麼請求**、**回測試排好的回應**——沒有任何路由／組字／
+候選／隱私政策／學習的規則，所以不會和 `ht-engine::host` 漂移。測試用
+`MockEngine::reply(op, …)`／`reply_host_event(kind, …)` 排 `HostFrame`、
+`Response::State`／`Committed`／`Error` 與重連、掛住、關線等傳輸故障，再斷言
+adapter 送了哪些請求（`sent`／`requests` 的 op 與欄位、順序）以及依回應做了
+什麼宿主動作（吃掉／交還、commit 文字寫進文件、組字與候選畫面、CUAS 結果字串
+與重排順序）。真正的決策仍以 `ht-engine` 的 route／`host_trace`／
+`host_adapter_e2e` 測試為準。
+
+排回應時用**事件種類**（`script_probe`／`script_key`／`script_key_up`／
+`script_toggle`／`script_focus`）而不是「下一個 host 事件」：adapter 在每一輪
+的第一鍵會先送焦點觀察（`focus`），用不分種類的排法會讓焦點觀察吃掉排給按鍵
+的回應。若某個請求忘了排回應，adapter 走 fail-open（`{"ok":true}` 沒有 frame
+就交還宿主），測試因此變紅而不是悄悄通過。
 
 只改 `ht-tsf` 時，Linux 這一半可以照常 `scripts/test-plan.sh --run`；Windows
 那一半只能靠 CI 的 `windows-msvc`／`test-windows` job，回報要寫明哪些只是

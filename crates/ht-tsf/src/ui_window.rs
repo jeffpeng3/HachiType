@@ -1470,3 +1470,118 @@ unsafe fn window_proc_inner(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LP
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_message::UiCandidate;
+
+    /// 顏色的 D2D 浮點 → Win32 `COLORREF`（0x00BBGGRR）。
+    #[test]
+    fn gdi_color_converts_channels_in_bgr_order() {
+        assert_eq!(gdi_color(color(1.0, 0.5, 0.0)), COLORREF(0x0000_80ff));
+        assert_eq!(gdi_color(color(0.0, 0.0, 0.0)), COLORREF(0));
+        assert_eq!(gdi_color(color(1.0, 1.0, 1.0)), COLORREF(0x00ff_ffff));
+    }
+
+    /// DIP 版面矩形 → 像素矩形，含非整數縮放。
+    #[test]
+    fn gdi_rect_scales_dip_rect_to_pixels() {
+        let dip = DipRect::new(10.0, 20.0, 30.0, 40.0);
+        let at_one = gdi_rect(dip, 1.0);
+        assert_eq!(
+            (at_one.left, at_one.top, at_one.right, at_one.bottom),
+            (10, 20, 40, 60)
+        );
+        let at_150 = gdi_rect(dip, 1.5);
+        assert_eq!(
+            (at_150.left, at_150.top, at_150.right, at_150.bottom),
+            (15, 30, 60, 90)
+        );
+    }
+
+    /// 淺色與深色主題確實不同，且 alpha 都是不透明。
+    #[test]
+    fn palettes_cover_light_and_dark_themes() {
+        let light = palette(false);
+        let dark = palette(true);
+        assert!(dark.background.r < light.background.r);
+        assert!(dark.text.r > light.text.r);
+        assert_eq!(light.highlight.a, 1.0);
+        assert_eq!(dark.highlight_text.a, 1.0);
+    }
+
+    /// UiMessage → 版面內容：空字串鍵標不畫、其餘欄位原樣轉換。
+    #[test]
+    fn content_maps_message_fields_and_drops_empty_keys() {
+        let message = UiMessage {
+            show: true,
+            x: 10,
+            y: 20,
+            w: 30,
+            h: 40,
+            candidates: vec![
+                UiCandidate {
+                    id: 7,
+                    text: "你".into(),
+                    note: "近音 ㄋ一ˇ".into(),
+                    key: Some("1".into()),
+                },
+                UiCandidate {
+                    id: 8,
+                    text: "擬".into(),
+                    note: String::new(),
+                    key: Some(String::new()),
+                },
+            ],
+            highlight: 1,
+            page: 2,
+            pages: 3,
+            columns: 4,
+            menu_title: "符號".into(),
+            menu_tabs: vec!["常用".into(), "表情".into()],
+            menu_tab: 1,
+            ..Default::default()
+        };
+        let mapped = content(&message);
+        assert_eq!(mapped.candidates.len(), 2);
+        assert_eq!(mapped.candidates[0].key.as_deref(), Some("1"));
+        assert_eq!(mapped.candidates[1].key, None, "空字串鍵標不畫");
+        assert_eq!(mapped.highlight, 1);
+        assert_eq!((mapped.page, mapped.pages), (2, 3));
+        assert_eq!(mapped.columns, 4);
+        assert_eq!(mapped.title, "符號");
+        assert_eq!(mapped.tabs, ["常用".to_string(), "表情".to_string()]);
+        assert_eq!(mapped.tab, 1);
+    }
+
+    /// 插入點矩形：寬高為 0 時至少留 1 像素，負值也夾到 1。
+    #[test]
+    fn caret_rect_guarantees_at_least_one_pixel() {
+        let message = UiMessage {
+            x: 100,
+            y: 200,
+            w: 0,
+            h: 0,
+            ..Default::default()
+        };
+        let rect = caret_rect(&message);
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (100, 200, 101, 201)
+        );
+
+        let sized = UiMessage {
+            x: 10,
+            y: 20,
+            w: 5,
+            h: 7,
+            ..Default::default()
+        };
+        let rect = caret_rect(&sized);
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (10, 20, 15, 27)
+        );
+    }
+}
