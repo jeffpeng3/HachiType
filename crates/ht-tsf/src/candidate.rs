@@ -161,6 +161,8 @@ impl CandidateWindow {
 
     /// 重新起算ライブ変換的停頓；同一個 timer id 會覆蓋上一次的期限。
     pub fn ja_live_idle_later(&self) {
+        #[cfg(test)]
+        record_timer_for_test("ja_live_idle_later");
         unsafe {
             let _ = SetTimer(Some(self.hwnd), JA_LIVE_IDLE_TIMER, JA_LIVE_IDLE_MS, None);
         }
@@ -168,6 +170,8 @@ impl CandidateWindow {
 
     /// 開始輪詢非同步 idle 的回應；每次 tick 都不等待。
     pub fn ja_live_idle_poll_later(&self) {
+        #[cfg(test)]
+        record_timer_for_test("ja_live_idle_poll_later");
         unsafe {
             let _ = SetTimer(Some(self.hwnd), JA_IDLE_POLL_TIMER, JA_IDLE_POLL_MS, None);
         }
@@ -175,6 +179,8 @@ impl CandidateWindow {
 
     /// 取消ライブ変換的停頓：下一個按鍵、組字結束與 Deactivate 都用得到。
     pub fn cancel_ja_live_idle(&self) {
+        #[cfg(test)]
+        record_timer_for_test("cancel_ja_live_idle");
         unsafe {
             let _ = KillTimer(Some(self.hwnd), JA_LIVE_IDLE_TIMER);
             let _ = KillTimer(Some(self.hwnd), JA_IDLE_POLL_TIMER);
@@ -283,6 +289,24 @@ impl Drop for ForegroundOverride {
     fn drop(&mut self) {
         FOREGROUND_FOR_TEST.with(|slot| slot.set(self.0));
     }
+}
+
+// 測試用：記錄 service 對候選窗要求了哪個 timer 動作（SetTimer 本身的行為不變）。
+#[cfg(test)]
+thread_local! {
+    static TIMER_LOG_FOR_TEST: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_timer_for_test(action: &'static str) {
+    TIMER_LOG_FOR_TEST.with(|log| log.borrow_mut().push(action));
+}
+
+/// 測試：取走並清空目前執行緒記錄的 timer 動作。
+#[cfg(test)]
+pub(crate) fn take_timer_log_for_test() -> Vec<&'static str> {
+    TIMER_LOG_FOR_TEST.with(|log| std::mem::take(&mut *log.borrow_mut()))
 }
 
 /// 前景視窗屬於本行程，或前景執行緒的鍵盤焦點在本行程（WebView2，#144）。

@@ -9,17 +9,22 @@ use super::*;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use windows_core::ComObject;
 
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardState, SetKeyboardState, VK_CAPITAL, VK_CONTROL, VK_F12, VK_LMENU, VK_LSHIFT,
     VK_LWIN, VK_MENU, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::TextServices::{
+    ITfCompartmentEventSink, ITfComposition, ITfCompositionSink, ITfComposition_Impl,
     ITfDisplayAttributeInfo, ITfEditRecord, ITfKeyEventSink, ITfLangBarItemButton,
-    ITfLangBarItemSink, ITfLangBarItemSink_Impl, ITfMenu, ITfMenu_Impl, ITfTextEditSink,
-    ITfTextLayoutSink, TF_LBI_CLK_LEFT, TF_LC_CHANGE,
+    ITfLangBarItemSink, ITfLangBarItemSink_Impl, ITfMenu, ITfMenu_Impl, ITfRange, ITfTextEditSink,
+    ITfTextInputProcessor, ITfTextInputProcessorEx, ITfTextLayoutSink, ITfThreadMgrEventSink,
+    TF_INVALID_COOKIE, TF_LBI_CLK_LEFT, TF_LC_CHANGE, TF_TMAE_COMLESS, TF_TMAE_SECUREMODE,
+    TF_TMAE_UIELEMENTENABLEDONLY,
 };
 
 const J_SCAN: isize = 0x24;
@@ -1485,4 +1490,832 @@ fn adapter_test_helpers_cover_the_plain_j_key_shape() {
     let focus = support::last_host_request(&mock, "focus");
     assert_eq!(focus["event"]["kind"], "focus");
     assert_eq!(focus["event"]["field"], "normal");
+}
+
+// ---------------------------------------------------------------------------
+// 6. ITfTextInputProcessor::Activate／ITfTextInputProcessorEx::ActivateEx
+// ---------------------------------------------------------------------------
+
+#[implement(ITfComposition)]
+struct StubComposition;
+
+impl ITfComposition_Impl for StubComposition_Impl {
+    fn GetRange(&self) -> windows_core::Result<ITfRange> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+    fn ShiftStart(&self, _: u32, _: windows_core::Ref<ITfRange>) -> windows_core::Result<()> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+    fn ShiftEnd(&self, _: u32, _: windows_core::Ref<ITfRange>) -> windows_core::Result<()> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+    fn EndComposition(&self, _: u32) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
+fn stub_composition() -> ITfComposition {
+    ComObject::new(StubComposition).into_interface()
+}
+
+fn composing_snapshot() -> Snapshot {
+    Snapshot {
+        ok: true,
+        handled: true,
+        preedit: vec![crate::session::Segment {
+            text: "你".into(),
+            style: "normal".into(),
+        }],
+        ..Default::default()
+    }
+}
+
+fn shown_for_test(ctx: &ITfContext) -> Shown {
+    Shown {
+        ctx: ctx.clone(),
+        cursor: 0,
+        owner: None,
+        document: None,
+        exact: false,
+        requeries: 0,
+        message: crate::ui::UiMessage::default(),
+    }
+}
+
+fn fake_activate_factory(log: &Rc<HotkeyLog>) {
+    let factory_log = log.clone();
+    set_hotkey_factory(Some(Box::new(move |_| Ok(fake_hotkey(&factory_log)))));
+}
+
+#[test]
+fn activate_rejects_null_thread_mgr_and_zero_client_id() {
+    let (service, mock) = service_with_mock();
+    let processor: ITfTextInputProcessor = service.to_interface();
+    let err = unsafe { processor.Activate(None::<&ITfThreadMgr>, 7) }.unwrap_err();
+    assert_eq!(err.code(), E_INVALIDARG, "ptim=null 要回 E_INVALIDARG");
+    assert!(!service.activated.get(), "失敗不能留下 activated=true");
+    assert!(service.state.borrow().thread_mgr.is_none());
+
+    let tm = support::thread_mgr_focusing(None);
+    let err = unsafe { processor.Activate(Some(&tm), 0) }.unwrap_err();
+    assert_eq!(err.code(), E_INVALIDARG, "client_id=0 要回 E_INVALIDARG");
+    assert!(!service.activated.get());
+    assert!(service.state.borrow().thread_mgr.is_none());
+
+    // activated=true 但 thread_mgr 還是 None：idempotent guard 的 activated 分支。
+    service.activated.set(true);
+    unsafe { processor.Activate(Some(&tm), 6) }.unwrap();
+    assert!(
+        service.state.borrow().thread_mgr.is_none(),
+        "activated=true 的 idempotent guard 不能寫 thread_mgr"
+    );
+    service.activated.set(false);
+    assert!(
+        support::requests(&mock).is_empty(),
+        "參數不合法時不能送任何請求：{:?}",
+        support::requests(&mock)
+    );
+
+    // ActivateEx 的前置守衛也回 E_INVALIDARG，但 flags 已先寫進 state。
+    let (service, mock) = service_with_mock();
+    let ex: ITfTextInputProcessorEx = service.to_interface();
+    let err = unsafe {
+        ex.ActivateEx(
+            None::<&ITfThreadMgr>,
+            1,
+            TF_TMAE_SECUREMODE | TF_TMAE_COMLESS,
+        )
+    }
+    .unwrap_err();
+    assert_eq!(err.code(), E_INVALIDARG);
+    assert!(!service.activated.get());
+    assert!(service.state.borrow().secure);
+    assert_eq!(
+        service.state.borrow().activate_flags,
+        TF_TMAE_SECUREMODE | TF_TMAE_COMLESS
+    );
+    assert!(support::requests(&mock).is_empty());
+}
+
+#[test]
+fn activate_fails_when_thread_mgr_lacks_interfaces_or_advise_fails() {
+    let (service, mock) = service_with_mock();
+    let processor: ITfTextInputProcessor = service.to_interface();
+
+    // ITfThreadMgr 沒有 ITfKeystrokeMgr（FakeThreadMgr）。
+    let tm = support::thread_mgr_focusing(None);
+    let err = unsafe { processor.Activate(Some(&tm), 5) }.unwrap_err();
+    assert_eq!(err.code(), E_NOINTERFACE);
+    assert!(!service.activated.get());
+    assert!(service.state.borrow().thread_mgr.is_none());
+
+    // 有 ITfKeystrokeMgr，但沒有 ITfSource。
+    let tm = support::keystroke_only_thread_mgr();
+    let err = unsafe { processor.Activate(Some(&tm), 5) }.unwrap_err();
+    assert_eq!(err.code(), E_NOINTERFACE);
+    assert!(!service.activated.get());
+    assert!(service.state.borrow().thread_mgr.is_none());
+
+    // AdviseKeyEventSink 失敗：不訂閱 source、不建立 langbar、不留下啟用狀態。
+    let (tm, host) = support::activate_thread_mgr(None);
+    host.fail_advise_key.set(true);
+    let err = unsafe { processor.Activate(Some(&tm), 5) }.unwrap_err();
+    assert_eq!(err.code(), E_FAIL, "假宿主回傳的 AdviseKeyEventSink 錯誤");
+    assert!(!service.activated.get());
+    assert!(service.state.borrow().thread_mgr.is_none());
+    assert!(host.key_advised.borrow().is_empty());
+    assert!(
+        host.advised.borrow().is_empty(),
+        "AdviseKeyEventSink 失敗不能訂閱 sink"
+    );
+    assert_eq!(host.items_added.get(), 0);
+    assert!(support::requests(&mock).is_empty());
+}
+
+#[test]
+fn activate_advises_sinks_registers_langbar_and_deactivate_cleans_up() {
+    let (service, mock) = service_with_mock();
+    let log = Rc::new(HotkeyLog::default());
+    fake_activate_factory(&log);
+    let comp = support::compartment(Some(0));
+    let (tm, host) = support::activate_thread_mgr(Some(&comp));
+    let processor: ITfTextInputProcessor = service.to_interface();
+
+    unsafe { processor.Activate(Some(&tm), 9) }.unwrap();
+    set_hotkey_factory(None);
+    assert!(service.activated.get());
+    {
+        let st = service.state.borrow();
+        assert!(st.thread_mgr.is_some());
+        assert_eq!(st.client_id, 9);
+        assert_eq!(st.thread_mgr_cookie, 1, "假 source 的第一個 cookie");
+        assert_eq!(st.openclose_value, 1, "Activate 把關閉的鍵盤開關設成開");
+        assert!(st.langbar.is_some(), "AddItem 成功才存語言列按鈕");
+        assert!(st.hotkey.is_some(), "test factory 建立熱鍵視窗");
+    }
+    assert_eq!(
+        host.key_advised.borrow().as_slice(),
+        &[(9, true)],
+        "AdviseKeyEventSink 帶 client id 與 fForeground=true"
+    );
+    assert_eq!(host.advised.borrow().len(), 1);
+    assert!(
+        host.advised
+            .borrow()
+            .iter()
+            .any(|(riid, cookie)| *riid == ITfThreadMgrEventSink::IID && *cookie == 1),
+        "thread mgr sink 的 IID 與 cookie"
+    );
+    assert_eq!(host.items_added.get(), 1);
+    assert_eq!(comp.set_calls(), 1, "open_keyboard 把 0 設成 1");
+    assert_eq!(comp.advised(), vec![ITfCompartmentEventSink::IID]);
+    assert!(
+        support::requests(&mock)
+            .iter()
+            .any(|request| request["op"] == "health"),
+        "Activate 的 learn_mode 會問一次 health（不為此啟動引擎）"
+    );
+
+    // 第二次 Activate：idempotent guard，不再 advise／AddItem。
+    unsafe { processor.Activate(Some(&tm), 9) }.unwrap();
+    assert_eq!(host.key_advised.borrow().len(), 1);
+    assert_eq!(host.advised.borrow().len(), 1);
+    assert_eq!(host.items_added.get(), 1);
+    assert!(service.activated.get());
+
+    // Deactivate 正常路徑：解除訂閱並清 UI 狀態。
+    let requests_before = support::requests(&mock).len();
+    unsafe { processor.Deactivate() }.unwrap();
+    {
+        let st = service.state.borrow();
+        assert!(!service.activated.get());
+        assert!(st.thread_mgr.is_none());
+        assert!(st.langbar.is_none());
+        assert!(st.openclose.is_none());
+        assert!(st.callback.is_none(), "Deactivate 要清掉候選回呼視窗");
+        assert!(st.hotkey.is_none(), "Deactivate 要清掉熱鍵視窗");
+        assert!(st.completing.is_none());
+        assert!(!st.composing());
+    }
+    assert_eq!(host.key_unadvised.borrow().as_slice(), &[9]);
+    assert_eq!(host.unadvised.borrow().as_slice(), &[1]);
+    assert_eq!(comp.unadvised(), vec![100], "解除 compartment sink 訂閱");
+    assert_eq!(host.items_removed.get(), 1);
+    assert_eq!(support::requests(&mock).len(), requests_before);
+
+    // 再 Deactivate：!activated 早退，不重複解除。
+    unsafe { processor.Deactivate() }.unwrap();
+    assert_eq!(host.key_unadvised.borrow().len(), 1);
+    assert_eq!(host.unadvised.borrow().len(), 1);
+    assert_eq!(host.items_removed.get(), 1);
+}
+
+#[test]
+fn activate_tolerates_missing_optional_interfaces_and_langbar_add_failure() {
+    // 只有 ThreadMgr + KeystrokeMgr + Source：沒有 CompartmentMgr 與 LangBarItemMgr。
+    let (service, _mock) = service_with_mock();
+    let log = Rc::new(HotkeyLog::default());
+    fake_activate_factory(&log);
+    let tm = support::source_thread_mgr();
+    let processor: ITfTextInputProcessor = service.to_interface();
+    unsafe { processor.Activate(Some(&tm), 3) }.unwrap();
+    set_hotkey_factory(None);
+    {
+        let st = service.state.borrow();
+        assert!(st.thread_mgr.is_some());
+        assert_eq!(st.client_id, 3);
+        assert!(
+            st.openclose.is_none(),
+            "拿不到 compartment 只是沒有 Ctrl+Space 熱鍵"
+        );
+        assert!(
+            st.langbar.is_none(),
+            "拿不到 LangBarItemMgr 只是沒有語言列按鈕"
+        );
+    }
+    unsafe { processor.Deactivate() }.unwrap();
+    assert!(!service.activated.get());
+
+    // LangBarItemMgr::AddItem 失敗：Activate 仍成功，但不存半套語言列狀態。
+    let (service, _mock) = service_with_mock();
+    let log = Rc::new(HotkeyLog::default());
+    fake_activate_factory(&log);
+    let comp = support::compartment(Some(1));
+    let (tm, host) = support::activate_thread_mgr(Some(&comp));
+    host.fail_add_item.set(true);
+    let processor: ITfTextInputProcessor = service.to_interface();
+    unsafe { processor.Activate(Some(&tm), 4) }.unwrap();
+    set_hotkey_factory(None);
+    {
+        let st = service.state.borrow();
+        assert!(st.thread_mgr.is_some());
+        assert!(st.langbar.is_none(), "AddItem 失敗不能存語言列按鈕");
+        assert!(st.openclose.is_some());
+    }
+    assert_eq!(host.items_added.get(), 0);
+    assert_eq!(host.key_advised.borrow().len(), 1);
+    unsafe { processor.Deactivate() }.unwrap();
+    assert_eq!(host.items_removed.get(), 0);
+    assert_eq!(comp.unadvised(), vec![100]);
+
+    // CompartmentMgr 存在但 GetCompartment 失敗（None）：openclose 留空，其他照常。
+    let (service, _mock) = service_with_mock();
+    let log = Rc::new(HotkeyLog::default());
+    fake_activate_factory(&log);
+    let (tm, host) = support::activate_thread_mgr(None);
+    let processor: ITfTextInputProcessor = service.to_interface();
+    unsafe { processor.Activate(Some(&tm), 6) }.unwrap();
+    set_hotkey_factory(None);
+    {
+        let st = service.state.borrow();
+        assert!(st.thread_mgr.is_some());
+        assert!(
+            st.openclose.is_none(),
+            "GetCompartment 失敗不能留 openclose"
+        );
+        assert_eq!(st.openclose_value, 0);
+        assert!(st.langbar.is_some());
+    }
+    assert_eq!(host.key_advised.borrow().as_slice(), &[(6, true)]);
+    unsafe { processor.Deactivate() }.unwrap();
+    assert_eq!(host.unadvised.borrow().as_slice(), &[1]);
+    assert_eq!(host.items_removed.get(), 1);
+
+    // compartment 沒有 ITfSource：open_keyboard 仍執行，但不留 openclose。
+    let (service, _mock) = service_with_mock();
+    let log = Rc::new(HotkeyLog::default());
+    fake_activate_factory(&log);
+    let (tm, host) =
+        support::activate_thread_mgr_with_compartment(Some(support::compartment_without_source(1)));
+    let processor: ITfTextInputProcessor = service.to_interface();
+    unsafe { processor.Activate(Some(&tm), 8) }.unwrap();
+    set_hotkey_factory(None);
+    {
+        let st = service.state.borrow();
+        assert!(st.thread_mgr.is_some());
+        assert!(
+            st.openclose.is_none(),
+            "compartment 沒有 ITfSource 不能存 openclose"
+        );
+        assert_eq!(st.openclose_value, 0);
+    }
+    assert_eq!(host.key_advised.borrow().as_slice(), &[(8, true)]);
+    unsafe { processor.Deactivate() }.unwrap();
+    assert_eq!(
+        host.unadvised.borrow().as_slice(),
+        &[1],
+        "thread mgr sink 照常解除；compartment 沒有 sink 可解除"
+    );
+
+    // thread mgr 的 AdviseSink 失敗：cookie 是 TF_INVALID_COOKIE，Deactivate 不 UnadviseSink。
+    let (service, _mock) = service_with_mock();
+    let log = Rc::new(HotkeyLog::default());
+    fake_activate_factory(&log);
+    let (tm, host) = support::activate_thread_mgr(None);
+    host.fail_advise_sink.set(true);
+    let processor: ITfTextInputProcessor = service.to_interface();
+    unsafe { processor.Activate(Some(&tm), 7) }.unwrap();
+    set_hotkey_factory(None);
+    {
+        let st = service.state.borrow();
+        assert!(st.thread_mgr.is_some());
+        assert_eq!(st.thread_mgr_cookie, TF_INVALID_COOKIE);
+    }
+    assert!(host.advised.borrow().is_empty());
+    unsafe { processor.Deactivate() }.unwrap();
+    assert!(
+        host.unadvised.borrow().is_empty(),
+        "無效 cookie 不呼叫 UnadviseSink"
+    );
+    assert_eq!(host.items_removed.get(), 1);
+}
+
+#[test]
+fn deactivate_without_activated_clears_hotkey_safely() {
+    let (service, mock) = service_with_mock();
+    let log = Rc::new(HotkeyLog::default());
+    install_fake_hotkey(&service, &log);
+    assert!(!service.activated.get());
+    let processor: ITfTextInputProcessor = service.to_interface();
+    unsafe { processor.Deactivate() }.unwrap();
+    assert!(
+        service.state.borrow().hotkey.is_none(),
+        "Activate 中途失敗留下的熱鍵執行緒也要收掉"
+    );
+    assert_eq!(log.disabled.get(), 0, "早退不呼叫 disable");
+    assert!(support::requests(&mock).is_empty());
+}
+
+#[test]
+fn activate_ex_maps_secure_and_ui_element_flags() {
+    let cases = [
+        (0u32, false, false),
+        (TF_TMAE_SECUREMODE, true, false),
+        (TF_TMAE_UIELEMENTENABLEDONLY, false, true),
+        (
+            TF_TMAE_SECUREMODE | TF_TMAE_UIELEMENTENABLEDONLY,
+            true,
+            true,
+        ),
+        // Windows Terminal：自己呼叫 ActivateEx，旗標 0x40000040（CONSOLE|IMMERSIVE），
+        // 既不是 secure 也不是 UI-less。
+        (0x4000_0040, false, false),
+    ];
+    for (flags, secure, ui_less) in cases {
+        let (service, _mock) = service_with_mock();
+        let log = Rc::new(HotkeyLog::default());
+        fake_activate_factory(&log);
+        let comp = support::compartment(Some(1));
+        let (tm, host) = support::activate_thread_mgr(Some(&comp));
+        let ex: ITfTextInputProcessorEx = service.to_interface();
+        unsafe { ex.ActivateEx(Some(&tm), 11, flags) }.unwrap();
+        set_hotkey_factory(None);
+        {
+            let st = service.state.borrow();
+            assert_eq!(st.secure, secure, "flags={flags:#x} secure");
+            assert_eq!(st.ui_less, ui_less, "flags={flags:#x} ui_less");
+            assert_eq!(st.activate_flags, flags, "flags={flags:#x} 原樣保留");
+        }
+        assert!(service.activated.get());
+        assert_eq!(host.key_advised.borrow().as_slice(), &[(11, true)]);
+        unsafe { ex.Deactivate() }.unwrap();
+        assert!(!service.activated.get());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. ITfCompositionSink::OnCompositionTerminated
+// ---------------------------------------------------------------------------
+
+#[test]
+fn composition_terminated_early_returns_do_nothing() {
+    let (service, mock) = service_with_mock();
+    let sink: ITfCompositionSink = service.to_interface();
+    let comp = stub_composition();
+    let other = stub_composition();
+
+    // ending_composition 期間：連通知都不處理。
+    {
+        let mut st = service.state.borrow_mut();
+        st.composition = Some(comp.clone());
+        st.composition_applied = true;
+        st.presented = composing_snapshot();
+        st.ending_composition.set(true);
+        st.completing = Some(CompletingState {
+            composition: Some(comp.clone()),
+            terminated: false,
+        });
+    }
+    unsafe { sink.OnCompositionTerminated(0, &comp) }.unwrap();
+    {
+        let st = service.state.borrow();
+        assert!(st.composition.is_some());
+        assert!(st.composing());
+        assert!(!st.completing.as_ref().is_some_and(|state| state.terminated));
+    }
+    {
+        let mut st = service.state.borrow_mut();
+        st.ending_composition.set(false);
+        st.completing = None;
+    }
+
+    // state 沒有組字。
+    {
+        let mut st = service.state.borrow_mut();
+        st.composition = None;
+        st.composition_applied = false;
+        st.presented = Snapshot::default();
+    }
+    unsafe { sink.OnCompositionTerminated(0, &comp) }.unwrap();
+    assert!(service.state.borrow().composition.is_none());
+
+    // 通知的組字與 state 記的不同：不動 state。
+    {
+        let mut st = service.state.borrow_mut();
+        st.composition = Some(other.clone());
+        st.composition_applied = true;
+        st.presented = composing_snapshot();
+    }
+    unsafe { sink.OnCompositionTerminated(0, &comp) }.unwrap();
+    {
+        let st = service.state.borrow();
+        assert!(st.composition.is_some(), "不同組字不處理");
+        assert!(st.composing());
+    }
+    assert!(
+        support::requests(&mock).is_empty(),
+        "早退不送任何請求：{:?}",
+        support::requests(&mock)
+    );
+}
+
+#[test]
+fn composition_terminated_by_host_forgets_candidates_and_sends_cancel() {
+    let (_doc, ctx) = support::host(support::Sync::Run);
+    let (service, mock) = service_with_mock();
+    let comp = stub_composition();
+    {
+        let mut st = service.state.borrow_mut();
+        st.composition = Some(comp.clone());
+        st.composition_applied = true;
+        st.presented = composing_snapshot();
+        st.shown = Some(shown_for_test(&ctx));
+        st.anchor = Some(windows::Win32::Foundation::RECT {
+            left: 1,
+            top: 2,
+            right: 3,
+            bottom: 4,
+        });
+        st.left_from = Some(ctx.clone());
+    }
+    {
+        let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        engine.reply_host_event("cancel", support::consume(""));
+    }
+    let sink: ITfCompositionSink = service.to_interface();
+    unsafe { sink.OnCompositionTerminated(0, &comp) }.unwrap();
+    {
+        let st = service.state.borrow();
+        assert!(st.composition.is_none());
+        assert!(!st.composition_applied);
+        assert!(!st.composing(), "presented 要清成預設畫面");
+        assert!(st.shown.is_none(), "forget_candidates 要收候選窗");
+        assert!(st.anchor.is_none());
+        assert!(st.left_from.is_none());
+    }
+    let cancels = support::host_requests(&mock, "cancel");
+    assert_eq!(cancels.len(), 1, "宿主終止組字要送 CompositionTerminated");
+    assert_eq!(cancels[0]["op"], "host");
+    assert_eq!(cancels[0]["event"]["kind"], "cancel");
+}
+
+#[test]
+fn composition_terminated_by_cuas_keeps_guard_terminated_and_skips_cancel() {
+    let (_doc, ctx) = support::host(support::Sync::Run);
+    let (service, mock) = service_with_mock();
+    let comp = stub_composition();
+    {
+        let mut st = service.state.borrow_mut();
+        st.composition = Some(comp.clone());
+        st.composition_applied = true;
+        st.completing = Some(CompletingState {
+            composition: Some(comp.clone()),
+            terminated: false,
+        });
+        st.presented = composing_snapshot();
+        st.shown = Some(shown_for_test(&ctx));
+        st.anchor = Some(windows::Win32::Foundation::RECT {
+            left: 1,
+            top: 2,
+            right: 3,
+            bottom: 4,
+        });
+        st.left_from = Some(ctx.clone());
+    }
+    let sink: ITfCompositionSink = service.to_interface();
+    unsafe { sink.OnCompositionTerminated(0, &comp) }.unwrap();
+    {
+        let st = service.state.borrow();
+        assert!(st.composition.is_none());
+        assert!(!st.composition_applied);
+        assert!(
+            st.completing.as_ref().is_some_and(|state| state.terminated),
+            "by_cuas 要記下 terminated"
+        );
+        assert!(st.shown.is_none());
+        assert!(st.anchor.is_none());
+        assert!(st.left_from.is_none());
+        assert!(!st.composing());
+    }
+    assert!(
+        support::requests(&mock).is_empty(),
+        "by_cuas 不送取消：{:?}",
+        support::requests(&mock)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 8. ja_live_idle／ja_live_idle_poll／schedule_ja_live_idle 正向路徑
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ja_live_idle_skips_without_composition_english_shown_or_context() {
+    let (_doc, ctx) = support::host(support::Sync::Run);
+    let (service, mock) = service_with_mock();
+    install_focus(&service, Some(&ctx));
+
+    // 沒有組字。
+    service.ja_live_idle();
+    assert!(service.state.borrow().idle_ticket.is_none());
+
+    // 有組字，但沒有焦點 context。
+    service.state.borrow_mut().set_composing_for_test(true);
+    service.state.borrow_mut().thread_mgr = None;
+    service.ja_live_idle();
+    assert!(service.state.borrow().idle_ticket.is_none());
+
+    // 有組字與 context，但候選窗開著（shown）。
+    install_focus(&service, Some(&ctx));
+    service.state.borrow_mut().shown = Some(shown_for_test(&ctx));
+    service.ja_live_idle();
+    assert!(service.state.borrow().idle_ticket.is_none());
+    service.state.borrow_mut().shown = None;
+
+    // 引擎不在（connect 失敗）：idle_start 直接放棄，不送請求。
+    {
+        let (service, mock) = service_with_mock();
+        install_focus(&service, Some(&ctx));
+        service.state.borrow_mut().set_composing_for_test(true);
+        mock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .down = true;
+        service.ja_live_idle();
+        assert!(service.state.borrow().idle_ticket.is_none());
+        assert!(support::host_requests(&mock, "idle").is_empty());
+    }
+
+    // 英文模式。
+    support::script_toggle(&mock, support::toggle_english(true));
+    service.toggle_mode();
+    assert!(service.state.borrow().session.english());
+    service.state.borrow_mut().set_composing_for_test(true);
+    service.ja_live_idle();
+    assert!(service.state.borrow().idle_ticket.is_none());
+    assert!(
+        support::host_requests(&mock, "idle").is_empty(),
+        "以上情況都不能送 idle"
+    );
+}
+
+#[test]
+fn ja_live_idle_starts_and_polls_until_complete() {
+    let (_doc, ctx) = support::host(support::Sync::Run);
+    let (service, mock) = service_with_mock();
+    install_focus(&service, Some(&ctx));
+    service.state.borrow_mut().set_composing_for_test(true);
+
+    // state 被別的呼叫借用時 try_borrow_mut 失敗：直接返回，不送請求。
+    {
+        let _held = service.state.borrow();
+        service.ja_live_idle();
+    }
+    assert!(service.state.borrow().idle_ticket.is_none());
+    assert!(support::host_requests(&mock, "idle").is_empty());
+
+    support::script_idle(&mock, support::consume("你"));
+
+    service.ja_live_idle();
+    let idles = support::host_requests(&mock, "idle");
+    assert_eq!(
+        idles.len(),
+        1,
+        "有組字、非候選、中文、有 context 要送一次 idle：{:?}",
+        support::requests(&mock)
+    );
+    assert_eq!(idles[0]["op"], "host");
+    assert_eq!(idles[0]["event"]["kind"], "idle");
+    assert!(service.state.borrow().idle_ticket.is_some());
+
+    // 前一次還在等時不重送。
+    service.ja_live_idle();
+    assert_eq!(support::host_requests(&mock, "idle").len(), 1);
+
+    service.ja_live_idle_poll();
+    assert!(service.state.borrow().idle_ticket.is_none());
+    assert_eq!(
+        service.state.borrow().presented.text(),
+        "你",
+        "idle 的回應要套用到畫面"
+    );
+    assert!(service.state.borrow().composing());
+}
+
+#[test]
+fn ja_live_idle_poll_handles_pending_lost_stale_and_timeout() {
+    // Pending → Lost。
+    {
+        let (_doc, ctx) = support::host(support::Sync::Run);
+        let (service, mock) = service_with_mock();
+        install_focus(&service, Some(&ctx));
+        service.state.borrow_mut().set_composing_for_test(true);
+        mock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .idle_pending = true;
+        service.ja_live_idle();
+        assert!(service.state.borrow().idle_ticket.is_some());
+        service.ja_live_idle_poll();
+        assert!(
+            service.state.borrow().idle_ticket.is_some(),
+            "Pending 時保留 ticket 等下一次輪詢"
+        );
+        mock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .idle_pending = false;
+        service.ja_live_idle_poll();
+        assert!(
+            service.state.borrow().idle_ticket.is_none(),
+            "Lost 要清掉 ticket"
+        );
+        assert_eq!(support::host_requests(&mock, "idle").len(), 1);
+    }
+
+    // Stale：送出 idle 後狀態變過（toggle 讓 Session epoch +1）。
+    {
+        let (_doc, ctx) = support::host(support::Sync::Run);
+        let (service, mock) = service_with_mock();
+        install_focus(&service, Some(&ctx));
+        service.state.borrow_mut().set_composing_for_test(true);
+        mock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .idle_pending = true;
+        service.ja_live_idle();
+        assert!(service.state.borrow().idle_ticket.is_some());
+        support::script_toggle(&mock, support::toggle_english(false));
+        service.toggle_mode();
+        service.ja_live_idle_poll();
+        assert!(
+            service.state.borrow().idle_ticket.is_none(),
+            "狀態變過要丟棄 stale 回應"
+        );
+    }
+
+    // 逾時：超過 IDLE_TIMEOUT_MS 就放棄，保留組字。
+    {
+        let (_doc, ctx) = support::host(support::Sync::Run);
+        let (service, mock) = service_with_mock();
+        install_focus(&service, Some(&ctx));
+        service.state.borrow_mut().set_composing_for_test(true);
+        mock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .idle_pending = true;
+        service.ja_live_idle();
+        {
+            let mut st = service.state.borrow_mut();
+            let ticket = st.idle_ticket.take().expect("要先有 ticket");
+            st.idle_ticket = Some((
+                ticket.0,
+                Instant::now()
+                    - Duration::from_millis(crate::ipc_budget::IDLE_TIMEOUT_MS as u64 + 1),
+            ));
+        }
+        service.ja_live_idle_poll();
+        assert!(
+            service.state.borrow().idle_ticket.is_none(),
+            "逾時要停止輪詢"
+        );
+        assert!(service.state.borrow().composing(), "逾時不能清掉組字");
+        assert_eq!(support::host_requests(&mock, "idle").len(), 1);
+    }
+
+    // 沒有 ticket：取消候選窗上的輪詢計時器。
+    {
+        let (service, _mock) = service_with_mock();
+        let window = crate::candidate::CandidateWindow::new(&service).expect("候選回呼視窗");
+        service.state.borrow_mut().callback = Some(window);
+        let _ = crate::candidate::take_timer_log_for_test();
+        service.ja_live_idle_poll();
+        assert!(service.state.borrow().idle_ticket.is_none());
+        assert!(
+            crate::candidate::take_timer_log_for_test().contains(&"cancel_ja_live_idle"),
+            "沒有 ticket 要取消輪詢計時器"
+        );
+
+        // state 被獨占借用時 try_borrow 失敗：直接返回，不碰計時器。
+        {
+            let _held = service.state.borrow_mut();
+            service.ja_live_idle_poll();
+        }
+        assert!(crate::candidate::take_timer_log_for_test().is_empty());
+    }
+}
+
+#[test]
+fn schedule_ja_live_idle_chooses_idle_timer_and_abandons_old_ticket() {
+    let composing = composing_snapshot();
+
+    // 沒有候選回呼視窗：不排 timer、不 panic。
+    let (service, _mock) = service_with_mock();
+    let _ = crate::candidate::take_timer_log_for_test();
+    service.schedule_ja_live_idle(&composing);
+    assert!(crate::candidate::take_timer_log_for_test().is_empty());
+
+    // state 被獨占借用時 try_borrow_mut 失敗：直接返回。
+    {
+        let _held = service.state.borrow_mut();
+        service.schedule_ja_live_idle(&composing);
+    }
+    assert!(crate::candidate::take_timer_log_for_test().is_empty());
+
+    let (service, mock) = service_with_mock();
+    let window = crate::candidate::CandidateWindow::new(&service).expect("候選回呼視窗");
+    service.state.borrow_mut().callback = Some(window);
+
+    let _ = crate::candidate::take_timer_log_for_test();
+    service.schedule_ja_live_idle(&composing);
+    assert_eq!(
+        crate::candidate::take_timer_log_for_test(),
+        vec!["ja_live_idle_later"],
+        "組字中、非候選、非英文、shown=None 要排 idle 計時器"
+    );
+
+    // 任一條件不成立就取消計時器。
+    let not_eligible = [
+        Snapshot {
+            ok: false,
+            ..composing.clone()
+        },
+        Snapshot::default(),
+        Snapshot {
+            navigating: true,
+            ..composing.clone()
+        },
+        Snapshot {
+            menu: Some(crate::session::MenuState::default()),
+            ..composing.clone()
+        },
+    ];
+    for snapshot in not_eligible {
+        let _ = crate::candidate::take_timer_log_for_test();
+        service.schedule_ja_live_idle(&snapshot);
+        assert_eq!(
+            crate::candidate::take_timer_log_for_test(),
+            vec!["cancel_ja_live_idle"],
+            "條件不符要取消 idle 計時器"
+        );
+    }
+
+    let (_doc, ctx) = support::host(support::Sync::Run);
+    service.state.borrow_mut().shown = Some(shown_for_test(&ctx));
+    let _ = crate::candidate::take_timer_log_for_test();
+    service.schedule_ja_live_idle(&composing);
+    assert_eq!(
+        crate::candidate::take_timer_log_for_test(),
+        vec!["cancel_ja_live_idle"],
+        "shown 開著要取消 idle 計時器"
+    );
+    service.state.borrow_mut().shown = None;
+
+    // 已有非同步 idle 在等：schedule 先 abandon，再依條件排 timer。
+    install_focus(&service, Some(&ctx));
+    service.state.borrow_mut().set_composing_for_test(true);
+    mock.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .idle_pending = true;
+    service.ja_live_idle();
+    assert!(service.state.borrow().idle_ticket.is_some());
+    let _ = crate::candidate::take_timer_log_for_test();
+    service.schedule_ja_live_idle(&composing);
+    assert!(
+        service.state.borrow().idle_ticket.is_none(),
+        "schedule 要作廢前一次還在等的 idle ticket"
+    );
+    assert_eq!(
+        crate::candidate::take_timer_log_for_test(),
+        vec!["ja_live_idle_later"]
+    );
+    assert_eq!(
+        support::host_requests(&mock, "idle").len(),
+        1,
+        "schedule 自己不送 idle"
+    );
 }

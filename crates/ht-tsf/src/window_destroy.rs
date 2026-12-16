@@ -144,3 +144,28 @@ pub unsafe fn handle(hwnd: HWND, lparam: LPARAM) -> LRESULT {
     let _ = SetEvent((*request).done);
     LRESULT(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_core::w;
+
+    /// 無效的視窗（HWND 為 null）不需要真的呼叫 Win32 就算銷毀完成。
+    #[test]
+    fn invalid_window_needs_no_owner_round_trip() {
+        let hwnd = HWND(std::ptr::null_mut());
+        assert!(destroy_on_owner(
+            hwnd,
+            w!("htTestWindowClass"),
+            HINSTANCE::default(),
+            "test"
+        ));
+    }
+
+    /// 視窗程序收到空的 request 指標時直接回 0，不解參考。
+    #[test]
+    fn owner_window_message_ignores_null_request() {
+        let result = unsafe { handle(HWND(std::ptr::null_mut()), LPARAM(0)) };
+        assert_eq!(result.0, 0);
+    }
+}

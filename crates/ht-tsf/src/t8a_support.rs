@@ -17,23 +17,25 @@ use super::*;
 use serde_json::Value;
 use std::collections::VecDeque;
 
-use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, S_OK};
-use windows::Win32::System::Com::{CoTaskMemAlloc, IDataObject};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, LPARAM, S_OK, WPARAM};
+use windows::Win32::System::Com::{CoTaskMemAlloc, IDataObject, IEnumGUID};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::TextServices::{
     IEnumITfCompositionView, IEnumTfContextViews, IEnumTfContexts, IEnumTfDocumentMgrs,
     IEnumTfFunctionProviders, IEnumTfLangBarItems, IEnumTfProperties, IEnumTfRanges,
-    ITfCompartment_Impl, ITfCompositionSink_Impl, ITfCompositionView, ITfComposition_Impl,
-    ITfContextComposition, ITfContextComposition_Impl, ITfContextView, ITfContextView_Impl,
-    ITfContext_Impl, ITfDocumentMgr, ITfDocumentMgr_Impl, ITfEditRecord, ITfEditRecord_Impl,
-    ITfEditSession, ITfInputScope, ITfInputScope_Impl, ITfInsertAtSelection,
-    ITfInsertAtSelection_Impl, ITfLangBarItemMgr_Impl, ITfProperty, ITfRange, ITfRangeBackup,
-    ITfRange_Impl, ITfReadOnlyProperty, ITfReadOnlyProperty_Impl, ITfThreadMgr, ITfThreadMgr_Impl,
-    InputScope, TfAnchor, TfGravity, TfShiftDir, GET_TEXT_AND_PROPERTY_UPDATES_FLAGS,
-    GUID_PROP_INPUTSCOPE, INSERT_TEXT_AT_SELECTION_FLAGS, IS_DEFAULT, TF_ANCHOR_START,
-    TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_E_SYNCHRONOUS,
-    TF_HALTCOND, TF_LANGBARITEMINFO, TF_SELECTION, TF_SELECTIONSTYLE, TF_S_ASYNC, TS_E_NOLAYOUT,
-    TS_STATUS,
+    ITfCompartment, ITfCompartmentMgr, ITfCompartmentMgr_Impl, ITfCompartment_Impl,
+    ITfCompositionSink_Impl, ITfCompositionView, ITfComposition_Impl, ITfContextComposition,
+    ITfContextComposition_Impl, ITfContextView, ITfContextView_Impl, ITfContext_Impl,
+    ITfDocumentMgr, ITfDocumentMgr_Impl, ITfEditRecord, ITfEditRecord_Impl, ITfEditSession,
+    ITfFunctionProvider, ITfInputScope, ITfInputScope_Impl, ITfInsertAtSelection,
+    ITfInsertAtSelection_Impl, ITfKeyEventSink, ITfKeystrokeMgr, ITfKeystrokeMgr_Impl,
+    ITfLangBarItem, ITfLangBarItemMgr, ITfLangBarItemMgr_Impl, ITfProperty, ITfRange,
+    ITfRangeBackup, ITfRange_Impl, ITfReadOnlyProperty, ITfReadOnlyProperty_Impl, ITfSource,
+    ITfSource_Impl, ITfThreadMgr, ITfThreadMgr_Impl, InputScope, TfAnchor, TfGravity, TfShiftDir,
+    GET_TEXT_AND_PROPERTY_UPDATES_FLAGS, GUID_PROP_INPUTSCOPE, INSERT_TEXT_AT_SELECTION_FLAGS,
+    IS_DEFAULT, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_ES_READ, TF_ES_READWRITE,
+    TF_ES_SYNC, TF_E_SYNCHRONOUS, TF_HALTCOND, TF_LANGBARITEMINFO, TF_PRESERVEDKEY, TF_SELECTION,
+    TF_SELECTIONSTYLE, TF_S_ASYNC, TS_E_NOLAYOUT, TS_STATUS,
 };
 use windows_core::{AsImpl, IUnknown, OutRef, Ref, BOOL, BSTR, GUID, HRESULT, PCWSTR, PWSTR};
 
@@ -706,11 +708,31 @@ struct CompartmentState {
     value: Cell<Option<i32>>,
     fail_set: Cell<bool>,
     sets: Cell<u32>,
+    advised: RefCell<Vec<GUID>>,
+    unadvised: RefCell<Vec<u32>>,
+    next_cookie: Cell<u32>,
 }
 
-#[implement(ITfCompartment)]
+#[implement(ITfCompartment, ITfSource)]
 struct FakeCompartment {
     state: Rc<CompartmentState>,
+}
+
+impl ITfSource_Impl for FakeCompartment_Impl {
+    fn AdviseSink(&self, riid: *const GUID, punk: Ref<IUnknown>) -> windows_core::Result<u32> {
+        if riid.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        let _ = punk.ok()?;
+        let cookie = self.state.next_cookie.get();
+        self.state.next_cookie.set(cookie + 1);
+        self.state.advised.borrow_mut().push(unsafe { *riid });
+        Ok(cookie)
+    }
+    fn UnadviseSink(&self, cookie: u32) -> windows_core::Result<()> {
+        self.state.unadvised.borrow_mut().push(cookie);
+        Ok(())
+    }
 }
 
 impl ITfCompartment_Impl for FakeCompartment_Impl {
@@ -755,6 +777,12 @@ impl Compartment {
     pub(crate) fn set_calls(&self) -> u32 {
         self.state.sets.get()
     }
+    pub(crate) fn advised(&self) -> Vec<GUID> {
+        self.state.advised.borrow().clone()
+    }
+    pub(crate) fn unadvised(&self) -> Vec<u32> {
+        self.state.unadvised.borrow().clone()
+    }
 }
 
 pub(crate) fn compartment(value: Option<i32>) -> Compartment {
@@ -762,6 +790,9 @@ pub(crate) fn compartment(value: Option<i32>) -> Compartment {
         value: Cell::new(value),
         fail_set: Cell::new(false),
         sets: Cell::new(0),
+        advised: RefCell::new(Vec::new()),
+        unadvised: RefCell::new(Vec::new()),
+        next_cookie: Cell::new(100),
     });
     let interface: ITfCompartment = ComObject::new(FakeCompartment {
         state: state.clone(),
@@ -972,6 +1003,469 @@ pub(crate) fn lang_bar_mgr() -> windows::Win32::UI::TextServices::ITfLangBarItem
 }
 
 // ---------------------------------------------------------------------------
+// Activate／Deactivate 的假 thread manager：除了 ITfThreadMgr，再依需要揭露
+// ITfKeystrokeMgr／ITfSource／ITfCompartmentMgr／ITfLangBarItemMgr。
+// 每個介面組合是不同型別（`cast` 只看有沒有實作），對應 Activate 的錯誤分支。
+// ---------------------------------------------------------------------------
+
+/// Activate 成功路徑的呼叫紀錄與故障注入。
+pub(crate) struct ActivateHost {
+    pub(crate) key_advised: RefCell<Vec<(u32, bool)>>,
+    pub(crate) key_unadvised: RefCell<Vec<u32>>,
+    pub(crate) advised: RefCell<Vec<(GUID, u32)>>,
+    pub(crate) unadvised: RefCell<Vec<u32>>,
+    pub(crate) items_added: Cell<u32>,
+    pub(crate) items_removed: Cell<u32>,
+    pub(crate) fail_advise_key: Cell<bool>,
+    pub(crate) fail_advise_sink: Cell<bool>,
+    pub(crate) fail_add_item: Cell<bool>,
+    compartment: Option<ITfCompartment>,
+    next_cookie: Cell<u32>,
+}
+
+impl ActivateHost {
+    fn new(compartment: Option<ITfCompartment>) -> Rc<ActivateHost> {
+        Rc::new(ActivateHost {
+            key_advised: RefCell::new(Vec::new()),
+            key_unadvised: RefCell::new(Vec::new()),
+            advised: RefCell::new(Vec::new()),
+            unadvised: RefCell::new(Vec::new()),
+            items_added: Cell::new(0),
+            items_removed: Cell::new(0),
+            fail_advise_key: Cell::new(false),
+            fail_advise_sink: Cell::new(false),
+            fail_add_item: Cell::new(false),
+            compartment,
+            next_cookie: Cell::new(1),
+        })
+    }
+}
+
+macro_rules! impl_minimal_thread_mgr {
+    ($target:ty) => {
+        impl ITfThreadMgr_Impl for $target {
+            fn Activate(&self) -> windows_core::Result<u32> {
+                Err(E_NOTIMPL.into())
+            }
+            fn Deactivate(&self) -> windows_core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+            fn CreateDocumentMgr(&self) -> windows_core::Result<ITfDocumentMgr> {
+                Err(E_NOTIMPL.into())
+            }
+            fn EnumDocumentMgrs(&self) -> windows_core::Result<IEnumTfDocumentMgrs> {
+                Err(E_NOTIMPL.into())
+            }
+            fn GetFocus(&self) -> windows_core::Result<ITfDocumentMgr> {
+                Err(E_NOTIMPL.into())
+            }
+            fn SetFocus(&self, _: Ref<ITfDocumentMgr>) -> windows_core::Result<()> {
+                Ok(())
+            }
+            fn AssociateFocus(
+                &self,
+                _: windows::Win32::Foundation::HWND,
+                _: Ref<ITfDocumentMgr>,
+            ) -> windows_core::Result<ITfDocumentMgr> {
+                Err(E_NOTIMPL.into())
+            }
+            fn IsThreadFocus(&self) -> windows_core::Result<BOOL> {
+                Err(E_NOTIMPL.into())
+            }
+            fn GetFunctionProvider(
+                &self,
+                _: *const GUID,
+            ) -> windows_core::Result<ITfFunctionProvider> {
+                Err(E_NOTIMPL.into())
+            }
+            fn EnumFunctionProviders(&self) -> windows_core::Result<IEnumTfFunctionProviders> {
+                Err(E_NOTIMPL.into())
+            }
+            fn GetGlobalCompartment(&self) -> windows_core::Result<ITfCompartmentMgr> {
+                Err(E_NOTIMPL.into())
+            }
+        }
+    };
+}
+
+macro_rules! impl_minimal_keystroke_mgr {
+    ($target:ty) => {
+        impl ITfKeystrokeMgr_Impl for $target {
+            fn AdviseKeyEventSink(
+                &self,
+                _tid: u32,
+                psink: Ref<ITfKeyEventSink>,
+                _fforeground: BOOL,
+            ) -> windows_core::Result<()> {
+                let _ = psink.ok()?;
+                Ok(())
+            }
+            fn UnadviseKeyEventSink(&self, _tid: u32) -> windows_core::Result<()> {
+                Ok(())
+            }
+            fn GetForeground(&self) -> windows_core::Result<GUID> {
+                Err(E_NOTIMPL.into())
+            }
+            fn TestKeyDown(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+                Err(E_NOTIMPL.into())
+            }
+            fn TestKeyUp(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+                Err(E_NOTIMPL.into())
+            }
+            fn KeyDown(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+                Err(E_NOTIMPL.into())
+            }
+            fn KeyUp(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+                Err(E_NOTIMPL.into())
+            }
+            fn GetPreservedKey(
+                &self,
+                _: Ref<ITfContext>,
+                _: *const TF_PRESERVEDKEY,
+            ) -> windows_core::Result<GUID> {
+                Err(E_NOTIMPL.into())
+            }
+            fn IsPreservedKey(
+                &self,
+                _: *const GUID,
+                _: *const TF_PRESERVEDKEY,
+            ) -> windows_core::Result<BOOL> {
+                Err(E_NOTIMPL.into())
+            }
+            fn PreserveKey(
+                &self,
+                _: u32,
+                _: *const GUID,
+                _: *const TF_PRESERVEDKEY,
+                _: &PCWSTR,
+                _: u32,
+            ) -> windows_core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+            fn UnpreserveKey(
+                &self,
+                _: *const GUID,
+                _: *const TF_PRESERVEDKEY,
+            ) -> windows_core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+            fn SetPreservedKeyDescription(
+                &self,
+                _: *const GUID,
+                _: &PCWSTR,
+                _: u32,
+            ) -> windows_core::Result<()> {
+                Err(E_NOTIMPL.into())
+            }
+            fn GetPreservedKeyDescription(&self, _: *const GUID) -> windows_core::Result<BSTR> {
+                Err(E_NOTIMPL.into())
+            }
+            fn SimulatePreservedKey(
+                &self,
+                _: Ref<ITfContext>,
+                _: *const GUID,
+            ) -> windows_core::Result<BOOL> {
+                Err(E_NOTIMPL.into())
+            }
+        }
+    };
+}
+
+macro_rules! impl_accepting_source {
+    ($target:ty) => {
+        impl ITfSource_Impl for $target {
+            fn AdviseSink(
+                &self,
+                riid: *const GUID,
+                punk: Ref<IUnknown>,
+            ) -> windows_core::Result<u32> {
+                if riid.is_null() {
+                    return Err(E_INVALIDARG.into());
+                }
+                let _ = punk.ok()?;
+                Ok(1)
+            }
+            fn UnadviseSink(&self, _cookie: u32) -> windows_core::Result<()> {
+                Ok(())
+            }
+        }
+    };
+}
+
+#[implement(
+    ITfThreadMgr,
+    ITfKeystrokeMgr,
+    ITfSource,
+    ITfCompartmentMgr,
+    ITfLangBarItemMgr
+)]
+struct FakeActivateThreadMgr {
+    host: Rc<ActivateHost>,
+}
+
+impl_minimal_thread_mgr!(FakeActivateThreadMgr_Impl);
+
+impl ITfKeystrokeMgr_Impl for FakeActivateThreadMgr_Impl {
+    fn AdviseKeyEventSink(
+        &self,
+        tid: u32,
+        psink: Ref<ITfKeyEventSink>,
+        fforeground: BOOL,
+    ) -> windows_core::Result<()> {
+        let _ = psink.ok()?;
+        if self.host.fail_advise_key.get() {
+            return Err(E_FAIL.into());
+        }
+        self.host
+            .key_advised
+            .borrow_mut()
+            .push((tid, fforeground.as_bool()));
+        Ok(())
+    }
+    fn UnadviseKeyEventSink(&self, tid: u32) -> windows_core::Result<()> {
+        self.host.key_unadvised.borrow_mut().push(tid);
+        Ok(())
+    }
+    fn GetForeground(&self) -> windows_core::Result<GUID> {
+        Err(E_NOTIMPL.into())
+    }
+    fn TestKeyDown(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+        Err(E_NOTIMPL.into())
+    }
+    fn TestKeyUp(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+        Err(E_NOTIMPL.into())
+    }
+    fn KeyDown(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+        Err(E_NOTIMPL.into())
+    }
+    fn KeyUp(&self, _: WPARAM, _: LPARAM) -> windows_core::Result<BOOL> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetPreservedKey(
+        &self,
+        _: Ref<ITfContext>,
+        _: *const TF_PRESERVEDKEY,
+    ) -> windows_core::Result<GUID> {
+        Err(E_NOTIMPL.into())
+    }
+    fn IsPreservedKey(
+        &self,
+        _: *const GUID,
+        _: *const TF_PRESERVEDKEY,
+    ) -> windows_core::Result<BOOL> {
+        Err(E_NOTIMPL.into())
+    }
+    fn PreserveKey(
+        &self,
+        _: u32,
+        _: *const GUID,
+        _: *const TF_PRESERVEDKEY,
+        _: &PCWSTR,
+        _: u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn UnpreserveKey(&self, _: *const GUID, _: *const TF_PRESERVEDKEY) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn SetPreservedKeyDescription(
+        &self,
+        _: *const GUID,
+        _: &PCWSTR,
+        _: u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetPreservedKeyDescription(&self, _: *const GUID) -> windows_core::Result<BSTR> {
+        Err(E_NOTIMPL.into())
+    }
+    fn SimulatePreservedKey(
+        &self,
+        _: Ref<ITfContext>,
+        _: *const GUID,
+    ) -> windows_core::Result<BOOL> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+impl ITfSource_Impl for FakeActivateThreadMgr_Impl {
+    fn AdviseSink(&self, riid: *const GUID, punk: Ref<IUnknown>) -> windows_core::Result<u32> {
+        if riid.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        let _ = punk.ok()?;
+        if self.host.fail_advise_sink.get() {
+            return Err(E_FAIL.into());
+        }
+        let cookie = self.host.next_cookie.get();
+        self.host.next_cookie.set(cookie + 1);
+        self.host
+            .advised
+            .borrow_mut()
+            .push((unsafe { *riid }, cookie));
+        Ok(cookie)
+    }
+    fn UnadviseSink(&self, cookie: u32) -> windows_core::Result<()> {
+        self.host.unadvised.borrow_mut().push(cookie);
+        Ok(())
+    }
+}
+
+impl ITfCompartmentMgr_Impl for FakeActivateThreadMgr_Impl {
+    fn GetCompartment(&self, rguid: *const GUID) -> windows_core::Result<ITfCompartment> {
+        if rguid.is_null() {
+            return Err(E_INVALIDARG.into());
+        }
+        let _ = unsafe { *rguid };
+        self.host
+            .compartment
+            .clone()
+            .ok_or_else(|| E_NOTIMPL.into())
+    }
+    fn ClearCompartment(&self, _: u32, _: *const GUID) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn EnumCompartments(&self) -> windows_core::Result<IEnumGUID> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+impl ITfLangBarItemMgr_Impl for FakeActivateThreadMgr_Impl {
+    fn EnumItems(&self) -> windows_core::Result<IEnumTfLangBarItems> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItem(&self, _: *const GUID) -> windows_core::Result<ITfLangBarItem> {
+        Err(E_NOTIMPL.into())
+    }
+    fn AddItem(&self, _: Ref<ITfLangBarItem>) -> windows_core::Result<()> {
+        if self.host.fail_add_item.get() {
+            return Err(E_FAIL.into());
+        }
+        self.host.items_added.set(self.host.items_added.get() + 1);
+        Ok(())
+    }
+    fn RemoveItem(&self, _: Ref<ITfLangBarItem>) -> windows_core::Result<()> {
+        self.host
+            .items_removed
+            .set(self.host.items_removed.get() + 1);
+        Ok(())
+    }
+    fn AdviseItemSink(
+        &self,
+        _: Ref<windows::Win32::UI::TextServices::ITfLangBarItemSink>,
+        _: *mut u32,
+        _: *const GUID,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn UnadviseItemSink(&self, _: u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItemFloatingRect(
+        &self,
+        _: u32,
+        _: *const GUID,
+    ) -> windows_core::Result<windows::Win32::Foundation::RECT> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItemsStatus(&self, _: u32, _: *const GUID, _: *mut u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItemNum(&self) -> windows_core::Result<u32> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetItems(
+        &self,
+        _: u32,
+        _: OutRef<ITfLangBarItem>,
+        _: *mut TF_LANGBARITEMINFO,
+        _: *mut u32,
+        _: *mut u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn AdviseItemsSink(
+        &self,
+        _: u32,
+        _: *const Option<windows::Win32::UI::TextServices::ITfLangBarItemSink>,
+        _: *const GUID,
+        _: *mut u32,
+    ) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn UnadviseItemsSink(&self, _: u32, _: *const u32) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+#[implement(ITfThreadMgr, ITfKeystrokeMgr)]
+struct FakeKeystrokeThreadMgr;
+
+impl_minimal_thread_mgr!(FakeKeystrokeThreadMgr_Impl);
+impl_minimal_keystroke_mgr!(FakeKeystrokeThreadMgr_Impl);
+
+#[implement(ITfThreadMgr, ITfKeystrokeMgr, ITfSource)]
+struct FakeSourceThreadMgr;
+
+impl_minimal_thread_mgr!(FakeSourceThreadMgr_Impl);
+impl_minimal_keystroke_mgr!(FakeSourceThreadMgr_Impl);
+impl_accepting_source!(FakeSourceThreadMgr_Impl);
+
+/// 只有 `ITfCompartment`（沒有 `ITfSource`）：測 Activate 的 compartment sink
+/// 訂閱失敗時仍保留開關值但不留 openclose。
+#[implement(ITfCompartment)]
+struct FakePlainCompartment {
+    value: Cell<i32>,
+}
+
+impl ITfCompartment_Impl for FakePlainCompartment_Impl {
+    fn SetValue(&self, _: u32, _: *const VARIANT) -> windows_core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetValue(&self) -> windows_core::Result<VARIANT> {
+        Ok(VARIANT::from(self.value.get()))
+    }
+}
+
+/// 沒有 ITfSource 的 compartment 介面（`cast::<ITfSource>` 會失敗）。
+pub(crate) fn compartment_without_source(value: i32) -> ITfCompartment {
+    ComObject::new(FakePlainCompartment {
+        value: Cell::new(value),
+    })
+    .into_interface()
+}
+
+/// Activate 成功路徑用：有 KeystrokeMgr／Source，帶入指定的 compartment
+/// 介面（或 None 讓 `GetCompartment` 失敗）。
+pub(crate) fn activate_thread_mgr_with_compartment(
+    compartment: Option<ITfCompartment>,
+) -> (ITfThreadMgr, Rc<ActivateHost>) {
+    let host = ActivateHost::new(compartment);
+    let mgr: ITfThreadMgr =
+        ComObject::new(FakeActivateThreadMgr { host: host.clone() }).into_interface();
+    (mgr, host)
+}
+
+/// Activate 成功路徑用：有 KeystrokeMgr／Source，可帶一個 openclose compartment
+/// 與 LangBarItemMgr（依 `compartment` 決定）。
+pub(crate) fn activate_thread_mgr(
+    compartment: Option<&Compartment>,
+) -> (ITfThreadMgr, Rc<ActivateHost>) {
+    activate_thread_mgr_with_compartment(compartment.map(|handle| handle.interface()))
+}
+
+/// 只有 ITfThreadMgr + ITfKeystrokeMgr（缺 ITfSource）：測 Activate 的 source cast 失敗。
+pub(crate) fn keystroke_only_thread_mgr() -> ITfThreadMgr {
+    ComObject::new(FakeKeystrokeThreadMgr).into_interface()
+}
+
+/// ITfThreadMgr + ITfKeystrokeMgr + ITfSource（缺 ITfCompartmentMgr／ITfLangBarItemMgr）：
+/// 測 Activate 的 openclose 與語言列都拿不到時仍成功。
+pub(crate) fn source_thread_mgr() -> ITfThreadMgr {
+    ComObject::new(FakeSourceThreadMgr).into_interface()
+}
+
+// ---------------------------------------------------------------------------
 // mock 引擎後端：只記錄請求、回傳測試排定的回應。
 // ---------------------------------------------------------------------------
 //
@@ -1088,6 +1582,12 @@ pub(crate) fn script_toggle(mock: &Mock, reply: Value) {
 pub(crate) fn script_select(mock: &Mock, reply: Value) {
     let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     engine.reply_host_event("select", reply);
+}
+
+/// 排一則非同步 stop / idle（`idle`）的回應。
+pub(crate) fn script_idle(mock: &Mock, reply: Value) {
+    let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    engine.reply_host_event("idle", reply);
 }
 
 /// 排好連續幾鍵：每一鍵先 `Probe`（吃掉），再由 `Key` 回報新的組字。
