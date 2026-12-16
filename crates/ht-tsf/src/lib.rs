@@ -11,6 +11,10 @@
 
 pub mod session;
 
+/// 測試用的 mock 引擎後端：只記錄請求、回傳測試排定的回應（不模擬引擎決策）。
+#[cfg(test)]
+mod mock_backend;
+
 /// 連線世代、重啟期限與失敗分類；正式路徑由 `ipc::Client` 持有。
 ///
 /// `Transport` 的簽名會用到 [`conn_state::ConnState`]，但欄位不對外開放；

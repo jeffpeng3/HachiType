@@ -3040,17 +3040,38 @@ mod english_key_policy_tests {
         }
     }
 
-    fn english_service() -> ComObject<TextService> {
+    /// 英文模式的 service：切換模式本身也是排定的回應（引擎回報 english=true）。
+    fn english_service() -> (ComObject<TextService>, super::support::Mock) {
+        let (session, mock) = super::support::session();
+        super::support::script_toggle(&mock, super::support::toggle_english(true));
         let service = ComObject::new(TextService::new());
-        let mut st = service.state.borrow_mut();
-        st.session = super::support::session();
-        assert!(st.session.toggle().english(), "外殼自己切英文");
-        drop(st);
-        service
+        {
+            let mut st = service.state.borrow_mut();
+            st.session = session;
+            assert!(st.session.toggle().english(), "外殼自己切英文");
+            st.session.sent.clear();
+        }
+        (service, mock)
     }
 
-    fn request_count(service: &TextService) -> usize {
-        service.state.borrow().session.sent.len()
+    /// 排好幾則 Probe 的交還回應（英文模式每一鍵只問引擎）。
+    fn script_pass(mock: &super::support::Mock, count: usize) {
+        for _ in 0..count {
+            super::support::script_probe(mock, super::support::pass());
+        }
+    }
+
+    /// 按鍵路徑送出的請求：略過焦點觀察這種與這一鍵無關的事件。
+    fn key_path(service: &TextService) -> Vec<String> {
+        service
+            .state
+            .borrow()
+            .session
+            .sent
+            .iter()
+            .filter(|op| *op != "focus")
+            .cloned()
+            .collect()
     }
 
     /// 英文模式的 printable、Tab、方向鍵、Backspace、Enter 都交還宿主。
@@ -3060,7 +3081,8 @@ mod english_key_policy_tests {
     #[test]
     fn english_mode_keys_send_no_key_events() {
         plain_keyboard();
-        let service = english_service();
+        let (service, mock) = english_service();
+        script_pass(&mock, 8);
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
         let sink: ITfKeyEventSink = service.to_interface();
         for (vk, lparam, label) in [
@@ -3098,10 +3120,13 @@ mod english_key_policy_tests {
     /// 組字中切到英文：leftover 組字留著，之後的 printable 走引擎 Literal。
     ///
     /// 這個行為與組字結束分開：切英文本身不 commit、不 cancel，宿主端組字不動。
+    /// 回去接哪一段組字是引擎決定的，adapter 只送一個 Key 並套用回覆畫面。
     #[test]
     fn english_mode_composing_printable_uses_literal_without_commit() {
         plain_keyboard();
-        let service = english_service();
+        let (service, mock) = english_service();
+        super::support::script_probe(&mock, super::support::consume("ㄨ"));
+        super::support::script_key(&mock, super::support::consume("ㄨa"));
         {
             let mut st = service.state.borrow_mut();
             st.set_composing_for_test(true);
@@ -3124,13 +3149,17 @@ mod english_key_policy_tests {
         assert!(unsafe { sink.OnTestKeyDown(&ctx, w, l) }.unwrap().as_bool());
         assert!(unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap().as_bool());
         assert_eq!(
-            service.state.borrow().session.sent.clone(),
+            key_path(&service),
             vec!["probe".to_string(), "key".to_string()],
             "組字中的英文只送一個 Key 事件"
         );
         let st = service.state.borrow();
         assert!(st.composing(), "切英文不得終止組字");
-        assert_eq!(st.session.english_state.text(), "a", "引擎收到字面 a");
+        assert_eq!(st.session.english_state.text(), "ㄨa", "套用引擎回覆的組字");
+        assert!(
+            st.session.english_state.commit.is_empty(),
+            "不能自己提交組字"
+        );
     }
 
     /// Shift＋空白在英文模式也不由外殼插全形空白，直接交還宿主。
@@ -3138,7 +3167,8 @@ mod english_key_policy_tests {
     fn english_mode_shift_space_is_raw() {
         plain_keyboard();
         hold_shift(true);
-        let service = english_service();
+        let (service, mock) = english_service();
+        script_pass(&mock, 1);
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
         let sink: ITfKeyEventSink = service.to_interface();
         let (w, l) = (WPARAM(0x20), LPARAM(0x39));
@@ -3151,7 +3181,7 @@ mod english_key_policy_tests {
             "OnKeyDown 也要放行"
         );
         assert_eq!(
-            service.state.borrow().session.sent.clone(),
+            key_path(&service),
             vec!["probe".to_string()],
             "只問引擎、不送 Key"
         );
@@ -3163,28 +3193,27 @@ mod english_key_policy_tests {
     fn english_mode_bound_chord_sends_exactly_one_key() {
         plain_keyboard();
         hold_ctrl_alt(true);
-        let service = english_service();
+        let (service, mock) = english_service();
         service
             .state
             .borrow_mut()
             .session
             .set_bindings_for_test([("symbol_menu".to_string(), "ctrl+alt+,".to_string())]);
+        super::support::script_probe(&mock, super::support::consume(""));
+        super::support::script_key(&mock, super::support::consume(""));
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
         let sink: ITfKeyEventSink = service.to_interface();
-        let before = request_count(&service);
         let (w, l) = (WPARAM(0xBC), LPARAM(0x33));
         assert!(
             unsafe { sink.OnTestKeyDown(&ctx, w, l) }.unwrap().as_bool(),
             "chord 要在 TestKeyDown 被認出來"
         );
         let _ = unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap();
-        let sent = service.state.borrow().session.sent.clone();
         assert_eq!(
-            sent,
+            key_path(&service),
             vec!["probe".to_string(), "key".to_string()],
             "英文模式只允許 chord 這一個 Key"
         );
-        assert_eq!(request_count(&service), before + 2);
         hold_ctrl_alt(false);
     }
 
@@ -3195,7 +3224,7 @@ mod english_key_policy_tests {
     #[test]
     fn english_mode_modifiers_pass_through() {
         plain_keyboard();
-        let service = english_service();
+        let (service, _mock) = english_service();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
         let sink: ITfKeyEventSink = service.to_interface();
         let (w, l) = (WPARAM(VK_CONTROL.0 as usize), LPARAM(0x1d));
@@ -3207,7 +3236,7 @@ mod english_key_policy_tests {
             !unsafe { sink.OnKeyDown(&ctx, w, l) }.unwrap().as_bool(),
             "修飾鍵不得被吃掉"
         );
-        assert_eq!(request_count(&service), 0, "修飾鍵不送 IPC");
+        assert!(key_path(&service).is_empty(), "修飾鍵不送按鍵 IPC");
     }
 
     /// 組字中的変換鍵（F6–F10／Convert）以 Key 送進引擎。
@@ -3218,10 +3247,16 @@ mod english_key_policy_tests {
     fn composing_convert_key_reaches_the_engine() {
         plain_keyboard();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
+        let (session, mock) = super::support::session();
+        mock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reply("key", super::support::key_state("ㄋ"));
+        super::support::script_probe(&mock, super::support::consume("ㄋ"));
+        super::support::script_key(&mock, super::support::consume("ㄋ"));
         let service = ComObject::new(TextService::new());
         {
             let mut st = service.state.borrow_mut();
-            st.session = super::support::session();
+            st.session = session;
             assert_eq!(st.session.key("s").text(), "ㄋ");
             st.set_composing_for_test(true);
         }
@@ -3248,11 +3283,14 @@ mod english_key_policy_tests {
 
 /// 英文路由（printable／Key／Literal）與 Caps Lock 路由的 host 測試。
 ///
-/// 只驗外殼的決策與送出的請求；引擎用 `t8a_support` 的記憶體替身，
-/// 不需要真的 pipe。Caps Lock 的實體鍵盤狀態只改本執行緒。
+/// 只驗外殼的決策與送出的請求；引擎用 mock 後端（`t8a_support`），每一鍵的
+/// 決策與畫面都是測試排定的回應，不需要真的 pipe，也不在假引擎裡重做路由。
+/// Caps Lock 的實體鍵盤狀態只改本執行緒。
 #[cfg(all(test, windows))]
 mod english_route_tests {
     use super::*;
+    use ht_proto::host::HostAction;
+    use serde_json::Value;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyboardState, MapVirtualKeyW, SetKeyboardState, MAPVK_VK_TO_VSC, VK_CAPITAL,
         VK_CONTROL, VK_LMENU, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
@@ -3300,32 +3338,62 @@ mod english_route_tests {
         sink: ITfKeyEventSink,
         ctx: ITfContext,
         doc: Rc<support::Doc>,
+        engine: support::Mock,
         host: String,
     }
 
     impl Rig {
         fn new(english: bool) -> Rig {
-            Self::with_session(support::session(), english)
+            Rig::with_session(support::session(), english)
         }
 
-        fn with_session(session: crate::session::Session, english: bool) -> Rig {
+        fn with_session(
+            (session, engine): (crate::session::Session, support::Mock),
+            english: bool,
+        ) -> Rig {
             let (doc, ctx) = support::host(support::Sync::Run);
             let service = ComObject::new(TextService::new());
             {
                 let mut st = service.state.borrow_mut();
                 st.session = session;
-                if english {
-                    assert!(st.session.toggle().english(), "切到英文模式");
-                }
             }
+            if english {
+                support::script_toggle(&engine, support::toggle_english(true));
+                assert!(
+                    service.state.borrow_mut().session.toggle().english(),
+                    "切到英文模式"
+                );
+            }
+            service.state.borrow_mut().session.sent.clear();
             let sink: ITfKeyEventSink = service.to_interface();
             Rig {
                 service,
                 sink,
                 ctx,
                 doc,
+                engine,
                 host: String::new(),
             }
+        }
+
+        /// 排一則 Probe 回應（引擎說這一鍵吃不吃、畫面是什麼）。
+        fn probe(&self, reply: Value) {
+            support::script_probe(&self.engine, reply);
+        }
+
+        /// 排一則按下的回應。
+        fn key(&self, reply: Value) {
+            support::script_key(&self.engine, reply);
+        }
+
+        /// 排一則放開的回應（單按 Shift 切換中英）。
+        fn key_up(&self, reply: Value) {
+            support::script_key_up(&self.engine, reply);
+        }
+
+        /// 排好連續幾鍵：每一鍵都先 Probe（吃掉），再由 Key 回報新的組字。
+        fn script_typing(&self, steps: &[&str]) {
+            support::script_typing(&self.engine, steps);
         }
 
         /// 模擬引擎回報選單／候選窗開著；下一次 present 會再依快照覆寫。
@@ -3338,6 +3406,11 @@ mod english_route_tests {
 
         fn sent(&self) -> Vec<String> {
             self.service.state.borrow().session.sent.clone()
+        }
+
+        /// 按鍵路徑的請求：略過焦點觀察這種與這一鍵無關的事件。
+        fn key_path(&self) -> Vec<String> {
+            self.sent().into_iter().filter(|op| op != "focus").collect()
         }
 
         fn english(&self) -> bool {
@@ -3391,7 +3464,15 @@ mod english_route_tests {
             let _ = unsafe { self.sink.OnKeyUp(&self.ctx, w, up) }.unwrap();
         }
 
-        /// 單按右 Shift：keydown 只讓外殼觀察，keyup 觸發模式切換。
+        /// 單按右 Shift：排好 keydown 的 Probe 與 keyup 的回應（引擎說切換後的中英
+        /// 模式、畫面不動），再按一次。
+        fn tap_right_shift_with(&mut self, preedit: &str, english: bool) {
+            self.probe(support::shift_reply(preedit, english));
+            self.key_up(support::shift_reply(preedit, english));
+            self.tap_right_shift();
+        }
+
+        /// 單按右 Shift：keydown 只讓外殼觀察（先 Probe），keyup 觸發模式切換。
         fn tap_right_shift(&mut self) {
             let (w, l) = (WPARAM(VK_RSHIFT.0 as usize), LPARAM(1 | (0x36 << 16)));
             let _ = unsafe { self.sink.OnTestKeyDown(&self.ctx, w, l) }.unwrap();
@@ -3408,31 +3489,40 @@ mod english_route_tests {
     }
 
     /// 1. 無組字、中文、`a` → 先問引擎（Probe），再由 Key 開始組字。
+    ///
+    /// 組字內容是引擎回覆的，adapter 只把它寫進文件。
     #[test]
     fn chinese_idle_a_sends_key() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["a"]);
         assert!(rig.press_char('a'));
-        assert_eq!(rig.sent(), vec!["probe".to_string(), "key".to_string()]);
+        assert_eq!(rig.key_path(), vec!["probe".to_string(), "key".to_string()]);
         assert_eq!(rig.preedit(), "a");
     }
 
-    /// 2. 無組字、英文、`a` → 0 請求，宿主收到 "a"。
+    /// 2. 無組字、英文、`a` → 只問引擎，宿主收到 "a"。
     #[test]
     fn english_idle_a_passes_to_host() {
         plain_keyboard();
         let mut rig = Rig::new(true);
+        rig.probe(support::pass());
         assert!(!rig.press_char('a'), "英文沒有組字要交還宿主");
         assert_eq!(rig.host, "a");
-        assert_eq!(rig.sent(), vec!["probe".to_string()], "只問引擎、不送 Key");
+        assert_eq!(
+            rig.key_path(),
+            vec!["probe".to_string()],
+            "只問引擎、不送 Key"
+        );
         assert!(!rig.composing(), "不建組字");
     }
 
-    /// 3. 無組字、英文、`@` → 0 請求，宿主收到 "@"。
+    /// 3. 無組字、英文、`@` → 只問引擎，宿主收到 "@"。
     #[test]
     fn english_idle_at_passes_to_host() {
         plain_keyboard();
         let mut rig = Rig::new(true);
+        rig.probe(support::pass());
         hold_shift(true);
         assert!(
             !rig.press_vk(0x32, 0x03, Some('@')),
@@ -3441,18 +3531,21 @@ mod english_route_tests {
         hold_shift(false);
         assert_eq!(rig.host, "@");
         assert!(
-            rig.sent().iter().all(|op| op == "probe"),
+            rig.sent().iter().all(|op| op == "probe" || op == "focus"),
             "英文模式只問引擎、不送 Key：{:?}",
             rig.sent()
         );
     }
 
-    /// 4. 組字 `hellp`、中文、`@` → 引擎接成字面，preedit `hellp@`。
+    /// 4. 組字 `hellp`、中文、`@` → 一個 Key，組字換成引擎回覆的 `hellp@`。
     #[test]
     fn chinese_composing_at_is_appended_as_literal() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
+        rig.probe(support::consume("hellp"));
+        rig.key(support::consume("hellp@"));
         hold_shift(true);
         assert!(
             rig.press_vk(0x32, 0x03, Some('@')),
@@ -3463,7 +3556,7 @@ mod english_route_tests {
         assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
     }
 
-    /// 5. 組字 `hellp`、英文、`a` → 一個 Key 事件，引擎把字面接在組字後。
+    /// 5. 組字 `hellp`、英文、`a` → 一個 Key 事件，引擎把畫面換成 `hellpa`。
     ///
     /// Literal 還是 Key 由引擎的 `host::route` 決定；adapter 只送一個 Key，
     /// 並照回覆的畫面更新組字區。
@@ -3471,9 +3564,12 @@ mod english_route_tests {
     fn english_composing_a_sends_one_key() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
         assert!(rig.english(), "Shift 切到英文");
+        rig.probe(support::consume("hellp"));
+        rig.key(support::host_event(HostAction::Consume, "hellpa", true));
         let before = rig.sent().len();
         assert!(rig.press_char('a'));
         assert_eq!(
@@ -3486,13 +3582,16 @@ mod english_route_tests {
         assert!(rig.composing(), "切英文不得終止組字");
     }
 
-    /// 6. 組字 `hellp`、英文、Shift+A → Literal "A"，preedit `hellpA`。
+    /// 6. 組字 `hellp`、英文、Shift+A → 引擎回 `hellpA`。
     #[test]
     fn english_composing_shift_a_keeps_uppercase_literal() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
+        rig.probe(support::consume("hellp"));
+        rig.key(support::host_event(HostAction::Consume, "hellpA", true));
         hold_shift(true);
         assert!(rig.press_char('A'));
         hold_shift(false);
@@ -3500,27 +3599,33 @@ mod english_route_tests {
         assert_eq!(rig.preedit(), "hellpA");
     }
 
-    /// 7. 組字 `ㄨㄛ`、英文、`a` → Literal "a"，preedit `ㄨㄛa`。
+    /// 7. 組字 `ㄨㄛ`、英文、`a` → 引擎回 `ㄨㄛa`。
     #[test]
     fn english_composing_after_zhuyin_appends_literal() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["ㄨ", "ㄨㄛ"]);
         rig.type_chars("ji");
         assert_eq!(rig.preedit(), "ㄨㄛ");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("ㄨㄛ", true);
+        rig.probe(support::consume("ㄨㄛ"));
+        rig.key(support::host_event(HostAction::Consume, "ㄨㄛa", true));
         assert!(rig.press_char('a'));
         assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
         assert_eq!(rig.preedit(), "ㄨㄛa");
     }
 
-    /// 組字 `hellp`、英文、Space → Literal " "，preedit 追加空白。
+    /// 組字 `hellp`、英文、Space → 一個 Key，引擎回 `hellp `。
     #[test]
     fn english_composing_space_sends_literal_space() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
         assert!(rig.english());
+        rig.probe(support::consume("hellp"));
+        rig.key(support::host_event(HostAction::Consume, "hellp ", true));
         let before = rig.sent().len();
         assert!(rig.press_vk(0x20, 0x39, Some(' ')), "空白要進引擎");
         assert_eq!(
@@ -3531,13 +3636,16 @@ mod english_route_tests {
         assert_eq!(rig.preedit(), "hellp ", "preedit 要追加空白");
     }
 
-    /// 組字 `hellp`、英文、Shift+Space → 同一個 Literal " "。
+    /// 組字 `hellp`、英文、Shift+Space → 同一個 Key，畫面一樣是 `hellp `。
     #[test]
     fn english_composing_shift_space_sends_literal_space() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
+        rig.probe(support::consume("hellp"));
+        rig.key(support::host_event(HostAction::Consume, "hellp ", true));
         hold_shift(true);
         assert!(rig.press_vk(0x20, 0x39, Some(' ')), "Shift+Space 要進引擎");
         hold_shift(false);
@@ -3545,25 +3653,33 @@ mod english_route_tests {
         assert_eq!(rig.preedit(), "hellp ", "Shift+Space 也是字面空白");
     }
 
-    /// 英文沒有組字：Space 也要交還宿主，0 請求。
+    /// 英文沒有組字：Space 也要交還宿主，只問引擎。
     #[test]
     fn english_idle_space_passes_to_host() {
         plain_keyboard();
         let mut rig = Rig::new(true);
+        rig.probe(support::pass());
         assert!(!rig.press_vk(0x20, 0x39, Some(' ')), "沒有組字要交還宿主");
         assert_eq!(rig.host, " ");
-        assert_eq!(rig.sent(), vec!["probe".to_string()], "只問引擎、不送 Key");
+        assert_eq!(
+            rig.key_path(),
+            vec!["probe".to_string()],
+            "只問引擎、不送 Key"
+        );
     }
 
-    /// 引擎拒絕字面：只送一筆 Key、不再重送，且吃掉這一鍵。
+    /// 引擎說沒處理（handled=false）：只送一筆 Key、不再重送，且吃掉這一鍵。
     #[test]
     fn english_composing_literal_failure_has_no_second_key() {
         plain_keyboard();
-        let mut rig = Rig::with_session(support::failing_literal_session(), false);
+        let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
+        rig.probe(support::consume("hellp"));
+        rig.key(support::consume_not_handled("hellp"));
         let before = rig.sent().len();
-        assert!(rig.press_char('a'), "字面被拒也要吃掉這一鍵");
+        assert!(rig.press_char('a'), "引擎沒處理也要吃掉這一鍵");
         assert_eq!(
             rig.sent()[before..]
                 .iter()
@@ -3573,7 +3689,7 @@ mod english_route_tests {
             "不能再送第二筆 Key：{:?}",
             &rig.sent()[before..]
         );
-        assert_eq!(rig.preedit(), "hellp", "被拒的字面不進組字");
+        assert_eq!(rig.preedit(), "hellp", "畫面維持引擎最後一次回報的組字");
     }
 
     /// 選單／候選窗開著按 `1`：吃掉這一鍵並送進引擎一次。
@@ -3584,9 +3700,12 @@ mod english_route_tests {
     fn english_menu_open_digit_selects_via_key() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
         rig.set_navigation(true, true);
+        rig.probe(support::consume("hellp"));
+        rig.key(support::host_event(HostAction::Consume, "hellp1", true));
         let before = rig.sent().len();
         assert!(rig.press_char('1'), "選單選字要進引擎");
         assert_eq!(
@@ -3605,9 +3724,12 @@ mod english_route_tests {
     fn english_candidate_window_digit_selects_via_key() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
         rig.set_navigation(false, true);
+        rig.probe(support::consume("hellp"));
+        rig.key(support::host_event(HostAction::Consume, "hellp1", true));
         let before = rig.sent().len();
         assert!(rig.press_char('1'), "候選窗選字要進引擎");
         assert_eq!(
@@ -3621,11 +3743,12 @@ mod english_route_tests {
         );
     }
 
-    /// 8. 組字中 Shift → english=true，preedit／游標不動，0 請求。
+    /// 8. 組字中 Shift → english=true，preedit／游標不動，只送一個 KeyUp。
     #[test]
     fn shift_while_composing_only_flips_english() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
         let before = rig.sent().len();
         let (text, cursor) = {
@@ -3635,7 +3758,8 @@ mod english_route_tests {
                 st.session.english_state.cursor_utf16,
             )
         };
-        rig.tap_right_shift();
+        // Shift 的 keyup：引擎回報切到英文、畫面不動。
+        rig.tap_right_shift_with("hellp", true);
         assert!(rig.english(), "Shift 只切 english");
         assert_eq!(
             rig.sent()[before..],
@@ -3655,8 +3779,11 @@ mod english_route_tests {
     fn enter_after_switch_uses_key_commit() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
+        rig.probe(support::consume("hellp"));
+        rig.key(super::support::consume_committed("hellp"));
         assert!(rig.press_vk(VK_RETURN, 0x1c, None), "Enter 要進引擎");
         assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
         assert!(!rig.composing(), "Enter 要結束組字");
@@ -3668,8 +3795,11 @@ mod english_route_tests {
     fn backspace_after_switch_uses_key_delete() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
+        rig.probe(support::consume("hellp"));
+        rig.key(support::host_event(HostAction::Consume, "hell", true));
         assert!(rig.press_vk(VK_BACKSPACE, 0x0e, None), "Backspace 要進引擎");
         assert_eq!(rig.sent().last().map(String::as_str), Some("key"));
         assert!(rig.composing(), "Backspace 不結束組字");
@@ -3681,11 +3811,12 @@ mod english_route_tests {
     fn switch_back_to_chinese_keeps_composition() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", true);
         assert!(rig.english());
         let before = rig.sent().len();
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("hellp", false);
         assert!(!rig.english(), "再按一次 Shift 切回中文");
         assert_eq!(
             rig.sent()[before..],
@@ -3697,19 +3828,26 @@ mod english_route_tests {
         assert!(rig.composing(), "組字仍在");
     }
 
-    /// 12. 無組字、Shift 後打 `hello` → 5 鍵 0 請求。
+    /// 12. 無組字、Shift 後打 `hello` → 每鍵只問引擎，不送 Key。
     #[test]
     fn english_after_shift_types_hello_without_requests() {
         plain_keyboard();
         let mut rig = Rig::new(false);
-        rig.tap_right_shift();
+        rig.tap_right_shift_with("", true);
         assert!(rig.english());
+        rig.probe(support::pass());
+        rig.probe(support::pass());
+        rig.probe(support::pass());
+        rig.probe(support::pass());
+        rig.probe(support::pass());
         for ch in "hello".chars() {
             assert!(!rig.press_char(ch), "{ch:?} 要交還宿主");
         }
         assert_eq!(rig.host, "hello");
         assert!(
-            rig.sent().iter().all(|op| op == "probe" || op == "keyup"),
+            rig.sent()
+                .iter()
+                .all(|op| op == "probe" || op == "keyup" || op == "focus"),
             "英文模式不送 Key：{:?}",
             rig.sent()
         );
@@ -3722,6 +3860,7 @@ mod english_route_tests {
     fn caps_lock_key_does_not_touch_composition_or_send_requests() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["h", "he", "hel", "hell", "hellp"]);
         rig.type_chars("hellp");
         let sent = rig.sent();
         let preedit = rig.preedit();
@@ -3744,6 +3883,7 @@ mod english_route_tests {
         plain_keyboard();
         hold_caps(true);
         let mut rig = Rig::new(false);
+        rig.script_typing(&["ㄙ", "ㄙㄨ", "ㄙㄨ3", "你", "你好", "你好"]);
         rig.type_chars("su3cl3");
         hold_caps(false);
         plain_keyboard();
@@ -3751,7 +3891,7 @@ mod english_route_tests {
         let expected: Vec<String> = (0..6)
             .flat_map(|_| ["probe".to_string(), "key".to_string()])
             .collect();
-        assert_eq!(rig.sent(), expected);
+        assert_eq!(rig.key_path(), expected);
     }
 
     #[test]
@@ -3759,6 +3899,7 @@ mod english_route_tests {
         plain_keyboard();
         hold_caps(true);
         let mut rig = Rig::new(false);
+        rig.script_typing(&["ㄨ", "ㄨㄛ", "台灣", "台", "台", "台灣"]);
         rig.type_chars("w96j0");
         hold_caps(false);
         plain_keyboard();
@@ -3773,9 +3914,13 @@ mod english_route_tests {
     fn page_down_commits_then_passes_to_host() {
         plain_keyboard();
         let mut rig = Rig::new(false);
+        rig.script_typing(&["ㄙ", "ㄙㄨ", "ㄙㄨ3", "你", "你好", "你好"]);
         rig.type_chars("su3cl3");
         assert!(rig.composing(), "先建立注音組字");
         let scan = unsafe { MapVirtualKeyW(0x22, MAPVK_VK_TO_VSC) } as isize;
+        // Probe：交還宿主但要求先 commit；adapter 補送的 Key 才真的送出文字。
+        rig.probe(support::pass_commit_first());
+        rig.key(super::support::consume_committed("你好"));
         let before = rig.sent().len();
         let tested = rig.press_vk(0x22, scan, None);
         assert!(!tested, "PageDown 不得被輸入法吃掉");
@@ -3787,6 +3932,7 @@ mod english_route_tests {
             &sent[before..]
         );
         assert!(!rig.composing(), "送出後結束組字");
+        assert_eq!(rig.doc.committed(), "前你好", "組字要真的寫進文件");
     }
 
     /// Caps 只改字母字面；Caps＋Shift 是小寫，數字與標點不受影響。
@@ -3818,7 +3964,6 @@ mod english_route_tests {
     }
 }
 
-/// panic 降級與重設的單元測試；不需要宿主，也不碰引擎。
 #[cfg(all(test, windows))]
 mod panic_guard_tests {
     use super::*;
@@ -3924,54 +4069,25 @@ mod composition_state_tests {
         unsafe { SetKeyboardState(&state).unwrap() };
     }
 
-    /// 只給「候選窗開著按 Enter」用：Enter 回一個已選字的 commit，讓
-    /// `handled=true` 能走完 OnKeyDown。其餘請求照最小契約回應。
-    struct EnterCommitTransport {
-        conn: crate::conn_state::ConnState,
-    }
-
-    impl crate::session::Transport for EnterCommitTransport {
-        fn request(&mut self, request: &serde_json::Value) -> Option<serde_json::Value> {
-            let reply = match request["op"].as_str().unwrap_or("") {
-                "hello" => Some(serde_json::json!({"ok": true, "session": 1, "info": {}})),
-                "key" => Some(serde_json::json!({
-                    "ok": true,
-                    "snapshot": {
-                        "handled": true,
-                        "preedit": [],
-                        "commit": "你",
-                        "cursor": {"rune": 0, "utf16": 0},
-                    }
-                })),
-                _ => Some(serde_json::json!({"ok": true})),
-            };
-            if reply.is_some() {
-                self.conn.on_reply();
-            }
-            reply
-        }
-        fn connected(&self) -> bool {
-            true
-        }
-        fn connect(&mut self) -> bool {
-            true
-        }
-        fn close(&mut self) {}
-        fn alive(&mut self) -> bool {
-            true
-        }
-        fn state(&self) -> &crate::conn_state::ConnState {
-            &self.conn
-        }
-        fn state_mut(&mut self) -> &mut crate::conn_state::ConnState {
-            &mut self.conn
-        }
-    }
-
-    fn service_with_session() -> ComObject<TextService> {
-        let service = ComObject::new(TextService::new());
-        service.state.borrow_mut().session = super::support::session();
+    /// 按鍵路徑送出的請求：略過焦點觀察這種與這一鍵無關的事件。
+    fn key_path(service: &TextService) -> Vec<String> {
         service
+            .state
+            .borrow()
+            .session
+            .sent
+            .iter()
+            .filter(|op| *op != "focus")
+            .cloned()
+            .collect()
+    }
+
+    /// 接上 mock 引擎後端的服務：按鍵決策由測試排定的回應決定。
+    fn service_with_session() -> (ComObject<TextService>, support::Mock) {
+        let (session, mock) = support::session();
+        let service = ComObject::new(TextService::new());
+        service.state.borrow_mut().session = session;
+        (service, mock)
     }
 
     fn key(vk: u32, scan: isize) -> (WPARAM, LPARAM) {
@@ -3996,7 +4112,7 @@ mod composition_state_tests {
     fn allowed_block_clears_document_composition_then_next_key_enters_engine() {
         plain_keyboard();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
-        let service = service_with_session();
+        let (service, mock) = service_with_session();
         {
             let mut st = service.state.borrow_mut();
             st.secure = true;
@@ -4016,6 +4132,8 @@ mod composition_state_tests {
             assert_eq!(st.revision, 7, "AllowedBlock 不清 revision");
         }
         service.state.borrow_mut().secure = false;
+        // 解除阻擋後：Probe 說吃、Key 回報新的組字。
+        super::support::script_typing(&mock, &["ㄋ"]);
         assert!(press(&sink, &ctx, VK_A, A_SCAN), "解除後要進引擎");
         assert_eq!(
             service
@@ -4038,22 +4156,23 @@ mod composition_state_tests {
         // 欄位快取是行程全域；新 context 前先清空，避免指標重用命中上一支測試的結果。
         crate::privacy::invalidate();
         let (_doc, ctx) = super::support::host(super::support::Sync::Refuse);
-        let service = service_with_session();
+        let (service, mock) = service_with_session();
         let sink: ITfKeyEventSink = service.to_interface();
         assert!(
             !press(&sink, &ctx, VK_J, J_SCAN),
             "讀不到欄位政策：第一鍵不送引擎"
         );
-        assert_eq!(
-            service.state.borrow().session.sent.len(),
-            0,
-            "第一鍵不得送引擎"
+        assert!(
+            key_path(&service).is_empty(),
+            "第一鍵不得送引擎按鍵：{:?}",
+            key_path(&service)
         );
         assert!(!service.state.borrow().composing(), "第一鍵不建組字");
+        super::support::script_typing(&mock, &["ㄨ"]);
         assert!(press(&sink, &ctx, VK_J, J_SCAN), "第二鍵以 Private 組字");
         assert_eq!(
-            service.state.borrow().session.sent,
-            vec!["key".to_string()],
+            key_path(&service),
+            vec!["probe".to_string(), "key".to_string()],
             "第二鍵才送引擎"
         );
         assert!(service.state.borrow().composing(), "第二鍵開始組字");
@@ -4064,7 +4183,7 @@ mod composition_state_tests {
     fn leave_focus_then_refocus_starts_a_new_composition() {
         plain_keyboard();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
-        let service = service_with_session();
+        let (service, mock) = service_with_session();
         {
             let mut st = service.state.borrow_mut();
             st.set_composing_for_test(true);
@@ -4080,6 +4199,7 @@ mod composition_state_tests {
             assert!(st.eaten.is_empty(), "eaten 要清掉");
         }
         let sink: ITfKeyEventSink = service.to_interface();
+        super::support::script_typing(&mock, &["ㄨ"]);
         assert!(press(&sink, &ctx, VK_J, J_SCAN), "重新聚焦後要進引擎");
         let st = service.state.borrow();
         assert!(st.composing(), "重新聚焦後要建立新組字");
@@ -4091,7 +4211,7 @@ mod composition_state_tests {
     #[test]
     fn deactivate_clears_shown_and_reactivate_starts_empty() {
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
-        let service = service_with_session();
+        let (service, _mock) = service_with_session();
         service.activated.set(true);
         {
             let mut st = service.state.borrow_mut();
@@ -4135,7 +4255,7 @@ mod composition_state_tests {
     #[test]
     fn edit_apply_failure_keeps_composing_but_not_composition_applied() {
         let (_doc, ctx) = super::support::host(super::support::Sync::Refuse);
-        let service = service_with_session();
+        let (service, _mock) = service_with_session();
         let snapshot = Snapshot {
             ok: true,
             handled: true,
@@ -4162,18 +4282,16 @@ mod composition_state_tests {
     fn enter_with_candidate_window_commits_without_newline() {
         plain_keyboard();
         let (doc, ctx) = super::support::host(super::support::Sync::Run);
-        let service = ComObject::new(TextService::new());
-        service.state.borrow_mut().session = Session::with_client(
-            crate::session::Client::with_transport(Box::new(EnterCommitTransport {
-                conn: crate::conn_state::ConnState::default(),
-            })),
-        );
+        let (service, mock) = service_with_session();
         {
             let mut st = service.state.borrow_mut();
             st.set_composing_for_test(true);
             st.set_navigation_for_test(false, true);
             st.presented.candidates = vec![(1, "你".into())];
         }
+        // Probe 說吃；Enter 的 Key 回覆送出候選的「你」。
+        support::script_probe(&mock, support::consume(""));
+        support::script_key(&mock, support::consume_committed("你"));
         let sink: ITfKeyEventSink = service.to_interface();
         assert!(press(&sink, &ctx, VK_RETURN, RETURN_SCAN), "Enter 要進引擎");
         assert_eq!(doc.committed(), "前你", "候選窗開著時不能多換行");
@@ -4200,9 +4318,12 @@ mod composition_state_tests {
     fn shift_bracket_while_composing_does_not_panic() {
         plain_keyboard();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
-        let service = service_with_session();
+        let (service, mock) = service_with_session();
         let sink: ITfKeyEventSink = service.to_interface();
+        super::support::script_typing(&mock, &["ㄨ"]);
         assert!(press(&sink, &ctx, VK_J, J_SCAN), "先建立注音組字");
+        // 組字中的 Shift+[ 一樣是 Probe 說吃、Key 回報新的畫面。
+        super::support::script_typing(&mock, &["ㄨ", "ㄨ｛"]);
         hold_shift(true);
         assert!(
             press(&sink, &ctx, VK_OEM_4, BRACKET_SCAN),
@@ -4222,12 +4343,61 @@ mod composition_state_tests {
         );
     }
 
+    /// 引擎對按下的回應是「交還宿主」，但 TestKeyDown 已經說要吃：字面照舊送進
+    /// 文件，這一鍵不能消失（adapter 的 fail-safe）。
+    ///
+    /// 決策衝突（Probe 說吃、Key 說不吃）只有引擎會產生；adapter 的契約是
+    /// 「吃下的鍵一定要有結果」，所以補送字面並回報吃掉。
+    #[test]
+    fn testkeydown_eat_then_key_pass_still_types_the_literal() {
+        plain_keyboard();
+        let (doc, ctx) = super::support::host(super::support::Sync::Run);
+        let (service, mock) = service_with_session();
+        support::script_probe(&mock, support::consume(""));
+        support::script_key(&mock, support::pass());
+        // 補送的字面就是 adapter 由鍵盤狀態算出來的那一個（Caps Lock 可能開著）。
+        let literal = keys::printable(VK_J, J_SCAN, true).expect("J 是可列印字元");
+        let sink: ITfKeyEventSink = service.to_interface();
+        assert!(press(&sink, &ctx, VK_J, J_SCAN), "這一鍵仍由輸入法吃下");
+        assert_eq!(
+            doc.committed(),
+            format!("前{literal}"),
+            "字面要送進文件，按鍵不能消失"
+        );
+        assert!(!service.state.borrow().composing(), "沒有組字");
+    }
+
+    /// 按下時引擎完全沒有回應（斷線）：TestKeyDown 已經說要吃，字面照舊送進
+    /// 文件（fail-open），不讓使用者打的字消失。
+    #[test]
+    fn key_without_engine_response_still_types_the_literal() {
+        plain_keyboard();
+        let (doc, ctx) = super::support::host(super::support::Sync::Run);
+        let (service, mock) = service_with_session();
+        support::script_probe(&mock, support::consume(""));
+        // 按下那一次沒有回應（關線）：mock 記下請求但不回覆。
+        mock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .fail_left = 1;
+        let literal = keys::printable(VK_J, J_SCAN, true).expect("J 是可列印字元");
+        let sink: ITfKeyEventSink = service.to_interface();
+        assert!(press(&sink, &ctx, VK_J, J_SCAN), "這一鍵仍由輸入法吃下");
+        assert_eq!(
+            doc.committed(),
+            format!("前{literal}"),
+            "字面要送進文件，按鍵不能消失"
+        );
+        assert!(!service.state.borrow().composing(), "沒有組字");
+    }
+
     /// 英文 printable 在候選窗／選單開著時走 Key；只有一般組字時才走 Literal。
     #[test]
     fn english_printable_while_navigating_or_menu_uses_key() {
         plain_keyboard();
         let (_doc, ctx) = super::support::host(super::support::Sync::Run);
-        let service = service_with_session();
+        let (service, mock) = service_with_session();
+        // 中英模式是引擎的決定：排一則 Toggle 的回應。
+        support::script_toggle(&mock, support::toggle_english(true));
         assert!(service.state.borrow_mut().session.toggle().english());
         let sink: ITfKeyEventSink = service.to_interface();
         for (menu, navigating, label) in [(false, true, "候選窗"), (true, false, "選單")] {
@@ -4236,6 +4406,7 @@ mod composition_state_tests {
                 st.set_composing_for_test(true);
                 st.set_navigation_for_test(menu, navigating);
             }
+            support::script_typing(&mock, &["a"]);
             let before = service.state.borrow().session.sent.len();
             assert!(press(&sink, &ctx, VK_A, A_SCAN), "{label} 開著時要吃鍵");
             let tail = service.state.borrow().session.sent[before..].to_vec();

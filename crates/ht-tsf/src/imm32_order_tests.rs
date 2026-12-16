@@ -2,15 +2,19 @@
 //! WM_IME_COMPOSITION 的結果字串，排在程式自己的按鍵訊息之後：TestKeyDown 先送出英文單字再把空白交給程式，
 //! 程式先打出空白（TranslateMessage 的 WM_CHAR）、之後才收到單字（.14 的訊息紀錄）；方向鍵先移動插入點，單字插到別處。
 //! 以 edit.rs 的假文件當系統相容層的文字儲存，App 照這個順序模擬程式看到的文字：交給程式的鍵先作用，
-//! 這一鍵期間送出的結果字串之後才插入。需要英文自動補字開著的測試引擎：HT_TEST_ENGLISH_PIPE 或
-//! HT_TEST_CAPS_LOWER_PIPE（#112，同樣開著英文自動補字）；都沒設就略過。這些 `HT_TEST_*`
-//! 是人工 harness 的 opt-in 開關：值是另外啟動的引擎 pipe 名稱，沒設就跳過，不影響一般測試。
+//! 這一鍵期間送出的結果字串之後才插入。
 //!
 //! #262：同一個順序讓組字中的 Ctrl 組合鍵（Ctrl+A、Ctrl+S、Ctrl+Home）比組字先作用：外殼在 A 的 TestKeyDown 才送出
-//! 組字，程式先全選／存檔、之後才收到組字。注音組字的測試用一般的 HT_TEST_PIPE。
-use super::support::{host, Doc, Sync};
+//! 組字，程式先全選／存檔、之後才收到組字。
+//!
+//! 引擎是 `mock_backend`：**不模擬引擎決策**。測試自己排定引擎對這一鍵／這次 Probe
+//! 回什麼（吃掉、交還、先 commit 再交還、送出哪段文字），再驗 adapter 的動作：
+//! 送出的請求、經相容層的結果字串與重排順序、寫進文件的文字。英文模式與注音模式
+//! 的差別只在測試排的回應，不是假引擎自己判斷的。
+use super::support::{host, Doc, Mock, Sync};
 use super::*;
 use crate::cuas::{Complete, Cuas};
+use serde_json::Value;
 use std::collections::HashMap;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardState, MapVirtualKeyW, SetKeyboardState, MAPVK_VK_TO_VSC, VK_CAPITAL, VK_CONTROL,
@@ -22,11 +26,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::w;
 
-fn engine() -> Option<String> {
-    std::env::var("HT_TEST_ENGLISH_PIPE")
-        .or_else(|_| std::env::var("HT_TEST_CAPS_LOWER_PIPE"))
-        .ok()
-}
+/// 注音「ji3」的按鍵與引擎回報的組字：組字內容是**測試排的回應**。
+const JI3: &[(&str, &str)] = &[("j", "ㄨ"), ("i", "ㄨㄛ"), ("3", "我")];
+
+/// 注音「su3」的按鍵與引擎回報的組字（大千：s=ㄙ、u=ㄨ）。
+const SU3: &[(&str, &str)] = &[("s", "ㄙ"), ("u", "ㄙㄨ"), ("3", "你")];
 
 /// 沒有 Shift、沒有 Caps Lock（只改本執行緒的鍵盤狀態）。
 fn plain_keyboard() {
@@ -289,6 +293,8 @@ struct Host {
     sink: ITfKeyEventSink,
     ctx: ITfContext,
     doc: Rc<Doc>,
+    /// mock 引擎後端：測試排回應、看送出的請求。
+    engine: Mock,
     app: App,
     /// IMM32：結果字串排在程式自己的訊息之後。false 是自己接 TSF 的程式：送出當下就在文件裡。
     imm32: bool,
@@ -477,12 +483,63 @@ impl Host {
     fn composing(&self) -> bool {
         self.service.state.borrow().composing()
     }
-    /// 注音：依序按這些鍵（字母、數字聲調），都要被輸入法吃下。
-    fn zhuyin(&mut self, s: &str) {
-        for c in s.chars() {
-            let vk = c.to_ascii_uppercase() as u32;
-            let scan = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) } as isize;
-            assert!(self.press(vk, scan, Act::Char(c)), "注音鍵 {c} 要吃下");
+    /// 排好一則焦點變化的回應：引擎在失焦／換欄位時送出目前的組字。
+    fn script_focus(&self, word: &str) {
+        super::support::script_focus(&self.engine, &[word]);
+    }
+
+    /// 排一則非 host 的 op 回應（例如 `output_simplified`）。
+    fn script_op(&self, op: &'static str, reply: Value) {
+        let mut engine = self
+            .engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        engine.reply(op, reply);
+    }
+
+    /// 注音：依序按這些鍵，並由測試排定引擎每一鍵回報的組字（`(鍵, 回報的組字)`）。
+    ///
+    /// 組字內容是**測試排的回應**，不是假引擎算的：某個鍵忘了排回應時會拿到沒有
+    /// frame 的回覆，adapter 一律 fail-open，按鍵因此不會被吃掉、測試變紅。
+    fn zhuyin(&mut self, keys: &[(&str, &str)]) {
+        let steps: Vec<&str> = keys.iter().map(|(_, preedit)| *preedit).collect();
+        super::support::script_typing(&self.engine, &steps);
+        for (key, _) in keys {
+            assert_eq!(key.chars().count(), 1, "一次排一鍵：{key:?}");
+            for c in key.chars() {
+                let vk = c.to_ascii_uppercase() as u32;
+                let scan = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) } as isize;
+                assert!(self.press(vk, scan, Act::Char(c)), "注音鍵 {c} 要吃下");
+            }
+        }
+    }
+
+    /// 排好一次「組字中按 Ctrl 組合鍵」：Probe 回「交還宿主，但先送組字」，adapter
+    /// 補送的 Key 才真的送出整段組字。
+    fn script_ctrl_commit(&self, word: &str) {
+        super::support::script_probe(
+            &self.engine,
+            super::support::pass_commit_first_composing(word),
+        );
+        super::support::script_key(&self.engine, super::support::pass_committed(word));
+    }
+
+    /// 排好一次「吃掉這一鍵」：Probe 與 Key 都回吃掉，組字換成 `after`。
+    fn script_consume(&self, before: &str, after: &str) {
+        super::support::script_probe(&self.engine, super::support::consume(before));
+        super::support::script_key(&self.engine, super::support::consume(after));
+    }
+
+    /// 排好一次「吃掉這一鍵並送出 `text`」。
+    fn script_commit(&self, before: &str, text: &str) {
+        super::support::script_probe(&self.engine, super::support::consume(before));
+        super::support::script_key(&self.engine, super::support::consume_committed(text));
+    }
+
+    /// 排好連續幾鍵都交還宿主（英文模式：只問引擎、不送 Key）。
+    fn script_pass(&self, count: usize) {
+        for _ in 0..count {
+            super::support::script_probe(&self.engine, super::support::pass());
         }
     }
     fn enter(&mut self) -> bool {
@@ -514,17 +571,22 @@ impl Host {
 }
 
 /// 英文模式、文件原本是「前」的宿主。`static_flags` 是 context 的靜態旗標（IMM32 是 TS_SS_TRANSITORY）。
-fn open(_pipe: &str, static_flags: u32) -> Host {
+///
+/// 中英模式是引擎的決定：排一則 `Toggle` 的回應說 english=true。
+fn open(static_flags: u32) -> Host {
     let (doc, ctx) = host(Sync::Run);
     doc.static_flags.set(static_flags);
+    let (session, mock) = super::support::session();
     let service = ComObject::new(TextService::new());
-    service.state.borrow_mut().session = super::support::session();
-    let english = service.state.borrow_mut().session.toggle();
-    assert!(
-        english.available() && english.english(),
-        "測試引擎要開著英文自動補字"
-    );
-    new_host(service, doc, ctx, static_flags)
+    {
+        let mut st = service.state.borrow_mut();
+        st.session = session;
+        super::support::script_toggle(&mock, super::support::toggle_english(true));
+        let english = st.session.toggle();
+        assert!(english.available() && english.english(), "引擎回報英文模式");
+        st.session.sent.clear();
+    }
+    new_host(service, mock, doc, ctx, static_flags)
 }
 
 /// 把目前的組字當成引擎剛送出的文字。
@@ -540,28 +602,30 @@ fn committed(doc: &support::Doc) -> Snapshot {
     }
 }
 
-/// 注音模式（預設）、文件原本是「前」的宿主（#262），用一般的 HT_TEST_PIPE。
-fn open_zhuyin(static_flags: u32) -> Option<Host> {
-    open_zhuyin_on("HT_TEST_PIPE", static_flags)
+/// 注音模式（預設）、文件原本是「前」的宿主（#262）。
+fn open_zhuyin(static_flags: u32) -> Host {
+    open_zhuyin_with(static_flags, serde_json::json!({}))
 }
 
-/// 同上，引擎的管道名稱取自指定的環境變數（#192 的 HT_TEST_HOTKEY_PIPE 是設定開著簡體字快捷鍵的獨立引擎）。
-fn open_zhuyin_on(env: &str, static_flags: u32) -> Option<Host> {
-    let _pipe = std::env::var(env).ok()?;
+/// 同上，但 `hello`／`health` 回這份 info：引擎宣告的能力由測試決定。
+fn open_zhuyin_with(static_flags: u32, info: Value) -> Host {
     let (doc, ctx) = host(Sync::Run);
     doc.static_flags.set(static_flags);
+    let (session, mock) = super::support::session_with_info(info);
     let service = ComObject::new(TextService::new());
-    service.state.borrow_mut().session = super::support::session();
-    assert!(
-        !service.state.borrow_mut().session.english(),
-        "一般的測試引擎是注音模式"
-    );
-    Some(new_host(service, doc, ctx, static_flags))
+    {
+        let mut st = service.state.borrow_mut();
+        st.session = session;
+        assert!(!st.session.english(), "預設是注音模式");
+        st.session.sent.clear();
+    }
+    new_host(service, mock, doc, ctx, static_flags)
 }
 
 /// 接上假的系統相容層（預設：程式自己處理、相容層受理並終止組字、重送成功、沒有焦點變化、不是輸入法熱鍵）。
 fn new_host(
     service: ComObject<TextService>,
+    engine: Mock,
     doc: Rc<Doc>,
     ctx: ITfContext,
     static_flags: u32,
@@ -578,6 +642,7 @@ fn new_host(
         sink,
         ctx,
         doc,
+        engine,
         app: App::new(),
         imm32,
         cuas,
@@ -628,13 +693,14 @@ impl Drop for Caret {
 #[test]
 fn english_mode_keys_are_raw_and_never_reach_the_engine() {
     // 英文模式純 raw：printable、空白、標點、方向鍵都直接交給程式，
-    // 不組字、不送任何 Request，也不會出現 candidate 或 suggestion。
+    // 不組字，也不會出現 candidate 或 suggestion。cutover 後 adapter 每一鍵
+    // 都先問引擎（Probe）：驗的是「只問、不吃、不送 Key」。
     let _serial = crate::host_test_lock::serial();
-    let Some(pipe) = engine() else { return };
     plain_keyboard();
     let _caret = Caret::new();
-    let mut h = open(&pipe, TS_SS_TRANSITORY);
-    let before = h.sent().len();
+    let mut h = open(TS_SS_TRANSITORY);
+    // 3 個字母、空白、逗號、數字、方向鍵各一則 Probe：引擎一律交還宿主。
+    h.script_pass(7);
     h.letters("abc");
     assert_eq!(h.app.text(), "前abc", "字母直接打在文件裡");
     assert!(!h.composing(), "英文模式不建組字");
@@ -646,7 +712,11 @@ fn english_mode_keys_are_raw_and_never_reach_the_engine() {
     assert_eq!(h.app.text(), "前abc ,1");
     assert!(!h.left(), "方向鍵交給程式");
     assert_eq!(h.app.caret, 7);
-    assert_eq!(h.sent().len(), before, "英文模式不得產生任何引擎請求");
+    assert_eq!(
+        h.sent(),
+        vec!["probe".to_string(); 7],
+        "英文模式只問引擎、不送 Key"
+    );
     assert!(!h.composing(), "仍然沒有組字");
 }
 
@@ -654,23 +724,26 @@ fn english_mode_keys_are_raw_and_never_reach_the_engine() {
 fn english_mode_tab_is_handed_back_to_the_host() {
     // Tab 在英文模式沒有候選窗：直接給宿主，不能 no-op 吃掉。
     let _serial = crate::host_test_lock::serial();
-    let Some(pipe) = engine() else { return };
     plain_keyboard();
     let _caret = Caret::new();
-    let mut h = open(&pipe, TS_SS_TRANSITORY);
+    let mut h = open(TS_SS_TRANSITORY);
+    h.script_pass(4);
     h.letters("abc");
-    let before = h.sent().len();
     assert!(!h.press(0x09, 0x0f, Act::Char('\t')), "Tab 要交給宿主");
     assert_eq!(h.app.text(), "前abc\t");
-    assert_eq!(h.sent().len(), before, "Tab 不得送引擎");
+    assert_eq!(
+        h.sent(),
+        vec!["probe".to_string(); 4],
+        "Tab 只問引擎、不送 Key"
+    );
 }
 
 #[test]
 fn tsf_programs_still_get_the_key_after_the_word() {
     // 自己接 TSF 的程式（記事本、Word、Chromium）在英文模式同樣是 raw。
-    let Some(pipe) = engine() else { return };
     plain_keyboard();
-    let mut h = open(&pipe, 0);
+    let mut h = open(0);
+    h.script_pass(9);
     h.letters("abc");
     assert!(!h.space(), "空白交給程式");
     assert_eq!(h.app.text(), "前abc ");
@@ -686,13 +759,11 @@ fn imm32_ctrl_shortcut_sees_the_composition() {
     // #262、#66：IMM32 程式裡注音組字中按 Ctrl+A／Ctrl+S，程式的快捷鍵要看到組字。修正前外殼在 A 的 TestKeyDown 才送出組字，
     // 結果字串排在程式處理 Ctrl+A 之後（.14 的 IMM32 RichEdit 得到「我你」）；0.2.9 改成 Ctrl 按下就送出，卻讓單按 Ctrl 也送出。
     // 現在 Ctrl 單按保留組字，Ctrl+A 的 TestKeyDown 請系統相容層完成組字，結果字串在 A 作用之前到（Notepad++ 實測如此）。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
     for round in 1..=2usize {
-        h.zhuyin("ji3");
+        h.zhuyin(JI3);
         let word = h.doc.composing_text();
         assert!(h.composing() && !word.is_empty(), "組字中");
         let before = h.app.text();
@@ -703,6 +774,8 @@ fn imm32_ctrl_shortcut_sees_the_composition() {
             round - 1,
             "單按 Ctrl 不經相容層"
         );
+        // Probe：交還宿主但先送出組字；adapter 補送的 Key 才真的送出。
+        h.script_ctrl_commit(&word);
         assert!(!h.ctrl_key(0x41, Act::Shortcut), "Ctrl+A 不吃，交給程式");
         h.ctrl_up();
         assert!(!h.composing());
@@ -727,7 +800,9 @@ fn imm32_ctrl_shortcut_sees_the_composition() {
         assert_eq!(h.doc.committed(), typed);
     }
     // 守衛已解除：之後的一般送出（例如焦點移開時的 finish）照常進行，不被當成還在請相容層完成。
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
+    let word = h.doc.composing_text();
+    h.script_focus(&word);
     h.service.finish(Some(&h.ctx), "commit");
     assert!(!h.composing(), "離開守衛後 finish 照常送出");
 }
@@ -736,12 +811,12 @@ fn imm32_ctrl_shortcut_sees_the_composition() {
 fn imm32_ctrl_home_moves_after_the_composition() {
     // #262：Ctrl+Home 這類移動插入點的組合鍵也一樣：修正前插入點先移到最前面，「我」才插進去，跑到「前」前面。
     // #66：經相容層完成組字，字留在原處，插入點才到最前。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
+    let word = h.doc.composing_text();
+    h.script_ctrl_commit(&word);
     h.ctrl_down(false);
     assert!(!h.ctrl_key(0x24, Act::Top));
     h.ctrl_up();
@@ -758,23 +833,27 @@ fn imm32_ctrl_home_moves_after_the_composition() {
 fn imm32_ctrl_punctuation_after_ctrl_still_types_the_mark() {
     // #168、#66：IMM32 程式裡 Ctrl 單按不送出，Ctrl+, 與 Ctrl+. 插進同一段組字，Enter 一次送出（同新版微軟注音，
     // 研究紀錄 §11：Ctrl+, 得「你，好」）。按住 Ctrl 的自動重複同樣不送出。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
+    let word = h.doc.composing_text();
     h.ctrl_down(false);
     assert!(h.composing(), "單按 Ctrl 不送出");
+    // 引擎把 Ctrl+, 插進同一段組字（吃掉這一鍵）：Probe 與 Key 都回吃掉。
+    h.script_consume(&word, &format!("{word}，"));
     assert!(h.ctrl_key(0xBC, Act::Nothing), "Ctrl+, 由輸入法打全形逗號");
     assert!(h.composing());
     assert!(!h.ctrl_down(true), "按住 Ctrl 的自動重複照舊交給程式");
     assert!(h.composing(), "自動重複不送出組字");
+    h.script_consume(&format!("{word}，"), &format!("{word}，。"));
     assert!(h.ctrl_key(0xBE, Act::Nothing));
     h.ctrl_up();
     assert!(h.composing());
     assert_eq!(h.app.text(), "前", "Enter 之前什麼都沒送出");
     assert!(h.cuas.completions.borrow().is_empty());
+    // Enter 由引擎送出整段組字。
+    h.script_commit(&format!("{word}，。"), &format!("{word}，。"));
     assert!(h.enter());
     let text = h.app.text();
     assert!(
@@ -790,12 +869,12 @@ fn imm32_ctrl_punctuation_after_ctrl_still_types_the_mark() {
 #[test]
 fn imm32_lone_modifiers_keep_the_composition() {
     // #66：單按 Shift、單按 Alt、單按 Ctrl 都不送出組字（單按 Shift 還要切換中英，不在這裡測）。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
+    // Shift 不是純修飾鍵（引擎要記按下時間）：Probe 回交還宿主，組字不動。
+    super::support::script_probe(&h.engine, super::support::pass());
     assert!(!h.press(0x10, 0x2a, Act::Nothing), "Shift 照舊交給程式");
     assert!(h.composing(), "單按 Shift 不送出");
     assert!(!h.press(0x12, 0x38, Act::Nothing), "Alt 照舊交給程式");
@@ -812,13 +891,13 @@ fn imm32_lone_modifiers_keep_the_composition() {
 fn imm32_shift_letter_appends_to_the_composition() {
     // 實機：台ㄨㄢ 之後按 Shift+A，組字消失、A 變成文件的一般字元。
     // 組字中的 Shift＋字母要走 literal，組字區變成「你A」，不得先提交。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
-    h.zhuyin("su3");
+    h.zhuyin(SU3);
     assert_eq!(h.doc.composing_text(), "你");
+    // 組字中的 Shift+A 走字面：引擎吃掉這一鍵，組字區變成「你A」。
+    h.script_consume("你", "你A");
     set_mods(false, false, false, true);
     let eaten = h.press(0x41, scan_of(0x41), Act::Char('A'));
     set_mods(false, false, false, false);
@@ -836,6 +915,7 @@ fn assert_ctrl_shortcut_follows_text(h: &mut Host, vk: u32, composed: &str, tag:
     h.cuas.completions.borrow_mut().clear();
     h.ctrl_down(false);
     let scan = scan_of(vk);
+    h.script_ctrl_commit(composed);
     let eaten = h.ctrl_key(vk, Act::Shortcut);
     h.ctrl_up();
     assert!(eaten, "{tag}：TestKeyDown 吃下");
@@ -873,14 +953,22 @@ fn assert_ctrl_shortcut_follows_text(h: &mut Host, vk: u32, composed: &str, tag:
 #[test]
 fn imm32_mixed_english_composition_follows_the_shortcut_rules() {
     // #66：中英混打（中文模式）的組字含英文字母，仍是一般組字：單按 Ctrl 不送出，Ctrl+S 經相容層送出整段，
-    // 重排在字之後。需要 HT_TEST_MIXED_PIPE（設定開著 mixed_input 的獨立引擎）；沒設就略過。
-    let Some(mut h) = open_zhuyin_on("HT_TEST_MIXED_PIPE", TS_SS_TRANSITORY) else {
-        return;
-    };
+    // 重排在字之後。組字內容由測試排定：引擎把英文字母接在同一段組字後面。
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
     h.cuas.kind.set(HostKind::DefWindowProc);
-    h.zhuyin("ji3hello");
+    // 中英混打：引擎把英文字母接在同一段組字後面（測試排的回應）。
+    h.zhuyin(&[
+        ("j", "ㄨ"),
+        ("i", "ㄨㄛ"),
+        ("3", "我"),
+        ("h", "我h"),
+        ("e", "我he"),
+        ("l", "我hel"),
+        ("l", "我hell"),
+        ("o", "我hello"),
+    ]);
     let word = h.doc.composing_text();
     assert!(h.composing(), "組字中");
     assert!(
@@ -904,16 +992,15 @@ fn imm32_mixed_english_composition_follows_the_shortcut_rules() {
 fn imm32_shortcut_commit_is_learned_and_ordered() {
     // #66 spec〈送出方式〉：引擎先 commit（學習）、組字區換成送出文字，才請相容層完成；相容層終止組字時外殼不送取消，
     // 否則引擎放棄這次組字、不學習。Session.sent 是外殼與引擎的協定邊界。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
     let word = h.doc.composing_text();
     // 組字區與引擎送出的文字不同（例如候選預覽）：外殼要先把組字區換成送出文字，相容層才送得對。
     h.doc.overwrite_composing("預覽");
     let sent_before = h.sent().len();
+    h.script_ctrl_commit(&word);
     h.ctrl_down(false);
     assert!(!h.ctrl_key(0x41, Act::Shortcut));
     h.ctrl_up();
@@ -944,17 +1031,16 @@ fn imm32_shortcut_commits_even_if_cuas_does_not() {
         (Complete::Failed, true),
         (Complete::Notified, false),
     ] {
-        let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-            return;
-        };
+        let mut h = open_zhuyin(TS_SS_TRANSITORY);
         plain_keyboard();
         h.view_is_app();
         h.cuas.complete_result.set(result);
         h.cuas.terminates.set(terminates);
         h.cuas.result_on_self_end.set(true); // 真實相容層：外殼自己結束組字時結果字串仍會晚到
-        h.zhuyin("ji3");
+        h.zhuyin(JI3);
         let word = h.doc.composing_text();
         let sent_before = h.sent().len();
+        h.script_ctrl_commit(&word);
         h.ctrl_down(false);
         assert!(
             !h.ctrl_key(0x41, Act::Shortcut),
@@ -990,12 +1076,10 @@ fn imm32_shortcut_commits_even_if_cuas_does_not() {
 #[test]
 fn imm32_shortcut_with_a_dead_engine_does_not_notify_cuas() {
     // #66 spec〈送出方式〉第 5 點：引擎沒有回應時退回一般送出，沒有送出文字，所以不通知相容層、不吃鍵、不 panic。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
     h.service
         .state
         .borrow_mut()
@@ -1023,17 +1107,16 @@ fn imm32_shortcut_with_a_dead_engine_does_not_notify_cuas() {
 fn imm32_focus_move_during_completion_keeps_the_text() {
     // #66：相容層完成組字時焦點跳走（OnSetFocus 同步進來）：守衛期間外殼的焦點處理不再 finish、不改文件，
     // 組字由 complete_via_cuas 收尾。字只出現一次、沒有被空字串蓋掉、引擎只收到一次 commit。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
     h.cuas
         .focus_after_complete
         .set(Some(HWND(0x2000 as *mut std::ffi::c_void)));
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
     let word = h.doc.composing_text();
     let sent_before = h.sent().len();
+    h.script_ctrl_commit(&word);
     h.ctrl_down(false);
     assert!(!h.ctrl_key(0x41, Act::Shortcut));
     h.ctrl_up();
@@ -1054,15 +1137,18 @@ fn imm32_focus_move_during_completion_keeps_the_text() {
 fn tsf_programs_keep_the_composition_when_ctrl_goes_down() {
     // 自己接 TSF 的程式（記事本、Word、Chromium）送出當下就在文件裡：照舊在 Ctrl 組合鍵的那一鍵才送出，
     // 單按 Ctrl 不結束組字，Ctrl＋標點照舊插進同一段組字（#168）。
-    let Some(mut h) = open_zhuyin(0) else { return };
+    let mut h = open_zhuyin(0);
     plain_keyboard();
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
+    let word = h.doc.composing_text();
     assert!(!h.ctrl_down(false));
     assert!(h.composing(), "TSF 程式裡單按 Ctrl 不送出組字");
     assert!(h.cuas.completions.borrow().is_empty(), "TSF 程式不經相容層");
+    h.script_consume(&word, &format!("{word}，"));
     assert!(h.ctrl_key(0xBC, Act::Nothing), "Ctrl+, 插進組字");
     assert!(h.composing());
     assert_eq!(h.doc.committed(), "前");
+    h.script_ctrl_commit(&format!("{word}，"));
     assert!(
         !h.ctrl_key(0x41, Act::Shortcut),
         "Ctrl+A 先送出組字再交給程式"
@@ -1082,7 +1168,7 @@ fn composing_in_default_host(h: &mut Host) -> String {
     plain_keyboard();
     h.view_is_app();
     h.cuas.kind.set(HostKind::DefWindowProc);
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
     let word = h.doc.composing_text();
     assert!(h.composing() && !word.is_empty(), "組字中");
     h.cuas.history.borrow_mut().clear();
@@ -1120,12 +1206,12 @@ fn imm32_default_handling_host_gets_the_key_after_the_text() {
         v.push(("Ctrl+F5", true, false, 0x74, Act::Shortcut));
         v
     };
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     for (name, ctrl, shift, vk, act) in cases {
         let word = composing_in_default_host(&mut h);
         h.app = App::new();
+        // Probe 回「交還宿主，但先送出組字」：adapter 補送的 Key 送出整段。
+        h.script_ctrl_commit(&word);
         set_mods(ctrl, false, false, shift);
         let scan = scan_of(vk);
         let eaten = h.press(vk, scan, act);
@@ -1180,9 +1266,7 @@ fn imm32_default_handling_host_gets_the_key_after_the_text() {
 #[test]
 fn imm32_self_handling_host_is_never_reposted() {
     // #66：自己處理結果字串的程式（Notepad++）當場就收到字，快捷鍵照舊交給它：不吃、不重排。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     for (ctrl, vk, act) in [
         (true, 0x53u32, Act::Shortcut),
         (true, 0x24, Act::Top),
@@ -1192,6 +1276,7 @@ fn imm32_self_handling_host_is_never_reposted() {
         let word = composing_in_default_host(&mut h);
         h.cuas.kind.set(HostKind::SelfHandles);
         h.app = App::new();
+        h.script_ctrl_commit(&word);
         set_mods(ctrl, false, false, false);
         let eaten = h.press(vk, scan_of(vk), act);
         set_mods(false, false, false, false);
@@ -1216,6 +1301,7 @@ fn imm32_self_handling_host_is_never_reposted() {
         text: "別".to_string(),
     });
     h.app = App::new();
+    h.script_ctrl_commit(&word);
     set_mods(true, false, false, false);
     assert!(
         h.press(0x53, scan_of(0x53), Act::Shortcut),
@@ -1244,12 +1330,11 @@ fn imm32_system_and_ime_keys_are_not_reposted() {
         ("播放暫停", false, false, false, 0xb3, false),
     ];
     for (name, ctrl, alt, win, vk, hotkey) in cases {
-        let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-            return;
-        };
+        let mut h = open_zhuyin(TS_SS_TRANSITORY);
         let word = composing_in_default_host(&mut h);
         h.cuas.hotkey.set(hotkey);
         h.app = App::new();
+        h.script_ctrl_commit(&word);
         set_mods(ctrl, alt, win, false);
         let eaten = h.press(vk, scan_of(vk), Act::Shortcut);
         set_mods(false, false, false, false);
@@ -1267,29 +1352,16 @@ fn imm32_system_and_ime_keys_are_not_reposted() {
 #[test]
 fn imm32_simplified_hotkey_still_toggles() {
     // #192：設定開著時 Ctrl+Shift+F11 吃下切換簡體字、不送出組字，也不重排（#66 在這之後才判斷）。
-    // 需要 HT_TEST_HOTKEY_PIPE（設定開著簡體字快捷鍵的獨立引擎）；沒設就略過。
-    let Ok(pipe) = std::env::var("HT_TEST_HOTKEY_PIPE") else {
-        return;
-    };
-    // 這個測試真的切換引擎全域的「輸出簡體字」：與同一引擎的其他測試互斥，失敗時也把設定切回繁體。
-    // T6 的 service 沒有全域引擎鎖；假引擎是每測試獨立的，不需要序列化。
-    struct RestoreTraditional;
-    impl Drop for RestoreTraditional {
-        fn drop(&mut self) {
-            let mut s = super::support::session();
-            if s.simplified() == Some(true) {
-                s.output_simplified(false);
-            }
-        }
-    }
-    let _ = pipe;
-    let _restore = RestoreTraditional;
-    let Some(mut h) = open_zhuyin_on("HT_TEST_HOTKEY_PIPE", TS_SS_TRANSITORY) else {
-        return;
-    };
+    // 能力與快捷鍵由引擎的 health 宣告：測試給一份開著 `simplified_hotkey` 的 info，
+    // 每一次按下再排一則 `output_simplified` 的回應（切換後的値由引擎回報）。
+    let mut h = open_zhuyin_with(TS_SS_TRANSITORY, super::support::simplified_info());
     let word = composing_in_default_host(&mut h);
     for round in 0..2 {
         // 按兩次：切換之後再切回來，不改引擎的設定。
+        h.script_op(
+            "output_simplified",
+            super::support::output_simplified_reply(round == 0),
+        );
         set_mods(true, false, false, true);
         let eaten = h.press(0x7a, scan_of(0x7a), Act::Shortcut);
         set_mods(false, false, false, false);
@@ -1327,9 +1399,7 @@ fn imm32_any_doubt_falls_back_to_not_eating() {
         "相容層沒經 OnCompositionTerminated 就清掉組字狀態",
     ];
     for name in names {
-        let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-            return;
-        };
+        let mut h = open_zhuyin(TS_SS_TRANSITORY);
         let word = composing_in_default_host(&mut h);
         match name {
             "PostMessage 失敗" => h.cuas.repost_ok.set(false),
@@ -1364,6 +1434,7 @@ fn imm32_any_doubt_falls_back_to_not_eating() {
             _ => h.cuas.silent_end.set(true),
         }
         h.app = App::new();
+        h.script_ctrl_commit(&word);
         let sent_before = h.sent().len();
         set_mods(true, false, false, false);
         let eaten = h.press(0x53, scan_of(0x53), Act::Shortcut);
@@ -1400,12 +1471,10 @@ fn imm32_any_doubt_falls_back_to_not_eating() {
 #[test]
 fn imm32_complete_reports_by_cuas_only_when_cuas_ended_it() {
     // #66：ByCuas 是觀察到的（OnCompositionTerminated 對上守衛的組字），不是從「組字已結束」推論的。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
     assert_eq!(
         h.service
             .complete_text_via_cuas(Some(&h.ctx), app_hwnd(), &committed(&h.doc)),
@@ -1413,13 +1482,11 @@ fn imm32_complete_reports_by_cuas_only_when_cuas_ended_it() {
         "相容層終止了組字"
     );
 
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     plain_keyboard();
     h.view_is_app();
     h.cuas.silent_end.set(true);
-    h.zhuyin("ji3");
+    h.zhuyin(JI3);
     assert_eq!(
         h.service
             .complete_text_via_cuas(Some(&h.ctx), app_hwnd(), &committed(&h.doc)),
@@ -1430,7 +1497,8 @@ fn imm32_complete_reports_by_cuas_only_when_cuas_ended_it() {
 
 /// 攔下重排之後，重排的鍵沒有回來（post 的訊息比之後的輸入先取出、或視窗已經換了）：
 /// 結果字串照常送達，只有重排的按鍵從佇列拿掉，等待狀態還留著。
-fn lost_repost(h: &mut Host, vk: u32, scan: isize, act: Act) {
+fn lost_repost(h: &mut Host, vk: u32, scan: isize, act: Act, word: &str) {
+    h.script_ctrl_commit(word);
     set_mods(true, false, false, false);
     h.acts.insert(vk, act);
     assert!(h.step(vk, 1 | scan << 16, act, true), "Ctrl+S 被攔下");
@@ -1456,13 +1524,12 @@ fn imm32_reposted_key_lives_for_one_press() {
     // #66：重排的快捷鍵狀態只活過一次按鍵，之後的輸入不能被它誤判成重排回來的鍵。
     let (vk, scan) = (0x53u32, scan_of(0x53));
     let lparam = 1 | scan << 16;
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
 
     // (b) OnKeyDown 沒來：重排回來的鍵仍然交給程式，快捷鍵作用剛好一次
     let word = composing_in_default_host(&mut h);
     h.app = App::new();
+    h.script_ctrl_commit(&word);
     set_mods(true, false, false, false);
     let eaten = h.press_without_keydown(vk, scan, Act::Shortcut);
     set_mods(false, false, false, false);
@@ -1485,8 +1552,8 @@ fn imm32_reposted_key_lives_for_one_press() {
     );
 
     // (c1) 重排的鍵沒回來，接著放開：狀態清掉，放開仍交給程式
-    let _ = composing_in_default_host(&mut h);
-    lost_repost(&mut h, vk, scan, Act::Shortcut);
+    let word = composing_in_default_host(&mut h);
+    lost_repost(&mut h, vk, scan, Act::Shortcut, &word);
     let (test, up) = h.key_up(vk, scan);
     assert!(pending_cleared(&h), "(c1) 放開清掉等待狀態");
     assert!(!test && !up, "(c1) 放開交給程式");
@@ -1496,11 +1563,12 @@ fn imm32_reposted_key_lives_for_one_press() {
     );
 
     // (c2) 重排的鍵沒回來，接著按別的鍵：狀態清掉，下一次 Ctrl+S 照常送出並重排
-    let _ = composing_in_default_host(&mut h);
-    lost_repost(&mut h, vk, scan, Act::Shortcut);
+    let word = composing_in_default_host(&mut h);
+    lost_repost(&mut h, vk, scan, Act::Shortcut, &word);
     let word2 = composing_in_default_host(&mut h);
     assert!(pending_cleared(&h), "(c2) 別的鍵清掉等待狀態");
     h.app = App::new();
+    h.script_ctrl_commit(&word2);
     set_mods(true, false, false, false);
     let eaten = h.press(vk, scan, Act::Shortcut);
     set_mods(false, false, false, false);
@@ -1528,8 +1596,8 @@ fn imm32_reposted_key_lives_for_one_press() {
     );
 
     // (c3) 重排的鍵沒回來，宿主沒先問 OnTestKeyUp 就直接呼叫 OnKeyUp：狀態清掉，放開不吃
-    let _ = composing_in_default_host(&mut h);
-    lost_repost(&mut h, vk, scan, Act::Shortcut);
+    let word = composing_in_default_host(&mut h);
+    lost_repost(&mut h, vk, scan, Act::Shortcut, &word);
     let up = unsafe {
         h.sink.OnKeyUp(
             &h.ctx,
@@ -1543,9 +1611,11 @@ fn imm32_reposted_key_lives_for_one_press() {
     assert!(!up, "(c3) 放開不吃");
 
     // (d) 重排回來之前先來同 vk、不同 lParam（自動重複，第 30 位）：狀態清掉，自動重複照常處理
-    let _ = composing_in_default_host(&mut h);
-    lost_repost(&mut h, vk, scan, Act::Shortcut);
+    let word = composing_in_default_host(&mut h);
+    lost_repost(&mut h, vk, scan, Act::Shortcut, &word);
     h.cuas.history.borrow_mut().clear();
+    // 組字已送出：Probe 回交還宿主，不吃。
+    super::support::script_probe(&h.engine, super::support::pass());
     set_mods(true, false, false, false);
     let repeat = h.press(vk, scan | 1 << 14, Act::Nothing);
     set_mods(false, false, false, false);
@@ -1558,11 +1628,11 @@ fn imm32_reposted_key_lives_for_one_press() {
 fn imm32_keydown_without_testkeydown_never_reposts() {
     // #66：宿主沒先問 TestKeyDown 就呼叫 OnKeyDown 時，原本的鍵已經要交給程式，所以只經相容層送出組字，不重排
     // （重排會讓快捷鍵執行兩次，也違反「TSF 吃下鍵之後不會再問原本那一鍵」的前提）。
-    let Some(mut h) = open_zhuyin(TS_SS_TRANSITORY) else {
-        return;
-    };
+    let mut h = open_zhuyin(TS_SS_TRANSITORY);
     let word = composing_in_default_host(&mut h);
     h.app = App::new();
+    // 沒有 TestKeyDown 的 Probe：OnKeyDown 直接送 Key，引擎回「交還宿主但送出組字」。
+    super::support::script_key(&h.engine, super::support::pass_committed(&word));
     let (vk, scan) = (0x53u32, scan_of(0x53));
     set_mods(true, false, false, false);
     let eaten = h.press_keydown_only(vk, scan, Act::Shortcut);

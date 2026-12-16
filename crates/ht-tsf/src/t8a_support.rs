@@ -1,8 +1,20 @@
-//! T8a host 測試共用的假宿主：0c `edit.rs` 的假文件／context（T0 的 `Ref<T>` 版）
-//! 與不需要 named pipe 的假引擎。只給 T8a 的兩支 host 測試使用。
+//! T8a host 測試共用的兩個假物件，刻意分開：
+//!
+//! 1. **假系統宿主**（本檔上半）：0c `edit.rs` 假文件／context 的 `Ref<T>` 版。
+//!    它模擬 TSF 宿主那一側——文件文字與插入點、edit session 的同步／拒絕／
+//!    假成功、InputScope（一般文字欄位）、view／caret 版面、組字範圍與終止、
+//!    SetText 寫入失敗。測試用它驅動 `TextService` 的回呼，再看外殼寫進文件
+//!    的組字與提交文字。
+//! 2. **mock 引擎後端**（本檔下半，實作在 [`crate::mock_backend`]）：只記錄
+//!    TSF 送出的協定請求，回傳測試排定的回應。它不做任何引擎決策。
+//!
+//! 引擎決策（按鍵路由、組字、候選、隱私政策、學習）的正確性由 `ht-engine` 的
+//! host 測試負責；這裡只驗 adapter。Windows-only 的回呼（真的 COM 邊界、
+//! 語言列、UIElement 的實際畫面）Linux 驗不到，報告會列出來。
 #![allow(dead_code)]
 
 use super::*;
+use serde_json::Value;
 use std::collections::VecDeque;
 
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, S_OK};
@@ -665,491 +677,171 @@ fn text(doc: &Doc) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// T8a 的假引擎：記憶體 Transport，不需要 HT_TEST_* 管道就能跑 host 測試。
+// mock 引擎後端：只記錄請求、回傳測試排定的回應。
 // ---------------------------------------------------------------------------
+//
+// 這裡**不**模擬引擎決策（按鍵路由、組字、候選、隱私政策、學習）。真正的
+// 決策在 `ht-engine` 的 `host`／`host_trace`／`host_adapter_e2e` 測試；TSF 的
+// host 測試只驗 adapter：送了哪些請求（內容、順序、欄位）、以及依回應執行了
+// 哪些宿主動作（吃掉／交還、commit 文字、組字與候選畫面、CUAS 結果字串）。
 
-use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 
-use crate::conn_state::ConnState;
-use crate::session::{Client, IdleSend, Transport};
+use crate::mock_backend::{
+    frame, host as host_reply, host_with, state, state_with, MockBackend, MockEngine,
+};
+use crate::session::{Client, Session};
 
-/// 測試引擎目前累積的按鍵與模式。
-pub(crate) struct Scripted {
-    connected: bool,
-    conn: ConnState,
-    keys: Vec<String>,
-    /// `literal` op 接在組字後面的字面尾巴。
-    literal: String,
-    english: bool,
-    /// 上次要求的「輸出簡體字」設定。
-    pub(crate) simplified: bool,
-    /// literal 是否回 handled=true；false 模擬引擎拒收字面。
-    literal_handled: bool,
-    /// host 畫面版本：每個 host 事件推進一次（Probe 除外）。
-    revision: u32,
+/// mock 引擎的共用把手：測試用它排回應、看送出的請求。
+pub(crate) type Mock = Arc<Mutex<MockEngine>>;
+
+/// 接上 mock 引擎的 session（中英模式由 mock 的回應決定）。
+pub(crate) fn session() -> (Session, Mock) {
+    MockBackend::session()
 }
 
-impl Scripted {
-    fn new() -> Self {
-        Self::with_literal_handled(true)
-    }
-
-    fn with_literal_handled(literal_handled: bool) -> Self {
-        Scripted {
-            connected: false,
-            conn: ConnState::default(),
-            keys: Vec::new(),
-            literal: String::new(),
-            english: false,
-            simplified: false,
-            literal_handled,
-            revision: 0,
-        }
-    }
-
-    /// 目前注音／英文緩衝區的文字。
-    fn preedit(&self) -> String {
-        let joined = self.keys.concat();
-        let base = if self.english {
-            joined
-        } else {
-            match joined.as_str() {
-                // 大千排列：s 是 ㄋ、u 是 ㄧ；拼音的 s／ou 對應不適用於注音。
-                "s" => "ㄋ".into(),
-                "su" => "ㄋㄧ".into(),
-                "su3" => "你".into(),
-                "su3cl3" => "你好".into(),
-                "w96j0" => "台灣".into(),
-                "j" => "ㄨ".into(),
-                "ji" => "ㄨㄛ".into(),
-                "ji3" => "我".into(),
-                "c" => "ㄏ".into(),
-                "ji3c" => "我ㄏ".into(),
-                _ => joined,
-            }
-        };
-        format!("{base}{}", self.literal)
-    }
-
-    fn snapshot(&self, commit: String) -> Value {
-        let preedit = if commit.is_empty() {
-            self.preedit()
-        } else {
-            String::new()
-        };
-        let segments = if preedit.is_empty() {
-            Value::Array(Vec::new())
-        } else {
-            json!([{"text": preedit, "style": "normal"}])
-        };
-        json!({
-            "ok": true,
-            "snapshot": {
-                "handled": !preedit.is_empty() || !commit.is_empty(),
-                "preedit": segments,
-                "commit": commit,
-                "cursor": {"rune": preedit.chars().count(), "utf16": preedit.encode_utf16().count()},
-                "output_simplified": self.simplified,
-            }
-        })
-    }
+/// 接上 mock 引擎的 session，`hello`／`health` 回這份 info（能力由測試宣告）。
+pub(crate) fn session_with_info(info: Value) -> (Session, Mock) {
+    MockBackend::session_with_info(info)
 }
 
-impl Scripted {
-    /// 目前有組字（注音或英文字面）。
-    fn composing(&self) -> bool {
-        !self.preedit().is_empty()
-    }
-
-    /// 組字中的完整畫面（`Response::State`）。
-    fn state(&self, committed: String) -> ht_proto::Response {
-        let preedit = if committed.is_empty() {
-            self.preedit()
-        } else {
-            String::new()
-        };
-        serde_json::from_value(json!({
-            "op": "state",
-            "committed": committed,
-            "preedit": preedit,
-            "cursor": preedit.chars().count(),
-            "candidates": Vec::<String>::new(),
-            "cursor_rune": preedit.chars().count(),
-            "handled": true,
-            "output_simplified": self.simplified,
-        }))
-        .expect("假引擎的 State 形狀")
-    }
-
-    /// 包一個 host 回覆；`committed` 有值時畫面是送出後的樣子。
-    fn host_frame(
-        &mut self,
-        action: ht_proto::host::HostAction,
-        committed: Option<String>,
-        commit_first: bool,
-    ) -> ht_proto::Response {
-        let state = match &committed {
-            Some(text) => ht_proto::Response::Committed {
-                text: text.clone(),
-                post_state: Some(Box::new(self.state(String::new()))),
-            },
-            None => self.state(String::new()),
-        };
-        ht_proto::Response::Host {
-            frame: Box::new(ht_proto::HostFrame {
-                route: "none".into(),
-                action,
-                committed: committed.unwrap_or_default(),
-                state,
-                revision: self.revision,
-                english: self.english,
-                commit_first,
-            }),
-        }
-    }
-
-    /// 送一顆協定鍵名進假引擎；回傳（送出文字、是否吃掉）。
-    ///
-    /// 與真正引擎一樣：Backspace 刪一個字元，字詞邊界鍵送出整段組字，
-    /// 其他鍵接進注音緩衝。
-    fn press_name(&mut self, key: &str) -> (String, bool) {
-        if key == "Backspace" {
-            if self.literal.pop().is_none() {
-                self.keys.pop();
-            }
-            return (String::new(), true);
-        }
-        let boundary = matches!(key, " " | "Left" | "Enter" | "Delete" | "Tab" | ".");
-        if boundary {
-            let commit = self.preedit();
-            self.keys.clear();
-            self.literal.clear();
-            (commit, true)
-        } else {
-            self.keys.push(key.to_string());
-            (String::new(), true)
-        }
-    }
-
-    /// Ctrl＋標點（引擎認得的字元清單）。
-    ///
-    /// 清單用 `ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS`（與引擎 health 的
-    /// `ctrl_punctuation_keys` 同一個常數），不要在這裡另寫窄版，否則假引擎
-    /// 會和 `ht-engine` 的 `host::route` 漂移。
-    fn ctrl_punct(&self, key: &HostKey) -> Option<String> {
-        if key.is_modifier() || key.named.is_some() || !key.source.is_keyboard() {
-            return None;
-        }
-        if !key.modifiers.ctrl || key.modifiers.alt || key.modifiers.win {
-            return None;
-        }
-        let text = key.literal()?;
-        if text.chars().count() != 1 {
-            return None;
-        }
-        ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS
-            .chars()
-            .any(|c| text.starts_with(c))
-            .then_some(text)
-    }
-
-    /// 這一鍵會不會被吃掉（`Probe`）。
-    ///
-    /// 決策本身在引擎（`ht-engine::host::route`）；這裡只做 adapter 測試需要
-    /// 的那幾條：英文沒組字純 raw、修飾鍵與換頁鍵交還宿主、沒組字只有字元鍵
-    /// 先送引擎。
-    fn wants(&self, key: &HostKey) -> bool {
-        let composing = self.composing();
-        if key.is_modifier() || key.is_page_key() {
-            return false;
-        }
-        // 已綁定的快捷鍵（測試用 Ctrl＋Alt 組合）不是文字輸入。
-        if key.modifiers.ctrl && key.modifiers.alt {
-            return true;
-        }
-        if composing && self.ctrl_punct(key).is_some() {
-            return true;
-        }
-        if self.english && !composing {
-            return false;
-        }
-        if composing {
-            return !key.modifiers.command();
-        }
-        key.literal().is_some() || key.styled_protocol(false, false).is_some()
-    }
-
-    /// 送一個 host 事件並依同一套規則回覆。
-    fn host(&mut self, event: HostEvent) -> ht_proto::Response {
-        use ht_proto::host::HostAction;
-        if !matches!(event, HostEvent::Probe(_)) {
-            self.revision += 1;
-        }
-        match event {
-            HostEvent::Probe(key) => {
-                let composing = self.composing();
-                let consumed = self.wants(&key);
-                let commit_first = !consumed
-                    && composing
-                    && (key.is_page_key()
-                        || (key.modifiers.command() && self.ctrl_punct(&key).is_none()));
-                self.host_frame(
-                    if consumed {
-                        HostAction::Consume
-                    } else {
-                        HostAction::Pass
-                    },
-                    None,
-                    commit_first,
-                )
-            }
-            HostEvent::Key(key) => {
-                let composing = self.composing();
-                // 綁定的快捷鍵由引擎執行 command，不外送。
-                if key.modifiers.ctrl && key.modifiers.alt && !key.is_modifier() {
-                    return self.host_frame(HostAction::Consume, None, false);
-                }
-                // Ctrl＋標點：插進同一段組字（引擎的 CtrlPunct 路由）。
-                if composing {
-                    if let Some(text) = self.ctrl_punct(&key) {
-                        self.literal.push_str(&text);
-                        return self.host_frame(HostAction::Consume, None, false);
-                    }
-                }
-                // 英文模式組字中：可列印字元接在組字後面（引擎的 Literal 路由）。
-                if self.english && composing && !key.modifiers.command() && key.literal().is_some()
-                {
-                    if self.literal_handled {
-                        if let Some(text) = key.literal() {
-                            self.literal.push_str(&text);
-                        }
-                    }
-                    return self.host_frame(HostAction::Consume, None, false);
-                }
-                // 組字中的命令組合鍵：先送出組字，按鍵交還宿主。
-                if composing && key.modifiers.command() {
-                    let text = self.preedit();
-                    self.keys.clear();
-                    self.literal.clear();
-                    return self.host_frame(
-                        HostAction::Pass,
-                        (!text.is_empty()).then_some(text),
-                        false,
-                    );
-                }
-                if self.english && !composing {
-                    return self.host_frame(HostAction::Pass, None, false);
-                }
-                if key.is_page_key() {
-                    let text = if composing {
-                        self.preedit()
-                    } else {
-                        String::new()
-                    };
-                    self.keys.clear();
-                    self.literal.clear();
-                    return self.host_frame(
-                        HostAction::Pass,
-                        (!text.is_empty()).then_some(text),
-                        false,
-                    );
-                }
-                let name = key
-                    .styled_protocol(false, false)
-                    .or_else(|| key.literal())
-                    .unwrap_or_default();
-                let (commit, handled) = self.press_name(&name);
-                self.host_frame(
-                    if handled {
-                        HostAction::Consume
-                    } else {
-                        HostAction::Pass
-                    },
-                    (!commit.is_empty()).then_some(commit),
-                    false,
-                )
-            }
-            HostEvent::KeyUp(key) => {
-                if matches!(
-                    key.named,
-                    Some(ht_proto::host::NamedKey::Shift(
-                        ht_proto::host::ShiftSide::Right
-                    ))
-                ) && !key.modifiers.command()
-                {
-                    self.english = !self.english;
-                }
-                self.host_frame(HostAction::Pass, None, false)
-            }
-            HostEvent::Focus(obs) => {
-                if obs.field == ht_proto::host::FieldClass::Blocked {
-                    self.keys.clear();
-                    self.literal.clear();
-                    return self.host_frame(HostAction::Pass, None, false);
-                }
-                if !obs.focused {
-                    let text = self.preedit();
-                    self.keys.clear();
-                    self.literal.clear();
-                    return self.host_frame(
-                        HostAction::Pass,
-                        (!text.is_empty()).then_some(text),
-                        false,
-                    );
-                }
-                self.host_frame(HostAction::Pass, None, false)
-            }
-            HostEvent::Select { .. } => {
-                self.keys.clear();
-                self.literal.clear();
-                self.host_frame(HostAction::Consume, None, false)
-            }
-            HostEvent::Idle => self.host_frame(HostAction::Consume, None, false),
-            HostEvent::Toggle => {
-                self.english = !self.english;
-                self.host_frame(HostAction::Consume, None, false)
-            }
-            HostEvent::CompositionTerminated => {
-                self.keys.clear();
-                self.literal.clear();
-                self.host_frame(HostAction::Pass, None, false)
-            }
-            HostEvent::CompositionChanged => self.host_frame(HostAction::Pass, None, false),
-        }
-    }
-
-    fn respond(&mut self, request: &Value) -> Option<Value> {
-        match request["op"].as_str().unwrap_or("") {
-            "hello" => Some(json!({"ok": true, "session": 1, "info": {}})),
-            "health" => Some(json!({"ok": true, "info": {
-                "simplified_hotkey": "true",
-                "output_simplified_live": "true",
-                "output_simplified": if self.simplified { "true" } else { "false" },
-                "ctrl_punctuation": "true",
-                "ctrl_punctuation_keys": ht_proto::host::DEFAULT_CTRL_PUNCT_KEYS,
-            }})),
-            "output_simplified" => {
-                self.simplified = request["on"].as_bool().unwrap_or(false);
-                Some(self.snapshot(String::new()))
-            }
-            "toggle" => {
-                self.english = !self.english;
-                self.keys.clear();
-                self.literal.clear();
-                Some(self.snapshot(String::new()))
-            }
-            "key" => {
-                // 按鍵現在一律是 ht 的結構化 Key（`to_ht_request` 轉的）；這裡是
-                // 假引擎，要把它還原成 0c 鍵名才對得上下面的邊界判斷。
-                let key = match request["key"].as_str() {
-                    Some(name) => name.to_string(),
-                    None => {
-                        let name = serde_json::from_value::<ht_proto::Key>(request["key"].clone())
-                            .ok()
-                            .and_then(|key| crate::keys::to_protocol(&key))
-                            .unwrap_or_default();
-                        // `to_protocol` 把 Tab 與 ShiftTab 都寫成 "BackTab"。
-                        if name == "BackTab" {
-                            "Tab".to_string()
-                        } else {
-                            name
-                        }
-                    }
-                };
-                let (commit, _) = self.press_name(&key);
-                Some(self.snapshot(commit))
-            }
-            "literal" => {
-                self.literal
-                    .push_str(request["text"].as_str().unwrap_or(""));
-                let mut value = self.snapshot(String::new());
-                if !self.literal_handled {
-                    value["snapshot"]["handled"] = json!(false);
-                }
-                Some(value)
-            }
-            "commit" => {
-                let commit = self.preedit();
-                self.keys.clear();
-                self.literal.clear();
-                Some(self.snapshot(commit))
-            }
-            "cancel" | "reset" => {
-                self.keys.clear();
-                self.literal.clear();
-                Some(self.snapshot(String::new()))
-            }
-            "host" => {
-                let event: HostEvent = serde_json::from_value(request["event"].clone()).ok()?;
-                Some(json!(self.host(event)))
-            }
-            "snapshot" => Some(self.snapshot(String::new())),
-            _ => Some(json!({"ok": true})),
-        }
-    }
+/// 宣告「輸出簡體字」與 Ctrl+Shift+F11 快捷鍵的 health info（#192）。
+pub(crate) fn simplified_info() -> Value {
+    serde_json::json!({
+        "simplified_hotkey": "true",
+        "output_simplified_live": "true",
+        "output_simplified": "false",
+    })
 }
 
-impl Transport for Scripted {
-    fn request(&mut self, request: &Value) -> Option<Value> {
-        let reply = self.respond(request);
-        if reply.is_some() {
-            self.conn.on_reply();
-        }
-        reply
-    }
-
-    fn send_idle(&mut self, request: &Value) -> IdleSend {
-        match self.respond(request) {
-            Some(reply) => IdleSend::Ready(reply),
-            None => IdleSend::Failed,
-        }
-    }
-
-    fn connected(&self) -> bool {
-        self.connected
-    }
-
-    fn connect(&mut self) -> bool {
-        if self.connected {
-            return true;
-        }
-        self.connected = true;
-        self.conn.bump_generation();
-        true
-    }
-
-    fn close(&mut self) {
-        self.connected = false;
-    }
-
-    fn alive(&mut self) -> bool {
-        self.connected
-    }
-
-    fn state(&self) -> &ConnState {
-        &self.conn
-    }
-
-    fn state_mut(&mut self) -> &mut ConnState {
-        &mut self.conn
-    }
-}
-
-/// 注入假引擎的 Session；注音模式、緩衝區是空的。
-pub(crate) fn session() -> Session {
-    Session::with_client(Client::with_transport(Box::new(Scripted::new())))
-}
-
-/// literal 回 handled=false 的假引擎：驗證英文 Literal 失敗時不會再送 Key。
-pub(crate) fn failing_literal_session() -> Session {
-    Session::with_client(Client::with_transport(Box::new(
-        Scripted::with_literal_handled(false),
-    )))
+/// 一則「輸出簡體字」的回應：引擎說切換後的値。
+pub(crate) fn output_simplified_reply(on: bool) -> Value {
+    crate::mock_backend::state_value("", Vec::new(), true, Some(on))
 }
 
 /// 沒有引擎的 client：模擬「引擎沒有回應」（#66 的 dead engine 案例）。
 pub(crate) fn dead_client() -> Client {
     Client::new()
+}
+
+/// 排好幾則 `Focus` 的回應：引擎在失焦／換欄位時送出的文字。
+///
+/// 只比對 `focus` 事件：同一段流程後面的 `CompositionTerminated`（`cancel`）
+/// 不會吃掉這裡排的文字。
+pub(crate) fn script_focus(mock: &Mock, commits: &[&str]) {
+    let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for text in commits {
+        engine.reply_host_event(
+            "focus",
+            crate::mock_backend::host_committed(ht_proto::host::HostAction::Consume, text, ""),
+        );
+    }
+}
+
+/// 排一則 `Probe` 的回應：引擎說這一鍵吃不吃（`action`）與目前的畫面。
+///
+/// 只比對 `probe` 事件：同一段流程的焦點觀察（`focus`）不會吃掉這裡排的回應。
+pub(crate) fn script_probe(mock: &Mock, reply: Value) {
+    let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    engine.reply_host_event("probe", reply);
+}
+
+/// 排一則按下（`key`）的回應。
+pub(crate) fn script_key(mock: &Mock, reply: Value) {
+    let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    engine.reply_host_event("key", reply);
+}
+
+/// 排一則放開（`key_up`）的回應：只有單按 Shift 切換中英會用到。
+pub(crate) fn script_key_up(mock: &Mock, reply: Value) {
+    let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    engine.reply_host_event("key_up", reply);
+}
+
+/// 排一則中英切換（`toggle`）的回應。
+pub(crate) fn script_toggle(mock: &Mock, reply: Value) {
+    let mut engine = mock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    engine.reply_host_event("toggle", reply);
+}
+
+/// 排好連續幾鍵：每一鍵先 `Probe`（吃掉），再由 `Key` 回報新的組字。
+pub(crate) fn script_typing(mock: &Mock, steps: &[&str]) {
+    let mut before = String::new();
+    for step in steps {
+        script_probe(mock, consume(&before));
+        script_key(mock, consume(step));
+        before = (*step).to_string();
+    }
+}
+
+/// 一則「吃掉這一鍵、組字是 `preedit`」的 host 回應。
+pub(crate) fn consume(preedit: &str) -> Value {
+    host_with(ht_proto::host::HostAction::Consume, preedit, false)
+}
+
+/// 一則「交還宿主」的 host 回應。
+pub(crate) fn pass() -> Value {
+    host_reply(ht_proto::host::HostAction::Pass, false)
+}
+
+/// 一則「交還宿主，但先 commit 目前組字」的 Probe 回應。
+pub(crate) fn pass_commit_first() -> Value {
+    host_reply(ht_proto::host::HostAction::Pass, true)
+}
+
+/// 一則「交還宿主，但先送出組字」的 Probe 回應；`preedit` 是目前的組字。
+pub(crate) fn pass_commit_first_composing(preedit: &str) -> Value {
+    crate::mock_backend::host_commit_first(preedit)
+}
+
+/// 一則單按 Shift 的回應（`Probe` 與 `KeyUp` 同一個形狀）：引擎不吃這一鍵，
+/// 但回報切換後的中英模式與目前的畫面。
+pub(crate) fn shift_reply(preedit: &str, english: bool) -> Value {
+    host_with(ht_proto::host::HostAction::Pass, preedit, english)
+}
+
+/// 一則「交還宿主，但送出 `text`」的 Key 回應（引擎先 commit 再交還）。
+pub(crate) fn pass_committed(text: &str) -> Value {
+    crate::mock_backend::host_committed(ht_proto::host::HostAction::Pass, text, "")
+}
+
+/// 一則 host 回應：指定決策、畫面組字與中英模式（測試直接組用）。
+pub(crate) fn host_event(
+    action: ht_proto::host::HostAction,
+    preedit: &str,
+    english: bool,
+) -> Value {
+    host_with(action, preedit, english)
+}
+
+/// 一則「吃掉並送出 `text`」的 host 回應。
+pub(crate) fn consume_committed(text: &str) -> Value {
+    crate::mock_backend::host_committed(ht_proto::host::HostAction::Consume, text, "")
+}
+
+/// 讓 mock 的 `key`（舊 op）回目前組字是 `preedit`。
+pub(crate) fn key_state(preedit: &str) -> Value {
+    state(preedit)
+}
+
+/// 一則「吃掉這一鍵，但引擎說沒處理（`handled=false`）」的 Key 回應。
+pub(crate) fn consume_not_handled(preedit: &str) -> Value {
+    crate::mock_backend::host_consume_not_handled(preedit)
+}
+
+/// 讓 mock 的 `key`（舊 op）回「沒處理」的空畫面。
+pub(crate) fn key_not_handled() -> Value {
+    state_with("", Vec::new(), false)
+}
+
+/// 預設的 [`ht_proto::host::HostFrame`]：由 [`frame`] 產生，測試可再改欄位。
+pub(crate) fn frame_of(action: ht_proto::host::HostAction) -> ht_proto::host::HostFrame {
+    frame(action)
+}
+
+/// 一則 Toggle 的 host 回應：外殼切換中英模式後引擎回報的新模式。
+pub(crate) fn toggle_english(english: bool) -> Value {
+    crate::mock_backend::host_with(ht_proto::host::HostAction::Consume, "", english)
 }
 
 /// 假宿主必須明確表達「這是普通可編輯欄位」：欄位政策讀得到 InputScope（IS_DEFAULT），
@@ -1174,4 +866,40 @@ fn host_context_reports_an_explicit_open_field() {
     );
     // 每次 probe 都會拿一次選取範圍去查 InputScope（Open 不快取）。
     assert_eq!(doc.selections.get() - before, 2, "每次按鍵各查一次選取");
+}
+
+/// 讀不到的欄位政策一律 fail-closed：第一鍵 `Blocked`，同一 context 的下一鍵才降成
+/// `Private`（以 private 組字，仍不讀前文）。
+fn assert_fails_closed(ctx: &ITfContext, why: &str) {
+    assert_eq!(
+        crate::privacy::field(Some(ctx), 1, false),
+        crate::privacy::Field::Blocked,
+        "{why}：第一鍵要擋下"
+    );
+    assert_eq!(
+        crate::privacy::field(Some(ctx), 1, false),
+        crate::privacy::Field::Private,
+        "{why}：下一鍵以 private 組字"
+    );
+}
+
+/// 假宿主拒絕同步 edit session 時，欄位政策要 fail-closed（候選窗畫不出來）。
+///
+/// 這條驗的是**宿主那一側**的契約：`RequestEditSession` 回 `TF_E_SYNCHRONOUS`
+/// 時 `privacy::field` 不會誤判成一般欄位。
+#[test]
+fn refused_edit_session_fails_closed() {
+    let _serial = crate::host_test_lock::serial();
+    crate::privacy::invalidate();
+    let (_doc, ctx) = host(Sync::Refuse);
+    assert_fails_closed(&ctx, "宿主拒絕 edit session");
+}
+
+/// `RequestEditSession` 執行成功卻回報失敗時也要 fail-closed。
+#[test]
+fn edit_session_reporting_failure_fails_closed() {
+    let _serial = crate::host_test_lock::serial();
+    crate::privacy::invalidate();
+    let (_doc, ctx) = host(Sync::RunButReport);
+    assert_fails_closed(&ctx, "edit session 回報失敗");
 }

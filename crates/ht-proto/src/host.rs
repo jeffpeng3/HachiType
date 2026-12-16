@@ -272,9 +272,9 @@ impl KeySource {
 
 /// 引擎預設認得的 Ctrl＋標點字元清單（health 的 `ctrl_punctuation_keys`）。
 ///
-/// 與 `ht-engine` 生效設定的預設值相同。`ht-tsf` 的測試假引擎（`Scripted`）
-/// 用它回 health 與模擬 Ctrl 標點路由，避免各自硬寫窄版清單而與
-/// `ht-engine` 的 `host::route` 漂移；新的字元由引擎設定
+/// 與 `ht-engine` 生效設定的預設值相同。`ht-tsf` 的測試只把這份清單當資料
+/// （`health` 回應的一欄）帶進 mock 後端，不自己實作 Ctrl 標點路由；路由
+/// 本身在 `ht-engine::host::route`。新的字元由引擎設定
 /// `ctrl_punctuation_keys` 帶進 `HostConfig`。
 pub const DEFAULT_CTRL_PUNCT_KEYS: &str = ",.';?!:()";
 
