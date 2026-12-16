@@ -151,17 +151,24 @@ fn restrict_log_acl_once(path: &std::path::Path) {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        #[cfg(windows)]
-        restrict_log_acl(path);
-        #[cfg(not(windows))]
-        {
-            // Unix 測試環境：0600。
-            use std::os::unix::fs::PermissionsExt;
-            if path.exists() {
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-            }
-        }
+        restrict_private_file(path);
     });
+}
+
+/// 把一個可能含輸入文字的檔案（`tsf.log`、debug 錄製的 trace）權限收緊成
+/// 只有目前使用者可讀寫：Windows 設 protected DACL（同 tsf.log 的 SEC-13），
+/// Unix 測試環境設 0600。失敗不擋寫入（診斷／錄製不能反過來弄壞輸入）。
+pub(crate) fn restrict_private_file(path: &std::path::Path) {
+    #[cfg(windows)]
+    restrict_log_acl(path);
+    #[cfg(not(windows))]
+    {
+        // Unix 測試環境：0600。
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
 }
 
 #[cfg(windows)]

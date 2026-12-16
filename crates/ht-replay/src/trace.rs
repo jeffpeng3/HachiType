@@ -28,6 +28,19 @@
 //! committed／english／handled／revision。也可以用 `expect`（[`Expect`]）只斷言
 //! 部分欄位。兩者都省略就只跑不比。`time_ms` 是錄製當時的宿主時間戳，只做
 //! 紀錄，不影響重播（重播用 raw driver，`HostEvent` 原樣送出）。
+//!
+//! # 系統側旁註（optional extension，向後相容）
+//!
+//! TSF recorder 除了 `HostEvent`／`HostFrame` 還會觀察系統側的東西（vk／scan／
+//! 修飾鍵、焦點欄位類別、候選點選、hotkey、IMM32／CUAS 等）。這些放進兩個
+//! **可選**欄位，重播器不解讀：
+//!
+//! - [`TraceEvent::system`]：附在那一則事件上的系統側上下文。
+//! - [`SystemRecord`]：沒有對應 `HostEvent` 的旁註，JSONL 是 `kind: "system"` 一行。
+//!
+//! 兩個欄位都省略時檔案與舊 v1 trace 逐位元組相同；舊 trace 沒有它們照樣解析。
+//! JSONL 的旁註順序是：header → events（各自帶 `system`）→ standalone system 行，
+//! 所以 standalone 旁註與事件的相對順序在 JSONL 重新輸出後不保證保留。
 
 use std::path::Path;
 
@@ -64,6 +77,23 @@ pub struct TraceEvent {
     /// 備註。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// 系統側旁註（TSF recorder 的額外觀察）；重播不看。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<serde_json::Value>,
+}
+
+/// 沒有對應 `HostEvent` 的系統側旁註（TSF recorder 用）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemRecord {
+    /// 系統側觀察（形狀由錄製端定義；重播不看）。
+    pub system: serde_json::Value,
+    /// 錄製當時的宿主時間戳（毫秒）；只做紀錄。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_ms: Option<u64>,
+    /// 備註。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// 一份 trace（JSON 或 JSONL 讀進來都變成這個）。
@@ -91,6 +121,9 @@ pub struct Trace {
     pub notes: Vec<String>,
     /// 依序錄到的事件。
     pub events: Vec<TraceEvent>,
+    /// 沒有對應事件的系統側旁註；重播不看。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<SystemRecord>,
 }
 
 /// JSONL 的一行。
@@ -118,6 +151,15 @@ enum Line {
         frame: Option<Box<HostFrame>>,
         #[serde(default)]
         expect: Option<Box<Expect>>,
+        #[serde(default)]
+        time_ms: Option<u64>,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(default)]
+        system: Option<Box<serde_json::Value>>,
+    },
+    System {
+        system: serde_json::Value,
         #[serde(default)]
         time_ms: Option<u64>,
         #[serde(default)]
@@ -156,6 +198,7 @@ impl Trace {
         }
         let mut header: Option<Trace> = None;
         let mut events = Vec::new();
+        let mut system: Vec<SystemRecord> = Vec::new();
         for (index, line) in trimmed.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
@@ -188,6 +231,7 @@ impl Trace {
                         settings,
                         notes,
                         events: Vec::new(),
+                        system: Vec::new(),
                     });
                 }
                 Line::Event {
@@ -196,10 +240,21 @@ impl Trace {
                     expect,
                     time_ms,
                     note,
+                    system,
                 } => events.push(TraceEvent {
                     event,
                     frame: frame.map(|frame| *frame),
                     expect: expect.map(|expect| *expect),
+                    time_ms,
+                    note,
+                    system: system.map(|system| *system),
+                }),
+                Line::System {
+                    system: record,
+                    time_ms,
+                    note,
+                } => system.push(SystemRecord {
+                    system: record,
                     time_ms,
                     note,
                 }),
@@ -209,6 +264,7 @@ impl Trace {
             return Err("trace JSONL 缺少第一行 header".to_string());
         };
         trace.events = events;
+        trace.system = system;
         trace.check_header()?;
         Ok(trace)
     }
@@ -270,6 +326,20 @@ impl Trace {
                 "expect": event.expect,
                 "time_ms": event.time_ms,
                 "note": event.note,
+                "system": event.system,
+            });
+            out.push_str(
+                &serde_json::to_string(&line)
+                    .map_err(|err| format!("trace JSONL 序列化失敗：{err}"))?,
+            );
+            out.push('\n');
+        }
+        for record in &self.system {
+            let line = serde_json::json!({
+                "kind": "system",
+                "system": record.system,
+                "time_ms": record.time_ms,
+                "note": record.note,
             });
             out.push_str(
                 &serde_json::to_string(&line)
@@ -516,5 +586,47 @@ mod tests {
         )
         .expect_err("未知欄位");
         assert!(trace.contains("bogus"), "{trace}");
+    }
+
+    #[test]
+    fn system_notes_parse_without_breaking_v1_traces() {
+        // JSONL：事件上的 system 上下文 + 沒有事件的 standalone system 行。
+        let text = concat!(
+            r#"{"kind":"header","format":"hachitype-replay-trace","format_version":1,"name":"tsf"}"#,
+            "\n",
+            r#"{"kind":"event","event":{"kind":"key","text":"j"},"time_ms":4,"system":{"kind":"raw_key","vk":74,"scan":36}}"#,
+            "\n",
+            r#"{"kind":"system","system":{"kind":"blocked_key","note":"blocked key withheld"},"time_ms":9}"#,
+            "\n",
+            r#"{"kind":"event","event":{"kind":"toggle"},"frame":{"route":"none","action":"consume","state":{"op":"state","preedit":"","cursor":0,"candidates":[]},"revision":2}}"#,
+            "\n",
+        );
+        let trace = Trace::parse(text).expect("解析");
+        assert_eq!(trace.events.len(), 2);
+        assert_eq!(
+            trace.events[0].system.as_ref().and_then(|v| v.get("vk")),
+            Some(&serde_json::json!(74))
+        );
+        assert!(trace.events[1].system.is_none());
+        assert_eq!(trace.system.len(), 1);
+        assert_eq!(trace.system[0].time_ms, Some(9));
+
+        // 重新輸出 JSONL 仍讀得回來，事件與系統旁註都在。
+        let again = Trace::parse(&trace.to_jsonl().expect("序列化")).expect("再解析");
+        assert_eq!(again.events.len(), 2);
+        assert_eq!(again.events[0].system, trace.events[0].system);
+        assert_eq!(again.system, trace.system);
+
+        // JSON 形式同樣帶得動（舊檔沒有欄位時是空）。
+        let json = trace.to_json().expect("JSON 序列化");
+        assert!(json.contains("\"system\""), "{json}");
+        let parsed = Trace::parse(&json).expect("JSON 再解析");
+        assert_eq!(parsed.events[0].system, trace.events[0].system);
+        assert_eq!(parsed.system, trace.system);
+
+        // 舊 v1 trace（完全沒有 system 欄位）照樣解析，system 為空。
+        let legacy = Trace::parse(sample_json()).expect("舊 trace");
+        assert!(legacy.system.is_empty());
+        assert!(legacy.events.iter().all(|event| event.system.is_none()));
     }
 }
