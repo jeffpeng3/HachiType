@@ -320,8 +320,53 @@ fn engine_bin_name() -> &'static str {
     }
 }
 
-/// 找 `ht-engine` 執行檔：`explicit` → `HT_ENGINE_BIN` → 測試／工具執行檔旁
-/// 的 `target/<profile>/ht-engine`（往上找三層）。
+/// `ht-engine` 執行檔在 workspace 的哪幾個位置。
+///
+/// `manifest_dir` 是 `crates/ht-replay`（`env!("CARGO_MANIFEST_DIR")`），往上
+/// 兩層是 repo 根；`target_dir` 是 `CARGO_TARGET_DIR`（有設就用它，相對路徑
+/// 以 repo 根解析）。`debug` 與 `release` 都列；`CARGO_BUILD_TARGET` 有設時
+/// 再加上 `<target>/<triple>/{debug,release}`。純函式，單元測試不碰環境。
+pub fn workspace_engine_candidates(
+    manifest_dir: &Path,
+    target_dir: Option<&Path>,
+    build_target: Option<&str>,
+) -> Vec<PathBuf> {
+    let root = match manifest_dir.ancestors().nth(2) {
+        Some(root) => root,
+        None => manifest_dir,
+    };
+    let base = match target_dir {
+        Some(target) if target.is_absolute() => target.to_path_buf(),
+        Some(target) => root.join(target),
+        None => root.join("target"),
+    };
+    let name = engine_bin_name();
+    let mut out = Vec::new();
+    for profile in ["debug", "release"] {
+        out.push(base.join(profile).join(name));
+    }
+    if let Some(triple) = build_target.filter(|triple| !triple.is_empty()) {
+        for profile in ["debug", "release"] {
+            out.push(base.join(triple).join(profile).join(name));
+        }
+    }
+    out
+}
+
+/// 找 `ht-engine` 執行檔。
+///
+/// 順序：
+/// 1. `explicit`（`--engine <path>`）
+/// 2. `HT_ENGINE_BIN`
+/// 3. 執行檔往上 8 層的 `<dir>/ht-engine`：標準 cargo 的
+///    `target/<profile>/deps/` 與本機 mbx 的
+///    `target/<profile>/build/<pkg>/<hash>/out/` 都涵蓋（mbx 會把測試執行檔
+///    放到 `build/` 底下，test binary 在 `target/debug/ht-engine` 的五層之下）
+/// 4. workspace 的 `target/{debug,release}/ht-engine`（由 `CARGO_MANIFEST_DIR`
+///    推 repo 根，`CARGO_TARGET_DIR` 有設就用它）：執行檔不在 target 內時也
+///    找得到
+///
+/// 都找不到才回錯；訊息說清楚要建哪支。
 pub fn locate_engine(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
         if path.is_file() {
@@ -339,18 +384,30 @@ pub fn locate_engine(explicit: Option<&Path>) -> Result<PathBuf, String> {
             path.display()
         ));
     }
+    let name = engine_bin_name();
     if let Ok(exe) = std::env::current_exe() {
-        let name = engine_bin_name();
-        for dir in exe.ancestors().skip(1).take(4) {
+        for dir in exe.ancestors().skip(1).take(8) {
             let candidate = dir.join(name);
             if candidate.is_file() {
                 return Ok(candidate);
             }
         }
     }
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let build_target = std::env::var("CARGO_BUILD_TARGET").ok();
+    for candidate in workspace_engine_candidates(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        target_dir.as_deref(),
+        build_target.as_deref(),
+    ) {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
     Err(format!(
-        "找不到 {}：用 --engine 或 HT_ENGINE_BIN 指定（gate 的 cargo nextest run --workspace 會建它）",
-        engine_bin_name()
+        "找不到 {name}：用 --engine 或 HT_ENGINE_BIN 指定，或先建它（`cargo build -p ht-engine --bin ht-engine`；`cargo nextest run --workspace` 也會建 workspace 的全部 bin）"
     ))
 }
 
@@ -610,5 +667,75 @@ impl Drop for EngineSession {
 pub fn log_verbose(line: &str) {
     if std::env::var_os("HT_REPLAY_VERBOSE").is_some() {
         eprintln!("[ht-replay] {line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_engine_candidates_cover_the_repo_target() {
+        let manifest = Path::new("/repo/crates/ht-replay");
+        let name = engine_bin_name();
+        let candidates = workspace_engine_candidates(manifest, None, None);
+        assert!(candidates.contains(&PathBuf::from(format!("/repo/target/debug/{name}"))));
+        assert!(candidates.contains(&PathBuf::from(format!("/repo/target/release/{name}"))));
+        // 標準 cargo：測試執行檔在 target/<profile>/deps/，往上兩層就是候選。
+        // mbx：測試執行檔在 target/<profile>/build/<pkg>/<hash>/out/，往上五層。
+        let expected = PathBuf::from(format!("/repo/target/debug/{name}"));
+        for suffix in [
+            "debug/deps/engine_e2e-1234",
+            "debug/build/ht-replay/4f90989698fe8d1b/out/engine_e2e-4f90989698fe8d1b",
+        ] {
+            let exe = PathBuf::from(format!("/repo/target/{suffix}"));
+            let mut found = None;
+            for dir in exe.ancestors().skip(1).take(8) {
+                let candidate = dir.join(name);
+                if candidate == expected {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+            assert!(found.is_some(), "{suffix} 要能往上找到 target/debug/{name}");
+        }
+    }
+
+    #[test]
+    fn workspace_engine_candidates_honor_the_target_env() {
+        let manifest = Path::new("/repo/crates/ht-replay");
+        let name = engine_bin_name();
+        let absolute = workspace_engine_candidates(manifest, Some(Path::new("/elsewhere/t")), None);
+        assert_eq!(
+            absolute.first().map(PathBuf::as_path),
+            Some(Path::new(&format!("/elsewhere/t/debug/{name}")))
+        );
+        let relative = workspace_engine_candidates(manifest, Some(Path::new("out-target")), None);
+        assert_eq!(
+            relative.first().map(PathBuf::as_path),
+            Some(Path::new(&format!("/repo/out-target/debug/{name}")))
+        );
+        let triple = workspace_engine_candidates(manifest, None, Some("x86_64-unknown-linux-gnu"));
+        assert!(triple.contains(&PathBuf::from(format!(
+            "/repo/target/x86_64-unknown-linux-gnu/debug/{name}"
+        ))));
+    }
+
+    #[test]
+    fn this_worktree_manifest_points_at_a_repo_root() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(
+            manifest.ends_with("crates/ht-replay"),
+            "{}",
+            manifest.display()
+        );
+        let candidates = workspace_engine_candidates(manifest, None, None);
+        let first = candidates.first().expect("至少一個候選");
+        assert!(
+            first.ends_with(Path::new("target").join("debug").join(engine_bin_name())),
+            "{}",
+            first.display()
+        );
+        assert!(first.starts_with(manifest.ancestors().nth(2).unwrap()));
     }
 }

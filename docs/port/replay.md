@@ -49,7 +49,7 @@ JSON），決策與畫面全看引擎回的 `HostFrame`。engine e2e 不走 pipe
 | 欄位 | 說明 |
 |---|---|
 | `format`／`format_version` | 必填，見上 |
-| `name` | 名稱；省略時用檔名（`run` 報表／`run-all` 摘要） |
+| `name` | 名稱；省略（或空字串）時 `run`／`run-all` 報表用 `unnamed`；`repl :save` 沒給 `--name` 時用輸出檔的檔名 |
 | `description` | 這個案例守什麼 |
 | `source` | `{ kind, url?, retrieved?, note? }`；`kind`：`manual`、`wiki`、`trace`、`recorder`、`corpus`、`repl` |
 | `driver` | `adapter`（預設）或 `raw` |
@@ -190,10 +190,14 @@ cargo run -p ht-replay --features dev --bin ht-replay -- run-all testdata/replay
 - `run-all <dir-or-fixture>...`：目錄展開成排序後的 `*.json`；其他同上。
 - `validate <fixture>...`：只驗格式／token／expect 型別／`personal_seed`
   路徑，不開引擎。
-- 選項：`--engine <path>`（預設 `HT_ENGINE_BIN` 或執行檔旁的
-  `target/<profile>/ht-engine`）、`--data <dir>`（預設 `HT_TESTDATA` >
-  `HT_DATA` > repo 兄弟目錄 `hachitype-data`）、`--in-process`、`--quiet`、
-  `--verbose`。
+- 選項：`--engine <path>`、`--data <dir>`（預設 `HT_TESTDATA` > `HT_DATA` >
+  repo 兄弟目錄 `hachitype-data`）、`--in-process`、`--quiet`、`--verbose`。
+- 引擎執行檔的尋找順序（`locate_engine`）：`--engine` → `HT_ENGINE_BIN` →
+  目前執行檔往上 8 層的 `<dir>/ht-engine`（涵蓋 cargo 的
+  `target/<profile>/deps/` 與本機 mbx 的
+  `target/<profile>/build/<pkg>/<hash>/out/`）→ workspace 的
+  `target/{debug,release}/ht-engine`（由 `CARGO_MANIFEST_DIR` 推 repo 根；
+  `CARGO_TARGET_DIR` 有設就用它）。都找不到就回錯並說要建哪支。
 - 子行程模式依啟動設定（`neural`／`learning`／`personal_seed`）**共用一顆
   常駐引擎**：每個 case 仍是 `Close`→`Hello` 新 session ＋`ResetPersonal`。
   debug build 的引擎載入真資料要幾十秒，`run-all` 每個檔重載會太慢。
@@ -236,7 +240,7 @@ committed／document`（一行觀察值，同 `run` 的格式）。
   `Space`）。中文／日文不能直接 `:type`，那是後續 corpus task。
 - `:key <token>`：送任意按鍵 token（包括 `:key Escape`——單獨一行 `Esc`／
   `Escape` 是結束 repl）。
-- `:raw <HostEvent JSON>`、`:`select <index>`、`:doc`、`:state`、`:record on|off`。
+- `:raw <HostEvent JSON>`、`:select <index>`、`:doc`、`:state`、`:record on|off`。
 - `:save <path>`：把目前的步驟存成 fixture（含 `driver`、`settings`、每步的
   token 與 `expect_document`；`--record` 開著時每步另記 `observed`）。
 - `:quit`／`:q`、單獨一行 `Esc`／`Escape`、EOF：結束。
@@ -354,11 +358,16 @@ uv run python scripts/fixture_editor.py diff a.json b.json                    # 
   在 `crates/ht-replay/src/*.rs`。
 - `crates/ht-replay/tests/engine_e2e.rs`：真資料 + 真引擎。手寫 fixture 在
   `testdata/replay/`（`zh-hachi.json`、`zh-555-select.json`、
-  `en-shift-toggle.json`）。缺資料走 `ht_testdata::report_missing`；需要子行程
-  的測試在找不到 `ht-engine` 執行檔時也走 `report_missing`（gate 的
-  `cargo nextest run --workspace` 會建它）。debug build 載入真資料約 40 秒
-  （每個 test binary 一次；in-process 用 `OnceLock` 共用、子行程測試只開一顆
-  引擎），所以整個 `engine_e2e` binary 約 40 秒。
+  `en-shift-toggle.json`）。缺資料走 `ht_testdata::report_missing`；
+  `the_real_engine_process_matches_in_process` 需要 `ht-engine` 執行檔：
+  **找不到就直接失敗**（訊息指出要 `cargo build -p ht-engine --bin ht-engine`
+  或 `--engine`／`HT_ENGINE_BIN`），不會靜默跳過；只有明示
+  `HT_REPLAY_SKIP_ENGINE_PROCESS=1` 才印一行 SKIP 並返回。`cargo nextest run
+  --workspace` 會建 workspace 的 bin（本機 mbx 把測試執行檔放
+  `target/<profile>/build/<pkg>/<hash>/out/`，`locate_engine` 往上找得到
+  `target/<profile>/ht-engine`）。debug build 載入真資料約 40 秒（每個 test
+  binary 一次；in-process 用 `OnceLock` 共用、子行程測試只開一顆引擎），所以
+  整個 `engine_e2e` binary 約 80 秒（大頭是子行程引擎啟動）。
 - fixture 的 JSON 編輯測試：`uv run python scripts/test_fixture_editor.py`
   （unittest，不碰引擎）。
 - 內圈：`scripts/test-plan.sh --run`；gate／CI 照 `docs/port/testing.md`。
@@ -381,5 +390,11 @@ cargo run -p ht-replay --features dev --bin ht-replay -- run-all testdata/replay
   `candidate_count` 的 fixture 要跟著更新（`zh-555-select` 是刻意的例子）。
 - observation 是「最後一則 frame」：adapter driver 的 Shift token 一次送
   Probe＋Key＋KeyUp，看到的是 KeyUp 之後的狀態。
+- `adapter` driver 只模擬 TSF 的**按鍵路徑**（`OnTestKeyDown`／`OnKeyDown`／
+  `OnKeyUp` 與 `HostFrame.action`／`commit_first`）。沒有模擬的 adapter 端
+  行為：privacy 欄位判定本身（`ht-tsf` 的 `allowed()`／安全模式；引擎端的
+  `FieldClass::Blocked` gating 仍可由 `{"kind":"focus","field":"blocked"}`
+  事件測）、全域熱鍵、簡化字切換、IMM32 直通、候選窗 UI／caret／edit session
+  ——那些留在 Windows 真機。
 - `run` 在預期不符時停止該 case，不再檢查 `expect_document`。
 - `observed` 只做顯示，不當斷言。

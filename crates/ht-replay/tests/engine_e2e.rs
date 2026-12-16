@@ -243,13 +243,26 @@ fn the_real_engine_process_matches_in_process() {
     let Some(root) = require_data() else {
         return;
     };
+    // 這個測試是「真子行程 vs in-process 逐值一致」的證據，不能靜默跳過：
+    // 找不到引擎執行檔就失敗（訊息說清楚怎麼建）。要刻意跳過必須明示
+    // `HT_REPLAY_SKIP_ENGINE_PROCESS=1`，而且會印一行 SKIP。
     let engine = match locate_engine(None) {
         Ok(engine) => engine,
         Err(err) => {
-            ht_testdata::report_missing(&format!("沒有 ht-engine 執行檔：{err}"));
-            return;
+            if std::env::var_os("HT_REPLAY_SKIP_ENGINE_PROCESS").is_some() {
+                eprintln!("SKIP（明確設定 HT_REPLAY_SKIP_ENGINE_PROCESS=1）：{err}");
+                return;
+            }
+            panic!(
+                "找不到 ht-engine 執行檔，真子行程與 in-process 的比對沒有跑到：{err}\n\
+                 gate（cargo nextest run --workspace）會建 workspace 的 bin；\
+                 只單跑這個 crate 時先 `cargo build -p ht-engine --bin ht-engine`\
+                 （或用 --engine／HT_ENGINE_BIN）。\
+                 真的確定要跳過才設 HT_REPLAY_SKIP_ENGINE_PROCESS=1。"
+            );
         }
     };
+    eprintln!("子行程模式使用的引擎：{}", engine.display());
     let base = fixtures_dir();
     let path = base.join("zh-hachi.json");
     let fixture = Fixture::load(&path).expect("fixture");
