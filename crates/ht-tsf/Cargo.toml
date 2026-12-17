@@ -25,7 +25,7 @@ ht-settings = { path = "../ht-settings" }
 # pipe 名稱解析與引擎共用同一份規則；Linux 也編 pipe.rs 與其跨 crate 測試。
 ht-transport = { path = "../ht-transport" }
 # log.rs 在非 Windows 也要用到 windows_core 的 Result／HRESULT 型別。
-windows-core = "0.62"
+windows-core = "0.101"
 
 # session.rs 本身不直接呼叫 Win32；真正的 overlapped I/O Client 是 T2 的範圍。
 # 這裡先固定 ht 使用的 0.62，T2 在 Transport 實作中使用。
