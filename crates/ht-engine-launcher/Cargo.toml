@@ -9,7 +9,7 @@ rust-version.workspace = true
 # stub，不依賴 ht-platform。
 [target.'cfg(windows)'.dependencies]
 ht-platform = { path = "../ht-platform" }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Environment",
