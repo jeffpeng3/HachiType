@@ -6,14 +6,14 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-gpui-kit = "0.10"
+gpui-kit = "1.0"
 ht-data = { path = "../ht-data" }
 ht-settings = { path = "../ht-settings" }
 serde_json.workspace = true
 env_logger.workspace = true
 
 [dev-dependencies]
-gpui-kit = { version = "0.10", features = ["test-support"] }
+gpui-kit = { version = "1.0", features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
