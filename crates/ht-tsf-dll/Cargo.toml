@@ -24,7 +24,7 @@ panic-test = ["ht-tsf/panic-test"]
 [target.'cfg(windows)'.dependencies]
 ht-tsf = { path = "../ht-tsf" }
 ht-tsf-register = { path = "../ht-tsf-register" }
-windows-core = "0.62"
+windows-core = "0.101"
 # 只要 Foundation 與 Com：其餘 Win32 需求都在 ht-tsf 的 rlib 裡。
 windows = { version = "0.62", features = [
   "Win32_Foundation",
