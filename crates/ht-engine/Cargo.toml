@@ -33,7 +33,7 @@ name = "input_latency"
 harness = false
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     # supervise 測試註冊視窗類別用到的 WNDCLASSW 掛在這個 feature 底下。
     "Win32_Graphics_Gdi",
