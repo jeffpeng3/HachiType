@@ -1224,7 +1224,7 @@ jobs:
         run: .\installer\build.ps1 -Stage X64
 
       - name: 上傳 x64 建置產物
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-build-x64-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -1294,7 +1294,7 @@ jobs:
         run: .\installer\build.ps1 -Stage X86
 
       - name: 上傳 x86 建置產物
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-build-x86-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -1616,7 +1616,7 @@ jobs:
           Write-Host "payload 與 x64／x86 artifact 一致（payload $($lines.Count) 檔）"
 
       - name: 上傳 Windows artifact
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-setup-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -1736,7 +1736,7 @@ jobs:
           'signed=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: 上傳已簽章（或未簽章）Windows artifact
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-signed-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
@@ -2291,7 +2291,7 @@ jobs:
       # doctor-last.txt 則是使用者被要求回報的摘要。
       - name: 上傳失敗記錄
         if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: install-smoke-logs-${{ needs.check-tag.outputs.version }}
           if-no-files-found: ignore
@@ -2373,7 +2373,7 @@ jobs:
           "target/release-package/hachitype-${RELEASE_VERSION}-linux-x86_64.tar.gz"
 
       - name: 上傳 Linux artifact
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-tar-${{ needs.check-tag.outputs.version }}
           if-no-files-found: error
