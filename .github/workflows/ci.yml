@@ -253,7 +253,7 @@ jobs:
           persist-credentials: false
 
       - name: 安裝 cargo-audit
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-audit
 
@@ -313,7 +313,7 @@ jobs:
           fi
           echo "cargo-nextest ${pinned}（mise.toml／workflow）"
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: 系統依賴（GPUI Kit 的 X11／Wayland／字型）
@@ -632,7 +632,7 @@ jobs:
         shell: bash
         run: bash scripts/check-data-bundle.sh "${HT_IMEDATA}"
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: nextest 與 cargo test 比對
@@ -829,7 +829,7 @@ jobs:
       # 不必等測試結束才起步。測試集合不變，只換 runner；nextest 版本跟
       # mise.toml／NEXTEST_VERSION 一致，不從原始碼編。
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: Test（nextest，slice 1/2）
@@ -1060,7 +1060,7 @@ jobs:
           Write-Host "HT_TESTDATA=$env:HT_TESTDATA"
       # 只跑 test（debug）；與 1/2 合起來就是原本的 --workspace。
       - name: 安裝 cargo-nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: nextest@${{ env.NEXTEST_VERSION }}
       - name: Test（nextest，slice 2/2）
